@@ -30,8 +30,8 @@ class EmotionClassifier:
     def _extract_3channel_features(self, audio_np):
         if len(audio_np) < 16000:
             audio_np = np.pad(audio_np, (0, 16000 - len(audio_np)), mode='constant')
-        elif len(audio_np) > 80000:
-            audio_np = audio_np[:80000]
+        elif len(audio_np) > 32000:
+            audio_np = audio_np[:32000]
 
         mel = librosa.feature.melspectrogram(
             y=audio_np,
