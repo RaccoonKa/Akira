@@ -29,6 +29,10 @@ CREATOR_KEY_HASHES = {
     "REDACTED_CREATOR_HASH_2"
 }
 
+AKIRA_GIT_AUTHOR_NAME = "Akira"
+AKIRA_GIT_AUTHOR_EMAIL = "362359100+akira-mira@users.noreply.github.com"
+AKIRA_GIT_AUTHOR_STRING = f"{AKIRA_GIT_AUTHOR_NAME} <{AKIRA_GIT_AUTHOR_EMAIL}>"
+
 
 def is_creator_key_valid() -> bool:
     """
@@ -96,6 +100,10 @@ DEFAULT_CONFIG = {
         "gigachat": False,
         "routerai": False,
         "memory": True
+    },
+    "ide_bridge": {
+        "enabled": True,
+        "port": 11435
     },
     "api_keys": {
         "gigachat": "",

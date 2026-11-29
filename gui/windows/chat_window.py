@@ -12,6 +12,7 @@ import struct
 import numpy as np
 import psutil
 from services.telegram.telegram_bot import TelegramBotThread
+from services.ide_bridge_server import DEFAULT_IDE_BRIDGE_PORT, IdeBridgeServer
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QTextEdit, QLineEdit, QFrame, QGridLayout,
@@ -2322,6 +2323,8 @@ class MainWindow(QWidget):
         self.telegram_thread = None
         self._schedule_startup_timer(8500, self._start_telegram_delayed)
         self._schedule_startup_timer(3000, self._check_updates)
+        self.ide_bridge_server = None
+        self._start_ide_bridge()
 
         screen = QGuiApplication.primaryScreen()
         raw_hz = int(round(screen.refreshRate())) if screen else 144
@@ -2922,6 +2925,19 @@ class MainWindow(QWidget):
         self._startup_timers.append(t)
         t.start(int(delay_ms))
         return t
+
+    def _start_ide_bridge(self):
+        if getattr(self, "_is_shutting_down", False):
+            return
+        bridge_cfg = self.config.get("ide_bridge", {}) if isinstance(self.config, dict) else {}
+        if not bridge_cfg.get("enabled", True):
+            return
+        preferred_port = int(bridge_cfg.get("port", DEFAULT_IDE_BRIDGE_PORT) or DEFAULT_IDE_BRIDGE_PORT)
+        if self.ide_bridge_server is None:
+            self.ide_bridge_server = IdeBridgeServer(preferred_port=preferred_port)
+        self.ide_bridge_server.start(timeout=2.0)
+        if hasattr(self, "settings_panel") and hasattr(self.settings_panel, "update_ide_bridge_status_ui"):
+            self.settings_panel.update_ide_bridge_status_ui()
 
     def _start_telegram_delayed(self):
         if getattr(self, "_is_shutting_down", False):
@@ -4740,6 +4756,12 @@ class MainWindow(QWidget):
             if not self.stt_thread.wait(1500):
                 self.stt_thread.terminate()
                 self.stt_thread.wait(1500)
+
+        if hasattr(self, 'ide_bridge_server') and self.ide_bridge_server is not None:
+            try:
+                self.ide_bridge_server.stop(timeout=2.0)
+            except Exception:
+                pass
 
         if hasattr(self, 'telegram_thread') and self.telegram_thread and self.telegram_thread.isRunning():
             self.telegram_thread.stop()

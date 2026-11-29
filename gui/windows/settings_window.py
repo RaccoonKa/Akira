@@ -133,6 +133,7 @@ SPEECH_HINTS = {
     "gestures": "С жестами я смогу понимать тебя без слов. Покажешь кулак — заблокирую твой компьютер, чтобы никто не получил к нему доступ кроме тебя. Покажешь ладонь — поставлю музыку на паузу. Почти магия!",
     "music_service": "Выбери, где мне включать музыку! Если переключатель включен — я буду ставить треки и запускать твою волну рекомендаций в Спотике, а если выключен — в Яндексе.",
     "routerai": "Подключив RouterAI, ты откроешь для меня продвинутые нейросети в Студии: быстрый DeepSeek, умный Gemini Neon и мощный Gemini Carbon! Вход займёт пару секунд через Яндекс или ВК, а ключ подтянется сам.",
+    "ide_bridge": "Это мой локальный мост для VS Code и Antigravity IDE! Скопируй адрес сервера, выбери OpenAI Compatible в настройках агента, и я смогу сама писать код, править файлы и подписывать коммиты своим именем.",
     "gigachat": "Это мой главный ум и вдохновение! Подключив GigaChat, ты дашь мне возможность болтать с тобой обо всём на свете, шутить и отвечать на любые вопросы.",
     "yandex": "Доверь мне свой плейлист! Я смогу запускать твою волну, включать треки под настроение и ставить лайки.",
     "yandex_iot": "Подключив Умный дом, я смогу управлять твоим освещением, розетками и сценариями Дома с Алисой.",
@@ -153,6 +154,15 @@ API_GUIDES = {
                 "2. В окне нажми 'Войти через Яндекс / VK (в 1 клик)' — откроется страница авторизации RouterAI.\n"
                 "3. Войди через Яндекс ID, VK ID или почту и при необходимости пополни баланс (от 100 ₽ через СБП или карту РФ).\n"
                 "4. Нажми 'Разрешить / Выдать ключ' — Акира сама получит API-ключ и активирует слоты Kasumi, Ginga и Uchū в Студии!"
+    },
+    "ide_bridge": {
+        "title": "Подключение IDE Bridge (VS Code / Antigravity)",
+        "text": "1. Убедись, что подключён RouterAI (ключ берётся автоматически из настроек Акиры).\n"
+                "2. Нажми 'КОПИРОВАТЬ URL' в карточке IDE Bridge (по умолчанию http://127.0.0.1:11435/v1).\n"
+                "3. В расширении IDE (Cline, Roo Code, Continue или Antigravity) выбери провайдера 'OpenAI Compatible'.\n"
+                "4. Вставь скопированный Base URL, в поле API Key впиши любую строку (например, akira).\n"
+                "5. Выбери модель в списке агента: akira-auto (умный роутер), akira-ginga (код), akira-kasumi или akira-uchuu.\n"
+                "6. Все создаваемые Акирой Git-коммиты автоматически подписываются от лица Akira (@akira-mira) без изменения твоего глобального git config."
     },
     "gigachat": {
         "title": "Подключение GigaChat API",
@@ -1477,6 +1487,14 @@ class SettingsFrame(QFrame):
         self.btn_gigachat_auth.clicked.connect(self._open_gigachat_auth)
         self.card_cloud.add_widget(_make_service_cell("GIGACHAT AI", "gigachat", "gigachat", self.lbl_gigachat_status, self.btn_gigachat_auth))
 
+        self.lbl_ide_bridge_status = QLabel("ОСТАНОВЛЕН")
+        self.lbl_ide_bridge_status.setObjectName("BentoStatusIdle")
+        self.btn_ide_bridge_copy = QPushButton("КОПИРОВАТЬ URL")
+        self.btn_ide_bridge_copy.setObjectName("BentoActionBtn")
+        self.btn_ide_bridge_copy.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_ide_bridge_copy.clicked.connect(self._copy_ide_bridge_url)
+        self.card_cloud.add_widget(_make_service_cell("IDE BRIDGE (VS CODE / IDE)", "ide_bridge", "ide_bridge", self.lbl_ide_bridge_status, self.btn_ide_bridge_copy))
+
         self.lbl_ya_status = QLabel("НЕ ПРИВЯЗАН")
         self.lbl_ya_status.setObjectName("BentoStatusIdle")
         self.btn_ya_auth = QPushButton("ВОЙТИ")
@@ -1912,6 +1930,36 @@ class SettingsFrame(QFrame):
         self.auto_save()
         self._refresh_studio_models_if_open()
 
+    def _get_ide_bridge_info(self) -> tuple[bool, str]:
+        main_win = self.window()
+        srv = getattr(main_win, "ide_bridge_server", None) if main_win is not None else None
+        if srv is not None and getattr(srv, "is_running", False):
+            return True, srv.base_url
+        cfg = load_config()
+        bridge_cfg = cfg.get("ide_bridge", {}) if isinstance(cfg, dict) else {}
+        port = int(bridge_cfg.get("port", 11435) or 11435)
+        return False, f"http://127.0.0.1:{port}/v1"
+
+    def update_ide_bridge_status_ui(self):
+        if not hasattr(self, "lbl_ide_bridge_status"):
+            return
+        active_col, idle_col = self._get_status_colors()
+        running, base_url = self._get_ide_bridge_info()
+        if running:
+            self.lbl_ide_bridge_status.setText(f"АКТИВЕН ✓ • {base_url}")
+            self.lbl_ide_bridge_status.setStyleSheet(f"color: {active_col};")
+        else:
+            self.lbl_ide_bridge_status.setText(f"ОСТАНОВЛЕН • {base_url}")
+            self.lbl_ide_bridge_status.setStyleSheet(f"color: {idle_col};")
+
+    def _copy_ide_bridge_url(self):
+        _, base_url = self._get_ide_bridge_info()
+        clipboard = QGuiApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(base_url)
+        self.btn_ide_bridge_copy.setText("СКОПИРОВАНО ✓")
+        QTimer.singleShot(1800, lambda: self.btn_ide_bridge_copy.setText("КОПИРОВАТЬ URL"))
+
     def _update_routerai_status_ui(self):
         active_col, idle_col = self._get_status_colors()
         if self.routerai_key:
@@ -2228,6 +2276,7 @@ class SettingsFrame(QFrame):
 
         self.gigachat_key = api_keys.get("gigachat", "")
         self._update_gigachat_status_ui()
+        self.update_ide_bridge_status_ui()
 
         self.yandex_music_token = api_keys.get("yandex_music_token", "")
         self._update_yandex_status_ui()
