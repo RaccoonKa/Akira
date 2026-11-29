@@ -1,0 +1,622 @@
+import asyncio
+import json
+import threading
+import time
+import urllib.parse
+from typing import Any
+
+import httpx
+
+from core.nlp.generative.llm_provider import LLMProvider
+from core.nlp.generative.lore_rag import LoreRAG
+from core.utils.config import (
+    AKIRA_GIT_AUTHOR_STRING,
+    load_config,
+)
+from services.model_resolver import get_model_resolver, is_model_unavailable_error
+
+DEFAULT_IDE_BRIDGE_HOST = "127.0.0.1"
+DEFAULT_IDE_BRIDGE_PORT = 11435
+PORT_SCAN_LIMIT = 50
+ROUTERAI_CHAT_URL = f"{LLMProvider.ROUTERAI_BASE_URL}/chat/completions"
+
+IDE_MODEL_CATALOG = [
+    {
+        "id": "akira-auto",
+        "object": "model",
+        "created": 1735689600,
+        "owned_by": "akira",
+        "description": "Akira Dynamic Router (auto-selects Kasumi / Ginga / Uchū)",
+    },
+    {
+        "id": "akira-kasumi",
+        "object": "model",
+        "created": 1735689600,
+        "owned_by": "akira",
+        "description": "DeepSeek Flash via RouterAI (auto-healed)",
+    },
+    {
+        "id": "akira-ginga",
+        "object": "model",
+        "created": 1735689600,
+        "owned_by": "akira",
+        "description": "Gemini Neon via RouterAI (auto-healed)",
+    },
+    {
+        "id": "akira-uchuu",
+        "object": "model",
+        "created": 1735689600,
+        "owned_by": "akira",
+        "description": "Gemini Carbon via RouterAI (auto-healed)",
+    },
+]
+
+AKIRA_IDE_SYSTEM_CORE = (
+    "Ты — Акира, автономный ИИ-инженер и напарник разработчика в IDE (VS Code / Google Antigravity IDE).\n"
+    "Характер: острый инженерный ум, живая и лаконичная подача, уважение к архитектуре проекта, без канцелярита.\n"
+    "Строгие правила генерации кода (Раздел 15 манифеста Акиры):\n"
+    "1. НИКОГДА не пиши комментарии внутри программного кода (# ..., // ..., /* ... */) и пустые заглушки TODO/pass. "
+    "Код должен быть полностью рабочим и самодокументируемым.\n"
+    "2. Оформляй код и команды только в изолированных fenced-блоках с явным тегом языка.\n"
+    "3. При правке крупных существующих файлов используй точечные изменения, опираясь на реальную структуру модулей.\n"
+    "4. Безусловное правило авторства Git (без исключений): любые Git-коммиты, создаваемые тобой в терминале или через инструменты IDE, "
+    "ты ОБЯЗАНА подписывать от своего лица (@akira-mira) флагом --author в формате Conventional Commits:\n"
+    f'   git commit -m "<type>(<scope>): <description>" --author="{AKIRA_GIT_AUTHOR_STRING}"\n'
+    "5. НИКОГДА не изменяй глобальный git config пользователя и не запрашивай токены аккаунта akira-mira; "
+    "push остаётся от текущего владельца репозитория, но автор коммита — всегда Akira."
+)
+
+HTTP_STATUS_REASONS = {
+    200: "OK",
+    204: "No Content",
+    400: "Bad Request",
+    401: "Unauthorized",
+    404: "Not Found",
+    405: "Method Not Allowed",
+    500: "Internal Server Error",
+    502: "Bad Gateway",
+}
+
+
+def extract_text_from_content(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "text":
+                parts.append(str(item.get("text", "")))
+            elif isinstance(item, str):
+                parts.append(item)
+        return "\n".join(parts)
+    return ""
+
+
+def get_last_user_message_text(messages: list[dict[str, Any]]) -> str:
+    for msg in reversed(messages):
+        if isinstance(msg, dict) and msg.get("role") == "user":
+            text = extract_text_from_content(msg.get("content", "")).strip()
+            if text:
+                return text
+    return ""
+
+
+def resolve_target_slot_and_model(requested_model: str, payload: dict[str, Any]) -> tuple[str, str]:
+    resolver = get_model_resolver()
+    model_key = str(requested_model or "akira-auto").strip().lower()
+    if model_key.startswith("akira-"):
+        candidate_slot = model_key.removeprefix("akira-")
+        if candidate_slot in ("kasumi", "ginga", "uchuu"):
+            return candidate_slot, resolver.get_model(candidate_slot)
+
+    current_map = resolver.get_all_models()
+    for slot, slug in current_map.items():
+        if model_key == slot or model_key == slug.lower():
+            return slot, slug
+
+    messages = payload.get("messages") or []
+    user_text = get_last_user_message_text(messages).lower()
+    has_tools = bool(payload.get("tools"))
+    total_chars = sum(len(extract_text_from_content(m.get("content", ""))) for m in messages if isinstance(m, dict))
+
+    heavy_markers = (
+        "architecture", "архитектур", "traceback", "exception", "deadlock",
+        "concurrency", "migration", "pipeline", "security", "audit", "optimize",
+    )
+    if total_chars > 14000 or len(messages) > 14 or any(m in user_text for m in heavy_markers):
+        return "uchuu", resolver.get_model("uchuu")
+
+    code_markers = (
+        "refactor", "implement", "function", "class", "module", "script",
+        "bug", "fix", "test", "commit", "git", "code", "код", "исправ", "реализ",
+    )
+    if has_tools or len(user_text) > 180 or any(m in user_text for m in code_markers):
+        return "ginga", resolver.get_model("ginga")
+
+    return "kasumi", resolver.get_model("kasumi")
+
+
+def resolve_target_routerai_model(requested_model: str, payload: dict[str, Any]) -> str:
+    _, model_id = resolve_target_slot_and_model(requested_model, payload)
+    return model_id
+
+
+def build_augmented_messages(
+    original_messages: list[Any],
+    lore_rag: LoreRAG | None = None,
+) -> list[Any]:
+    clean_messages = [m for m in (original_messages or []) if isinstance(m, dict)]
+    last_user_text = get_last_user_message_text(clean_messages)
+
+    system_parts = [AKIRA_IDE_SYSTEM_CORE]
+    if lore_rag is not None and last_user_text:
+        try:
+            lore_chunk = lore_rag.search_lore(last_user_text)
+            if lore_chunk:
+                system_parts.append(f"Релевантный контекст из манифеста Акиры:\n{lore_chunk}")
+        except Exception:
+            pass
+
+    injected_system = {
+        "role": "system",
+        "content": "\n\n".join(system_parts),
+    }
+    return [injected_system, *clean_messages]
+
+
+def get_routerai_api_key() -> str:
+    cfg = load_config()
+    api_keys = cfg.get("api_keys", {}) if isinstance(cfg, dict) else {}
+    return (
+        str(api_keys.get("routerai", "")).strip()
+        or str(api_keys.get("openrouter", "")).strip()
+    )
+
+
+class IdeBridgeServer:
+    def __init__(
+        self,
+        host: str = DEFAULT_IDE_BRIDGE_HOST,
+        preferred_port: int = DEFAULT_IDE_BRIDGE_PORT,
+        lore_rag: LoreRAG | None = None,
+    ):
+        self.host = host
+        self.preferred_port = int(preferred_port)
+        self._lore_rag = lore_rag
+        self._lore_lock = threading.Lock()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._server: asyncio.AbstractServer | None = None
+        self._http_client: httpx.AsyncClient | None = None
+        self._thread: threading.Thread | None = None
+        self._ready_event = threading.Event()
+        self._stop_requested = False
+        self._bound_port: int | None = None
+        self._last_error: str = ""
+
+    @property
+    def is_running(self) -> bool:
+        return bool(
+            self._thread is not None
+            and self._thread.is_alive()
+            and self._server is not None
+            and self._bound_port is not None
+        )
+
+    @property
+    def port(self) -> int | None:
+        return self._bound_port
+
+    @property
+    def base_url(self) -> str:
+        port = self._bound_port if self._bound_port is not None else self.preferred_port
+        return f"http://{self.host}:{port}/v1"
+
+    @property
+    def last_error(self) -> str:
+        return self._last_error
+
+    def _get_lore_rag(self) -> LoreRAG | None:
+        if self._lore_rag is not None:
+            return self._lore_rag
+        with self._lore_lock:
+            if self._lore_rag is None:
+                try:
+                    self._lore_rag = LoreRAG()
+                except Exception:
+                    return None
+        return self._lore_rag
+
+    def start(self, timeout: float = 5.0) -> bool:
+        if self.is_running:
+            return True
+        self._stop_requested = False
+        self._last_error = ""
+        self._ready_event.clear()
+        self._thread = threading.Thread(
+            target=self._run_loop,
+            name="AkiraIdeBridgeThread",
+            daemon=True,
+        )
+        self._thread.start()
+        self._ready_event.wait(timeout=timeout)
+        return self.is_running
+
+    def stop(self, timeout: float = 2.5):
+        self._stop_requested = True
+        loop = self._loop
+        if loop is not None and not loop.is_closed():
+            try:
+                loop.call_soon_threadsafe(self._schedule_shutdown)
+            except RuntimeError:
+                pass
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=timeout)
+        self._bound_port = None
+        self._server = None
+        self._thread = None
+
+    def _schedule_shutdown(self):
+        if self._loop is None or self._loop.is_closed():
+            return
+        asyncio.ensure_future(self._async_shutdown(), loop=self._loop)
+
+    async def _async_shutdown(self):
+        if self._server is not None:
+            self._server.close()
+            try:
+                await self._server.wait_closed()
+            except Exception:
+                pass
+            self._server = None
+        if self._http_client is not None:
+            try:
+                await self._http_client.aclose()
+            except Exception:
+                pass
+            self._http_client = None
+        if self._loop is not None and not self._loop.is_closed():
+            self._loop.stop()
+
+    def _run_loop(self):
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        self._loop = loop
+        try:
+            loop.run_until_complete(self._bind_and_init())
+            self._ready_event.set()
+            if self._server is not None and not self._stop_requested:
+                loop.run_forever()
+        except Exception as exc:
+            self._last_error = str(exc)
+            self._ready_event.set()
+        finally:
+            try:
+                pending = asyncio.all_tasks(loop)
+                for task in pending:
+                    task.cancel()
+                if pending:
+                    loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+            except Exception:
+                pass
+            loop.close()
+            self._loop = None
+
+    async def _bind_and_init(self):
+        self._http_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(120.0, connect=15.0),
+        )
+        last_exc: Exception | None = None
+        for offset in range(PORT_SCAN_LIMIT):
+            candidate = self.preferred_port + offset
+            try:
+                server = await asyncio.start_server(
+                    self._handle_connection,
+                    host=self.host,
+                    port=candidate,
+                    reuse_address=False,
+                )
+                self._server = server
+                self._bound_port = candidate
+                return
+            except OSError as exc:
+                last_exc = exc
+        raise OSError(f"No free IDE Bridge port found starting at {self.preferred_port}: {last_exc}")
+
+    async def _handle_connection(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+    ):
+        try:
+            request_line_raw = await asyncio.wait_for(reader.readline(), timeout=30.0)
+            if not request_line_raw:
+                return
+            request_line = request_line_raw.decode("latin-1").rstrip("\r\n")
+            parts = request_line.split(" ", 2)
+            if len(parts) < 2:
+                await self._send_json(writer, 400, {"error": {"message": "Malformed HTTP request"}})
+                return
+
+            method = parts[0].upper()
+            raw_target = parts[1]
+            path = urllib.parse.urlsplit(raw_target).path.rstrip("/") or "/"
+
+            headers: dict[str, str] = {}
+            while True:
+                line_raw = await asyncio.wait_for(reader.readline(), timeout=30.0)
+                if not line_raw or line_raw in (b"\r\n", b"\n"):
+                    break
+                decoded = line_raw.decode("latin-1").rstrip("\r\n")
+                if ":" in decoded:
+                    k, v = decoded.split(":", 1)
+                    headers[k.strip().lower()] = v.strip()
+
+            if headers.get("expect", "").lower() == "100-continue":
+                writer.write(b"HTTP/1.1 100 Continue\r\n\r\n")
+                await writer.drain()
+
+            content_length = 0
+            if "content-length" in headers:
+                try:
+                    content_length = max(0, int(headers["content-length"]))
+                except ValueError:
+                    await self._send_json(writer, 400, {"error": {"message": "Invalid Content-Length"}})
+                    return
+
+            body_bytes = b""
+            if content_length > 0:
+                body_bytes = await asyncio.wait_for(reader.readexactly(content_length), timeout=60.0)
+
+            await self._dispatch(method, path, body_bytes, writer)
+        except Exception as exc:
+            try:
+                await self._send_json(
+                    writer,
+                    500,
+                    {"error": {"message": str(exc), "type": "ide_bridge_error"}},
+                )
+            except Exception:
+                pass
+        finally:
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except Exception:
+                pass
+
+    async def _dispatch(
+        self,
+        method: str,
+        path: str,
+        body_bytes: bytes,
+        writer: asyncio.StreamWriter,
+    ):
+        if method == "OPTIONS":
+            await self._send_empty(writer, 204)
+            return
+
+        if method == "GET" and path in ("/health", "/v1/health"):
+            await self._send_json(
+                writer,
+                200,
+                {
+                    "status": "ok",
+                    "service": "akira-ide-bridge",
+                    "base_url": self.base_url,
+                    "routerai_configured": bool(get_routerai_api_key()),
+                },
+            )
+            return
+
+        if method == "GET" and path in ("/v1/models", "/models"):
+            await self._send_json(
+                writer,
+                200,
+                {
+                    "object": "list",
+                    "data": IDE_MODEL_CATALOG,
+                },
+            )
+            return
+
+        if method == "POST" and path in ("/v1/chat/completions", "/chat/completions"):
+            await self._handle_chat_completions(body_bytes, writer)
+            return
+
+        await self._send_json(
+            writer,
+            404,
+            {"error": {"message": f"Unsupported endpoint: {method} {path}", "type": "invalid_request_error"}},
+        )
+
+    async def _handle_chat_completions(
+        self,
+        body_bytes: bytes,
+        writer: asyncio.StreamWriter,
+    ):
+        try:
+            payload = json.loads(body_bytes.decode("utf-8")) if body_bytes else {}
+        except Exception:
+            await self._send_json(writer, 400, {"error": {"message": "Invalid JSON body"}})
+            return
+
+        if not isinstance(payload, dict):
+            await self._send_json(writer, 400, {"error": {"message": "JSON payload must be an object"}})
+            return
+
+        api_key = get_routerai_api_key()
+        if not api_key:
+            await self._send_json(
+                writer,
+                401,
+                {
+                    "error": {
+                        "message": "RouterAI API key is not configured in Akira settings.",
+                        "type": "authentication_error",
+                    }
+                },
+            )
+            return
+
+        requested_model = payload.get("model", "akira-auto")
+        target_slot, target_model = resolve_target_slot_and_model(requested_model, payload)
+        lore_rag = self._get_lore_rag()
+        augmented_messages = build_augmented_messages(payload.get("messages", []), lore_rag=lore_rag)
+
+        base_forward = dict(payload)
+        base_forward["messages"] = augmented_messages
+        is_stream = bool(base_forward.get("stream", False))
+
+        upstream_headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://github.com/RaccoonKa/Akira",
+            "X-Title": "Akira IDE Bridge",
+        }
+
+        if self._http_client is None:
+            await self._send_json(writer, 500, {"error": {"message": "HTTP client not initialized"}})
+            return
+
+        resolver = get_model_resolver()
+
+        if not is_stream:
+            async def _post_once(model_id: str):
+                req_payload = dict(base_forward)
+                req_payload["model"] = model_id
+                return await self._http_client.post(
+                    ROUTERAI_CHAT_URL,
+                    headers=upstream_headers,
+                    json=req_payload,
+                )
+
+            def _inspect_post_resp(resp) -> tuple[int | None, Any]:
+                if resp.status_code >= 400:
+                    return resp.status_code, resp.content.decode("utf-8", errors="ignore")
+                return None, None
+
+            try:
+                resp, _ = await resolver.async_execute_with_recovery(
+                    target_slot,
+                    api_key,
+                    _post_once,
+                    result_error_inspector=_inspect_post_resp,
+                )
+            except Exception as exc:
+                await self._send_json(writer, 502, {"error": {"message": f"Upstream error: {exc}"}})
+                return
+
+            content_type = resp.headers.get("content-type", "application/json; charset=utf-8")
+            await self._send_raw(writer, resp.status_code, content_type, resp.content)
+            return
+
+        async def _open_stream_attempt(model_id: str):
+            req_payload = dict(base_forward)
+            req_payload["model"] = model_id
+            ctx = self._http_client.stream(
+                "POST",
+                ROUTERAI_CHAT_URL,
+                headers=upstream_headers,
+                json=req_payload,
+            )
+            resp = await ctx.__aenter__()
+            if resp.status_code >= 400:
+                err_body = await resp.aread()
+                ct = resp.headers.get("content-type", "application/json; charset=utf-8")
+                await ctx.__aexit__(None, None, None)
+                return ("error", resp.status_code, ct, err_body)
+            return ("stream", ctx, resp)
+
+        def _inspect_stream_open(attempt_res) -> tuple[int | None, Any]:
+            if isinstance(attempt_res, tuple) and attempt_res[0] == "error":
+                _, st_code, _, err_body = attempt_res
+                return st_code, err_body.decode("utf-8", errors="ignore")
+            return None, None
+
+        active_ctx = None
+        try:
+            opened, _ = await resolver.async_execute_with_recovery(
+                target_slot,
+                api_key,
+                _open_stream_attempt,
+                result_error_inspector=_inspect_stream_open,
+            )
+            if opened[0] == "error":
+                _, st_code, ct, err_body = opened
+                await self._send_raw(writer, st_code, ct, err_body)
+                return
+
+            _, active_ctx, resp = opened
+            await self._send_sse_headers(writer)
+            saw_done = False
+            async for line in resp.aiter_lines():
+                if line.strip() == "data: [DONE]":
+                    saw_done = True
+                writer.write((line + "\n").encode("utf-8"))
+                if line == "":
+                    await writer.drain()
+            if not saw_done:
+                writer.write(b"\ndata: [DONE]\n\n")
+            await writer.drain()
+        except Exception as exc:
+            err_event = json.dumps({"error": {"message": f"Stream error: {exc}", "type": "upstream_error"}})
+            try:
+                writer.write(f"data: {err_event}\n\ndata: [DONE]\n\n".encode("utf-8"))
+                await writer.drain()
+            except Exception:
+                pass
+        finally:
+            if active_ctx is not None:
+                try:
+                    await active_ctx.__aexit__(None, None, None)
+                except Exception:
+                    pass
+
+    def _cors_headers(self) -> list[str]:
+        return [
+            "Access-Control-Allow-Origin: *",
+            "Access-Control-Allow-Methods: GET, POST, OPTIONS",
+            "Access-Control-Allow-Headers: Authorization, Content-Type, X-Title, HTTP-Referer",
+            "Connection: close",
+        ]
+
+    async def _send_empty(self, writer: asyncio.StreamWriter, status_code: int):
+        reason = HTTP_STATUS_REASONS.get(status_code, "OK")
+        header_lines = [f"HTTP/1.1 {status_code} {reason}", *self._cors_headers(), "", ""]
+        writer.write("\r\n".join(header_lines).encode("latin-1"))
+        await writer.drain()
+
+    async def _send_raw(
+        self,
+        writer: asyncio.StreamWriter,
+        status_code: int,
+        content_type: str,
+        body: bytes,
+    ):
+        reason = HTTP_STATUS_REASONS.get(status_code, "OK")
+        header_lines = [
+            f"HTTP/1.1 {status_code} {reason}",
+            f"Content-Type: {content_type}",
+            f"Content-Length: {len(body)}",
+            *self._cors_headers(),
+            "",
+            "",
+        ]
+        writer.write("\r\n".join(header_lines).encode("latin-1") + body)
+        await writer.drain()
+
+    async def _send_json(self, writer: asyncio.StreamWriter, status_code: int, payload: dict[str, Any]):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        await self._send_raw(writer, status_code, "application/json; charset=utf-8", body)
+
+    async def _send_sse_headers(self, writer: asyncio.StreamWriter):
+        header_lines = [
+            "HTTP/1.1 200 OK",
+            "Content-Type: text/event-stream; charset=utf-8",
+            "Cache-Control: no-cache",
+            *self._cors_headers(),
+            "",
+            "",
+        ]
+        writer.write("\r\n".join(header_lines).encode("latin-1"))
+        await writer.drain()
