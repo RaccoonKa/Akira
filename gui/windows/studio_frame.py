@@ -388,7 +388,9 @@ class StudioTitleWorker(QThread):
             if llm:
                 # 1. Приоритет — быстрые не-reasoning модели RouterAI (deepseek-chat, gpt-4o-mini, gemini-2.5-flash-lite)
                 if hasattr(llm, "_init_routerai") and llm._init_routerai()[0]:
+                    from services.model_resolver import get_model_resolver
                     candidate_models = [
+                        get_model_resolver().get_model("kasumi"),
                         "deepseek/deepseek-chat",
                         "openai/gpt-4o-mini",
                         "google/gemini-2.5-flash-lite"

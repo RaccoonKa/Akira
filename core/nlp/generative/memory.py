@@ -159,7 +159,11 @@ class MemoryManager:
 
             # Ветка 2: RouterAI / OpenAI
             elif hasattr(client, "chat") and hasattr(client.chat, "completions"):
-                target_model = model_name if ("/" in model_name or ":" in model_name) else "deepseek/deepseek-v4.1-flash"
+                if "/" in model_name or ":" in model_name:
+                    target_model = model_name
+                else:
+                    from services.model_resolver import get_model_resolver
+                    target_model = get_model_resolver().get_model("kasumi")
                 response = client.chat.completions.create(
                     model=target_model,
                     messages=[{"role": "user", "content": extraction_prompt}],
