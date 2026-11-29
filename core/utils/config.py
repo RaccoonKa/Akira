@@ -85,6 +85,7 @@ DEFAULT_CONFIG = {
     "is_mini_mode": False,
     "is_whisper_mode": False,
     "is_ambient_chatter_enabled": True,
+    "telegram_cloud_chat_enabled": True,
     "new_year_greeted_year": 0,
     "work_apps": [
         "https://github.com"

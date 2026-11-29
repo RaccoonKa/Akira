@@ -127,6 +127,7 @@ SPEECH_HINTS = {
     "city": "Укажи свой город, чтобы я могла точно сообщать текущую погоду и прогноз без лишних уточнений.",
     "vpn_service": "Выбери, какую виртуальную сеть ты используешь. Я смогу автоматически запускать и переключать её по голосовой команде.",
     "telegram_pair": "Включив эту функцию, я смогу дистанционно управлять твоим компьютером или просто общаться с тобой прямо в телеграме. Смогу управлять твоей камерой, питанием, статусом компьютера.",
+    "telegram_cloud": "Если этот тумблер включён, я смогу отвечать тебе в Telegram даже когда компьютер выключен — через облачный контур хаба с твоим ключом RouterAI!",
     "voice_id": "Здесь ты можешь записать слепок своего голоса, чтобы я откликалась только на тебя и не реагировала на чужие голоса, стримы или телевизор. А после верификации создателя сюда можно добавить и профили друзей!",
     "face_recognition": "Если включишь эту функцию, я буду узнавать тебя в лицо. Смогу радостно здороваться при твоем возвращении и защищать систему от чужих глаз.",
     "eye_tracking": "С этой функцией, я смогу следить за твоими глазками. Если замечу, что часто моргаешь или долго сидишь с закрытыми глазами — я заботливо предложу отдохнуть!",
@@ -1298,6 +1299,29 @@ class SettingsFrame(QFrame):
         row_tg_l.addWidget(self.pair_btn)
         self.card_sys.add_widget(row_tg)
 
+        row_tg_cloud = QFrame(self.card_sys.content_widget)
+        row_tg_cloud.setObjectName("BentoCell")
+        row_tg_cloud_v = QVBoxLayout(row_tg_cloud)
+        row_tg_cloud_v.setContentsMargins(8, 6, 8, 6)
+        row_tg_cloud_v.setSpacing(3)
+
+        row_tg_cloud_top = QHBoxLayout()
+        row_tg_cloud_top.setContentsMargins(0, 0, 0, 0)
+        row_tg_cloud_top.setSpacing(6)
+        lbl_tg_cloud = QLabel("Облачный чат в Telegram (когда ПК выключен)")
+        lbl_tg_cloud.setObjectName("ToggleLabel")
+        lbl_tg_cloud.setFont(QFont(self.font_family, 9))
+        row_tg_cloud_top.addWidget(lbl_tg_cloud, 1)
+        row_tg_cloud_top.addWidget(self._create_hint_button("telegram_cloud"))
+        self.telegram_cloud_toggle = ModernToggle(parent=row_tg_cloud)
+        row_tg_cloud_top.addWidget(self.telegram_cloud_toggle)
+        row_tg_cloud_v.addLayout(row_tg_cloud_top)
+
+        self.lbl_tg_cloud_status = QLabel("Требуется ключ RouterAI")
+        self.lbl_tg_cloud_status.setObjectName("BentoStatusIdle")
+        row_tg_cloud_v.addWidget(self.lbl_tg_cloud_status)
+        self.card_sys.add_widget(row_tg_cloud)
+
         scroll_layout.addWidget(self.card_sys)
 
         self.card_modes = BentoCard("ПРОФИЛИ ДЕЙСТВИЙ", self.font_family, self, expanded=False)
@@ -1927,6 +1951,7 @@ class SettingsFrame(QFrame):
     def _on_routerai_key_saved(self, key: str):
         self.routerai_key = key.strip()
         self._update_routerai_status_ui()
+        self._update_telegram_cloud_status_ui()
         self.auto_save()
         self._refresh_studio_models_if_open()
 
@@ -1951,6 +1976,27 @@ class SettingsFrame(QFrame):
         else:
             self.lbl_ide_bridge_status.setText(f"ОСТАНОВЛЕН • {base_url}")
             self.lbl_ide_bridge_status.setStyleSheet(f"color: {idle_col};")
+
+    def _update_telegram_cloud_status_ui(self):
+        if not hasattr(self, "lbl_tg_cloud_status"):
+            return
+        active_col, idle_col = self._get_status_colors()
+        cloud_on = bool(self.telegram_cloud_toggle.isChecked()) if hasattr(self, "telegram_cloud_toggle") else True
+        has_key = bool(getattr(self, "routerai_key", "").strip())
+        if not cloud_on:
+            self.lbl_tg_cloud_status.setText("Отключён (ответы только при включённом ПК)")
+            self.lbl_tg_cloud_status.setStyleSheet(f"color: {idle_col};")
+            return
+        if not has_key:
+            self.lbl_tg_cloud_status.setText("⚠ Нужен ключ RouterAI для ответов при выкл. ПК")
+            self.lbl_tg_cloud_status.setStyleSheet(f"color: {idle_col};")
+            return
+        from services.telegram import telegram_bot as _tg_mod
+        if getattr(_tg_mod, "is_cloud_profile_synced", False):
+            self.lbl_tg_cloud_status.setText("✓ Профиль синхронизирован с облачным хабом")
+        else:
+            self.lbl_tg_cloud_status.setText("✓ Готов к синхронизации с облачным хабом")
+        self.lbl_tg_cloud_status.setStyleSheet(f"color: {active_col};")
 
     def _copy_ide_bridge_url(self):
         _, base_url = self._get_ide_bridge_info()
@@ -2274,6 +2320,12 @@ class SettingsFrame(QFrame):
         )
         self._update_routerai_status_ui()
 
+        if hasattr(self, "telegram_cloud_toggle"):
+            self.telegram_cloud_toggle.blockSignals(True)
+            self.telegram_cloud_toggle.setChecked(bool(cfg.get("telegram_cloud_chat_enabled", True)))
+            self.telegram_cloud_toggle.blockSignals(False)
+        self._update_telegram_cloud_status_ui()
+
         self.gigachat_key = api_keys.get("gigachat", "")
         self._update_gigachat_status_ui()
         self.update_ide_bridge_status_ui()
@@ -2354,6 +2406,8 @@ class SettingsFrame(QFrame):
 
         config_data["modules"]["gigachat"] = bool(self.gigachat_key)
         config_data["modules"]["telegram"] = bool(config_data["api_keys"].get("telegram_admin_id", 0))
+        if hasattr(self, "telegram_cloud_toggle"):
+            config_data["telegram_cloud_chat_enabled"] = bool(self.telegram_cloud_toggle.isChecked())
 
         face_on = self.face_rec_toggle.isChecked()
         eye_on = self.eye_tracking_toggle.isChecked()
@@ -2368,6 +2422,10 @@ class SettingsFrame(QFrame):
 
         try:
             save_config(config_data)
+            self._update_telegram_cloud_status_ui()
+            if config_data.get("api_keys", {}).get("telegram_admin_id"):
+                from services.telegram.telegram_bot import sync_cloud_profile_to_server
+                sync_cloud_profile_to_server(config_data)
 
             if any_vision_on and not self.saved_vision_state:
                 self.speak_requested.emit("Подожди чуточку!")

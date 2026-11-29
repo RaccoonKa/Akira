@@ -184,7 +184,19 @@ class TelegramPairDialog(QDialog):
             try:
                 with open(self.session_path, "r", encoding="utf-8") as f:
                     session = json.load(f)
-                if session.get("status") == "paired":
+                status = session.get("status")
+                if status == "approval_pending":
+                    self.status_lbl.setText("⏳ Ожидание подтверждения доступа Создателем...")
+                    wait_col = "#d97706" if self.current_theme == "light" else "#fbbf24"
+                    self.status_lbl.setStyleSheet(f"color: {wait_col}; font-weight: bold;")
+                    self.retry_timer.stop()
+                elif status == "rejected":
+                    self.status_lbl.setText("❌ Заявка на подключение отклонена Создателем")
+                    err_col = "#e53935" if self.current_theme == "light" else "#ff5252"
+                    self.status_lbl.setStyleSheet(f"color: {err_col}; font-weight: bold;")
+                    self.poll_timer.stop()
+                    self.retry_timer.stop()
+                elif status == "paired":
                     user_name = session.get("user_name", "")
                     self.status_lbl.setText(f"✓ Успешно привязано к {user_name}!")
                     succ_col = "#2e7d32" if self.current_theme == "light" else "#4caf50"
