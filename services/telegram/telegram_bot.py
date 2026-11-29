@@ -38,6 +38,7 @@ command_parser_instance = None
 active_ws_client = None
 pending_token_registration = None
 outgoing_queue = None
+is_cloud_profile_synced = False
 
 
 def get_device_uuid() -> str:
@@ -206,6 +207,32 @@ def send_alert_to_server(base64_img: str, caption: str):
     _enqueue_message({"action": "security_alert", "image_base64": base64_img, "caption": caption})
 
 
+def build_cloud_profile_payload(cfg: dict | None = None) -> dict:
+    data = cfg if isinstance(cfg, dict) else load_config()
+    api_keys = data.get("api_keys", {}) if isinstance(data.get("api_keys"), dict) else {}
+    routerai_key = (
+        str(api_keys.get("routerai", "")).strip()
+        or str(api_keys.get("openrouter", "")).strip()
+    )
+    return {
+        "action": "sync_cloud_profile",
+        "routerai_key": routerai_key,
+        "user_name": str(data.get("user_name", "друг") or "друг"),
+        "user_gender": str(data.get("user_gender", "male") or "male"),
+        "is_developer": bool(data.get("is_developer", False)),
+        "cloud_enabled": bool(data.get("telegram_cloud_chat_enabled", True)),
+    }
+
+
+def sync_cloud_profile_to_server(cfg: dict | None = None) -> bool:
+    global active_ws_client, outgoing_queue
+    payload = build_cloud_profile_payload(cfg)
+    if active_ws_client and active_ws_client.loop and active_ws_client.loop.is_running() and outgoing_queue:
+        _enqueue_message(payload)
+        return True
+    return False
+
+
 def send_text_to_server(text: str):
     _enqueue_message({"action": "text_notification", "text": text})
 
@@ -356,6 +383,13 @@ class TelegramBotThread(QThread):
                     self.ws = ws
                     print(f"[TelegramBot]: Связь с сервером установлена (UUID: {device_id})", flush=True)
 
+                    cfg_now = load_config()
+                    if cfg_now.get("api_keys", {}).get("telegram_admin_id"):
+                        try:
+                            await ws.send(json.dumps(build_cloud_profile_payload(cfg_now)))
+                        except Exception:
+                            pass
+
                     if pending_token_registration and time.time() < pending_token_registration.get("expires_at", 0):
                         await ws.send(json.dumps({
                             "action": "register_token",
@@ -426,13 +460,40 @@ class TelegramBotThread(QThread):
                 await asyncio.sleep(2)
 
     async def _handle_server_message(self, data: dict):
+        global pending_token_registration, is_cloud_profile_synced
         action = data.get("action")
         req_id = data.get("req_id")
         payload = data.get("payload", {})
 
+        if action == "pairing_pending":
+            user_id = data.get("user_id")
+            user_name = data.get("user_name", "")
+            os.makedirs(PAIRING_PATH.parent, exist_ok=True)
+            session_data = {
+                "status": "approval_pending",
+                "user_id": user_id,
+                "user_name": user_name,
+            }
+            with open(PAIRING_PATH, "w", encoding="utf-8") as f:
+                json.dump(session_data, f, ensure_ascii=False, indent=4)
+            return
+
+        if action == "pairing_rejected":
+            user_id = data.get("user_id")
+            pending_token_registration = None
+            os.makedirs(PAIRING_PATH.parent, exist_ok=True)
+            session_data = {
+                "status": "rejected",
+                "user_id": user_id,
+            }
+            with open(PAIRING_PATH, "w", encoding="utf-8") as f:
+                json.dump(session_data, f, ensure_ascii=False, indent=4)
+            return
+
         if action == "pairing_success":
             user_id = data.get("user_id")
-            user_name = data.get("user_name")
+            user_name = data.get("user_name", "")
+            pending_token_registration = None
             cfg = load_config()
             if "api_keys" not in cfg:
                 cfg["api_keys"] = {}
@@ -444,6 +505,19 @@ class TelegramBotThread(QThread):
             with open(PAIRING_PATH, "w", encoding="utf-8") as f:
                 json.dump(session_data, f, ensure_ascii=False, indent=4)
             print(f"[TelegramBot]: ПК успешно привязан к {user_name} ({user_id})!", flush=True)
+
+            sync_payload = build_cloud_profile_payload(cfg)
+            if self.ws is not None and not getattr(self.ws, "closed", False):
+                try:
+                    await self.ws.send(json.dumps(sync_payload))
+                except Exception:
+                    _enqueue_message(sync_payload)
+            else:
+                _enqueue_message(sync_payload)
+            return
+
+        if action == "cloud_profile_synced":
+            is_cloud_profile_synced = True
             return
 
         resp_payload = {}
