@@ -205,6 +205,18 @@ SVG_GAMEPAD = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fil
 <rect x="2" y="6" width="20" height="12" rx="3"/>
 </svg>"""
 
+SVG_CHATTER_ON = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+<path d="M12 3l1.6 4.2L18 8.8l-4.4 1.6L12 14.6l-1.6-4.2L6 8.8l4.4-1.6L12 3z"/>
+<path d="M5 17l.9 2.1L8 20l-2.1.9L5 23l-.9-2.1L2 20l2.1-.9L5 17z"/>
+<path d="M19 14l.9 2.1L22 17l-2.1.9L19 20l-.9-2.1L16 17l2.1-.9L19 14z"/>
+</svg>"""
+
+SVG_CHATTER_OFF = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+<path d="M12 3l1.4 3.6 3.6 1.4-2.5.9"/>
+<path d="M10.2 11.2L6 9.8l3.2-1.2"/>
+<line x1="3" y1="3" x2="21" y2="21"/>
+</svg>"""
+
 def render_svg_icon(svg_xml: str, color: str, size: int = 15) -> QIcon:
     xml = svg_xml.replace("{color}", color)
     renderer = QSvgRenderer(QByteArray(xml.encode("utf-8")))
@@ -492,6 +504,36 @@ class CommandWorker(QThread):
             attached_file=self.attached_file
         )
         self.result_ready.emit(response)
+
+
+class AmbientChatterWorker(QThread):
+    phrase_ready = pyqtSignal(str, str)
+
+    def __init__(self, llm, recent_phrases=None, parent=None):
+        super().__init__(parent)
+        self.llm = llm
+        self.recent_phrases = list(recent_phrases or [])
+
+    def run(self):
+        try:
+            from services.ambient_chatter import AmbientChatterGenerator
+            from core.system.activity_tracker import activity_tracker
+
+            summary = ""
+            try:
+                summary = activity_tracker.get_recent_summary_text()
+            except Exception:
+                summary = ""
+
+            res = AmbientChatterGenerator.generate_phrase(
+                self.llm,
+                activity_summary=summary,
+                recent_phrases=self.recent_phrases,
+            )
+            if res and res[0]:
+                self.phrase_ready.emit(res[0], res[1])
+        except Exception as e:
+            print(f"[AmbientChatter Warning]: {e}")
 
 
 class TorrServerDownloadWorker(QThread):
@@ -2266,6 +2308,13 @@ class MainWindow(QWidget):
 
         self.is_muted = self.config.get("is_muted", False) if isinstance(self.config, dict) else False
         self.is_game_mode = bool(self.config.get("is_game_mode", False)) if isinstance(self.config, dict) else False
+        self.is_ambient_chatter_enabled = bool(self.config.get("is_ambient_chatter_enabled", True)) if isinstance(self.config, dict) else True
+        self._ambient_recent = []
+        self._last_user_interaction_ts = time.time()
+        self.ambient_worker = None
+        self.ambient_timer = QTimer(self)
+        self.ambient_timer.setSingleShot(True)
+        self.ambient_timer.timeout.connect(self._on_ambient_timer)
 
         self.absence_start_time = None
         self.warned_battery_50 = False
@@ -2325,6 +2374,7 @@ class MainWindow(QWidget):
         self._schedule_startup_timer(3000, self._check_updates)
         self.ide_bridge_server = None
         self._start_ide_bridge()
+        self._schedule_ambient_chatter()
 
         screen = QGuiApplication.primaryScreen()
         raw_hz = int(round(screen.refreshRate())) if screen else 144
@@ -2409,6 +2459,14 @@ class MainWindow(QWidget):
                 self.game_mode_btn.setToolTip("Игровой режим: активен (микрофон отключен, нажмите для возврата)")
             else:
                 self.game_mode_btn.setToolTip("Игровой режим (отключить реакции на речь)")
+
+        if hasattr(self, 'chatter_btn'):
+            chatter_on = getattr(self, 'is_ambient_chatter_enabled', True)
+            self.chatter_btn.set_svg(SVG_CHATTER_ON if chatter_on else SVG_CHATTER_OFF)
+            if chatter_on:
+                self.chatter_btn.setToolTip("Живые реплики вслух: включены (нажмите, чтобы отключить)")
+            else:
+                self.chatter_btn.setToolTip("Живые реплики вслух: отключены (нажмите, чтобы включить)")
 
         if hasattr(self, 'mute_btn'):
             mute_svg = SVG_MUTE if self.is_muted else SVG_VOLUME
@@ -3591,6 +3649,11 @@ class MainWindow(QWidget):
         self.game_mode_btn.clicked.connect(lambda: self.toggle_game_mode())
         title_btns_layout.addWidget(self.game_mode_btn)
 
+        self.chatter_btn = EmotionHoverButton(SVG_CHATTER_ON, main_window=self)
+        self.chatter_btn.setToolTip("Живые реплики вслух: включены (нажмите, чтобы отключить)")
+        self.chatter_btn.clicked.connect(self.toggle_ambient_chatter)
+        title_btns_layout.addWidget(self.chatter_btn)
+
         self.mute_btn = EmotionHoverButton(SVG_VOLUME, main_window=self)
         self.mute_btn.clicked.connect(self.toggle_mute)
         title_btns_layout.addWidget(self.mute_btn)
@@ -3855,6 +3918,102 @@ class MainWindow(QWidget):
             self.config["is_muted"] = self.is_muted
         save_config(cfg)
 
+    def toggle_ambient_chatter(self):
+        self.is_ambient_chatter_enabled = not getattr(self, 'is_ambient_chatter_enabled', True)
+        self.update_title_icons()
+
+        cfg = load_config()
+        cfg["is_ambient_chatter_enabled"] = self.is_ambient_chatter_enabled
+        if isinstance(self.config, dict):
+            self.config["is_ambient_chatter_enabled"] = self.is_ambient_chatter_enabled
+        save_config(cfg)
+
+        if self.is_ambient_chatter_enabled:
+            self._schedule_ambient_chatter()
+        elif hasattr(self, 'ambient_timer') and self.ambient_timer.isActive():
+            self.ambient_timer.stop()
+
+    def _schedule_ambient_chatter(self, min_sec: int = 1500, max_sec: int = 3300):
+        if getattr(self, '_is_shutting_down', False):
+            return
+        if not getattr(self, 'is_ambient_chatter_enabled', True):
+            return
+        if hasattr(self, 'ambient_timer'):
+            delay_ms = random.randint(int(min_sec * 1000), int(max_sec * 1000))
+            self.ambient_timer.start(delay_ms)
+
+    def _reset_ambient_chatter_timer(self):
+        self._last_user_interaction_ts = time.time()
+        if getattr(self, 'is_ambient_chatter_enabled', True):
+            self._schedule_ambient_chatter()
+
+    def _is_media_actively_playing(self) -> bool:
+        try:
+            from services.yandex.yandex_music_manager import ym_manager
+            if getattr(ym_manager, 'is_fading', False) or getattr(ym_manager, 'is_transitioning', False):
+                return True
+            if getattr(ym_manager, 'player', None) and ym_manager.player.is_playing():
+                return True
+        except Exception:
+            pass
+        try:
+            from services.torrent.vlc_player import vlc_player
+            if vlc_player.is_playing():
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _can_trigger_ambient_chatter(self) -> bool:
+        if getattr(self, '_is_shutting_down', False):
+            return False
+        if not getattr(self, 'is_ambient_chatter_enabled', True):
+            return False
+        if not getattr(self, 'ui_revealed', False):
+            return False
+        if getattr(self, 'is_game_mode', False) or getattr(self, 'is_muted', False):
+            return False
+        if getattr(self, '_ny_celebrating', False) or self._is_holiday_song_active():
+            return False
+        if (time.time() - getattr(self, '_last_user_interaction_ts', 0.0)) < 180.0:
+            return False
+        if hasattr(self, 'left_panel') and getattr(self.left_panel, 'is_speaking', False):
+            return False
+        for attr in ('voice_worker', 'text_worker', 'mini_text_worker', 'ambient_worker'):
+            w = getattr(self, attr, None)
+            if w is not None and w.isRunning():
+                return False
+        if self._is_media_actively_playing():
+            return False
+        return True
+
+    def _on_ambient_timer(self):
+        if not self._can_trigger_ambient_chatter():
+            self._schedule_ambient_chatter(min_sec=300, max_sec=600)
+            return
+        llm = getattr(getattr(self, 'command_parser', None), 'llm', None)
+        if llm is None:
+            self._schedule_ambient_chatter(min_sec=300, max_sec=600)
+            return
+        self.ambient_worker = AmbientChatterWorker(llm, self._ambient_recent, parent=self)
+        self.ambient_worker.phrase_ready.connect(self._on_ambient_phrase_ready)
+        self.ambient_worker.finished.connect(lambda: self._schedule_ambient_chatter())
+        self.ambient_worker.start()
+
+    def _on_ambient_phrase_ready(self, phrase: str, emotion: str):
+        if not phrase or not self._can_trigger_ambient_chatter():
+            return
+        self._ambient_recent.append(phrase)
+        if len(self._ambient_recent) > 5:
+            self._ambient_recent = self._ambient_recent[-5:]
+        emo = emotion or "neutral"
+        if hasattr(self, 'left_panel'):
+            self.left_panel.set_emotion(emo)
+        if hasattr(self, 'mini_window'):
+            self.mini_window.mini_mic.set_emotion(emo)
+        self.stream_text_to_chat(phrase, emotion=emo)
+        self.speak_reply(phrase, is_whisper=bool(self.config.get("is_whisper_mode", False)))
+
     def toggle_game_mode(self, *args, enable=None, announce=True):
         if enable is not None:
             self.is_game_mode = bool(enable)
@@ -3924,6 +4083,8 @@ class MainWindow(QWidget):
             print(f"[Shutdown Error]: {e}")
         if hasattr(self, 'ny_check_timer') and self.ny_check_timer and self.ny_check_timer.isActive():
             self.ny_check_timer.stop()
+        if hasattr(self, 'ambient_timer') and self.ambient_timer and self.ambient_timer.isActive():
+            self.ambient_timer.stop()
         if hasattr(self, '_ny_song_fade_timer') and self._ny_song_fade_timer and self._ny_song_fade_timer.isActive():
             self._ny_song_fade_timer.stop()
         self.stop_new_year_song(fade_sec=0.0)
@@ -4512,6 +4673,7 @@ class MainWindow(QWidget):
     def on_speech_recognized(self, text, audio_data=None):
         if not self.ui_revealed or getattr(self, 'is_game_mode', False):
             return
+        self._reset_ambient_chatter_timer()
 
         if getattr(self, 'right_panel', None) and getattr(self.right_panel, 'attached_file', None):
             self.chat_history.append(f"Вы (голос): {text}")
@@ -4629,6 +4791,7 @@ class MainWindow(QWidget):
     def send_message(self):
         if not self.ui_revealed:
             return
+        self._reset_ambient_chatter_timer()
 
         if hasattr(self, 'tts_thread') and self.tts_thread.isRunning():
             self.tts_thread.stop()
@@ -4725,6 +4888,8 @@ class MainWindow(QWidget):
 
         if hasattr(self, 'ny_check_timer') and self.ny_check_timer and self.ny_check_timer.isActive():
             self.ny_check_timer.stop()
+        if hasattr(self, 'ambient_timer') and self.ambient_timer and self.ambient_timer.isActive():
+            self.ambient_timer.stop()
         if hasattr(self, '_ny_song_fade_timer') and self._ny_song_fade_timer and self._ny_song_fade_timer.isActive():
             self._ny_song_fade_timer.stop()
         self.stop_new_year_song(fade_sec=0.0)
@@ -4790,7 +4955,7 @@ class MainWindow(QWidget):
                         sw.wait(200)
 
         for worker_name in (
-            'voice_worker', 'text_worker', 'mini_text_worker',
+            'voice_worker', 'text_worker', 'mini_text_worker', 'ambient_worker',
             '_vlc_install_worker', '_torrserver_download_worker',
         ):
             worker = getattr(self, worker_name, None)
