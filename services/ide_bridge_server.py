@@ -40,14 +40,14 @@ IDE_MODEL_CATALOG = [
         "object": "model",
         "created": 1735689600,
         "owned_by": "akira",
-        "description": "Gemini Neon via RouterAI (auto-healed)",
+        "description": "DeepSeek V4 Pro via RouterAI (auto-healed)",
     },
     {
         "id": "akira-uchuu",
         "object": "model",
         "created": 1735689600,
         "owned_by": "akira",
-        "description": "Gemini Carbon via RouterAI (auto-healed)",
+        "description": "Gemini 4 Neon via RouterAI (auto-healed)",
     },
 ]
 

@@ -116,7 +116,7 @@ class TestStage9ModelResolver(unittest.TestCase):
                     return {
                         "data": [
                             {"id": "openai/gpt-4o-mini"},
-                            {"id": "google/gemini-4.5-neon"},
+                            {"id": "deepseek/deepseek-v4-pro-0901"},
                             {"id": "google/gemini-2.5-flash"},
                         ]
                     }
@@ -143,7 +143,7 @@ class TestStage9ModelResolver(unittest.TestCase):
 
             def _attempt(model_id: str):
                 seen.append(model_id)
-                if model_id == "google/gemini-4-neon":
+                if model_id == "deepseek/deepseek-v4-pro-0813":
                     err = RuntimeError("HTTP 400: deprecated model")
                     err.status_code = 400
                     raise err
@@ -152,11 +152,11 @@ class TestStage9ModelResolver(unittest.TestCase):
             with patch("services.model_resolver.httpx.AsyncClient", _FakeAsyncClient):
                 res, used = resolver.execute_sync_with_recovery("ginga", "sk-user-routerai", _attempt)
 
-            self.assertEqual(res, "healed:google/gemini-4.5-neon")
-            self.assertEqual(used, "google/gemini-4.5-neon")
-            self.assertEqual(seen, ["google/gemini-4-neon", "google/gemini-4.5-neon"])
+            self.assertEqual(res, "healed:deepseek/deepseek-v4-pro-0901")
+            self.assertEqual(used, "deepseek/deepseek-v4-pro-0901")
+            self.assertEqual(seen, ["deepseek/deepseek-v4-pro-0813", "deepseek/deepseek-v4-pro-0901"])
             saved = json.loads(cache_file.read_text(encoding="utf-8"))
-            self.assertEqual(saved["ginga"], "google/gemini-4.5-neon")
+            self.assertEqual(saved["ginga"], "deepseek/deepseek-v4-pro-0901")
 
     def test_05_level3_auth_error_not_treated_as_missing_model(self):
         from services.model_resolver import ModelResolver
@@ -213,7 +213,7 @@ class TestStage9ModelResolver(unittest.TestCase):
                 llm.ROUTERAI_MODELS = dict(LLMProvider.ROUTERAI_MODELS)
 
                 def _fake_ask(slug, _msgs):
-                    if slug == "google/gemini-4-carbon":
+                    if slug == "google/gemini-4-neon":
                         e = RuntimeError("404: model does not exist")
                         e.status_code = 404
                         raise e
