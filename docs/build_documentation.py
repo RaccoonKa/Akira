@@ -11,8 +11,8 @@ from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
 
 ROOT = Path(__file__).resolve().parent.parent
-SOURCE = ROOT / "docs" / "Akira_Documentation_v6.md"
-OUTPUT = ROOT / "Akira_Documentation_v6.docx"
+SOURCE = ROOT / "docs" / "Akira_Documentation.md"
+OUTPUT = ROOT / "Akira_Documentation.docx"
 
 INK = "111827"
 MUTED = "6B7280"

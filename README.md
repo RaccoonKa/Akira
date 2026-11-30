@@ -204,7 +204,7 @@
 </details>
 
 > [!NOTE]
-> **Full Documentation (Edition 6.0 / v5.2.0):** Read [`Akira_Documentation.pdf`](Akira_Documentation.pdf) or edit [`Akira_Documentation_v6.docx`](Akira_Documentation_v6.docx) (complete manual covering architecture, Memory v3, IDE Bridge, ModelResolver, Ambient Chatter, Telegram Cloud Sync, Linux/Windows setup, and troubleshooting; Markdown source in [`docs/Akira_Documentation_v6.md`](docs/Akira_Documentation_v6.md)).
+> **Full Documentation (Edition 6.0 / v5.2.0):** Read [`Akira_Documentation.pdf`](Akira_Documentation.pdf) or edit [`Akira_Documentation.docx`](Akira_Documentation.docx) (complete manual covering architecture, Memory v3, IDE Bridge, ModelResolver, Ambient Chatter, Telegram Cloud Sync, Linux/Windows setup, and troubleshooting; Markdown source in [`docs/Akira_Documentation.md`](docs/Akira_Documentation.md)).
 
 ---
 
