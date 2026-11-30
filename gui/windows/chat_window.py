@@ -4764,6 +4764,11 @@ class MainWindow(QWidget):
                     self.mini_window.mini_mic.set_processing(False)
 
             self._handle_command_action(response)
+            try:
+                from services.telegram.telegram_bot import push_context_snapshot_to_server
+                push_context_snapshot_to_server()
+            except Exception:
+                pass
         else:
             self.left_panel.set_processing(False)
             if hasattr(self, 'mini_window'):
@@ -4862,11 +4867,21 @@ class MainWindow(QWidget):
                 self.speak_reply(voice_text, is_whisper=False)
 
             self._handle_command_action(response)
+            try:
+                from services.telegram.telegram_bot import push_context_snapshot_to_server
+                push_context_snapshot_to_server()
+            except Exception:
+                pass
 
     def on_stt_error(self, err):
         pass
 
     def closeEvent(self, event):
+        try:
+            from services.telegram.telegram_bot import push_context_snapshot_to_server
+            push_context_snapshot_to_server(force=True)
+        except Exception:
+            pass
         if not event.spontaneous() or getattr(self, "_is_shutting_down", False):
             event.accept()
             return
@@ -4929,6 +4944,11 @@ class MainWindow(QWidget):
                 pass
 
         if hasattr(self, 'telegram_thread') and self.telegram_thread and self.telegram_thread.isRunning():
+            try:
+                from services.telegram.telegram_bot import push_context_snapshot_to_server
+                push_context_snapshot_to_server(force=True)
+            except Exception:
+                pass
             self.telegram_thread.stop()
             if not self.telegram_thread.wait(1200):
                 self.telegram_thread.terminate()

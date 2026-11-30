@@ -355,7 +355,8 @@ class StudioWorker(QThread):
         response = self.parser.process_command(
             self.text,
             is_voice=False,
-            attached_file=self.attached_file
+            attached_file=self.attached_file,
+            source="studio"
         )
         self.result_ready.emit(response)
 

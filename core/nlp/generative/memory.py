@@ -109,6 +109,23 @@ class MemoryManager:
                 f"Используй эти факты естественным образом в общении, если это уместно."
             )
 
+    def get_memory_summary(self, max_chars: int = 2000) -> str:
+        with self.lock:
+            if not self.facts:
+                return ""
+            lines: list[str] = []
+            total = 0
+            for fact in self.facts:
+                line = f"- {fact}"
+                extra = len(line) + (1 if lines else 0)
+                if total + extra > max_chars:
+                    if not lines:
+                        lines.append(line[:max_chars])
+                    break
+                lines.append(line)
+                total += extra
+            return "\n".join(lines)
+
     def extract_facts_async(self, client, model_name: str, user_text: str, assistant_reply: str):
         threading.Thread(
             target=self._extract_worker,
