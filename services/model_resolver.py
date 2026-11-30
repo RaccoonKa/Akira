@@ -121,7 +121,8 @@ class ModelResolver:
         routerai_models_url: str = ROUTERAI_MODELS_URL,
         vps_timeout: float = 3.0,
     ):
-        self._cache_path = cache_path or get_user_data_path("models_cache.json")
+        self._uses_default_cache_path = cache_path is None
+        self._cache_path = cache_path or get_user_data_path("cache", "models_cache.json")
         self.vps_url = vps_url
         self.routerai_models_url = routerai_models_url
         self.vps_timeout = float(vps_timeout)
@@ -137,9 +138,15 @@ class ModelResolver:
                 return
             slots = dict(DEFAULT_SLOT_MODELS)
             cache_exists = os.path.isfile(self._cache_path)
-            if cache_exists:
+            legacy_path = get_user_data_path("models_cache.json") if self._uses_default_cache_path else ""
+            migrated_legacy = False
+            read_path = self._cache_path
+            if not cache_exists and legacy_path and os.path.isfile(legacy_path):
+                read_path = legacy_path
+                migrated_legacy = True
+            if cache_exists or migrated_legacy:
                 try:
-                    with open(self._cache_path, "r", encoding="utf-8") as f:
+                    with open(read_path, "r", encoding="utf-8") as f:
                         data = json.load(f)
                     if isinstance(data, dict):
                         source = data.get("slots") if isinstance(data.get("slots"), dict) else data
@@ -153,6 +160,11 @@ class ModelResolver:
             self._loaded = True
             if not cache_exists:
                 self._write_cache_unlocked()
+            if migrated_legacy and os.path.isfile(self._cache_path):
+                try:
+                    os.remove(legacy_path)
+                except Exception:
+                    pass
 
     def _write_cache_unlocked(self):
         try:

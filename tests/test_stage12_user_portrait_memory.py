@@ -152,9 +152,15 @@ class TestStage12UserPortraitMemory(unittest.TestCase):
 
     def test_05_settings_frame_portrait_card_reload_and_item_delete(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        from PyQt6.QtWidgets import QApplication, QMainWindow
+        from PyQt6.QtWidgets import QApplication, QMainWindow, QPushButton
         from core.nlp.generative.memory import MemoryManager
         from gui.windows.settings_window import SettingsFrame
+        from services.model_resolver import ModelResolver
+        from services.telegram import telegram_bot as tg_mod
+
+        resolver = ModelResolver()
+        self.assertTrue(resolver._cache_path.endswith(os.path.join("cache", "models_cache.json")))
+        self.assertTrue(str(tg_mod.SYNC_STATE_PATH).endswith(os.path.join("telegram", "telegram_sync_state.json")))
 
         app = QApplication.instance() or QApplication(sys.argv)
         with tempfile.TemporaryDirectory(prefix="akira_mem_ui_") as tmp:
@@ -176,9 +182,21 @@ class TestStage12UserPortraitMemory(unittest.TestCase):
                 try:
                     self.assertTrue(hasattr(panel, "card_portrait"))
                     self.assertTrue(hasattr(panel, "lbl_portrait_summary"))
+                    self.assertIs(panel.cards[0], panel.card_user)
+                    self.assertIs(panel.cards[1], panel.card_portrait)
+
+                    panel.resize(344, 500)
+                    panel.show()
+                    panel.card_cloud.set_expanded(True)
+                    app.processEvents()
+                    self.assertLessEqual(panel.scroll.widget().width(), panel.scroll.viewport().width())
+
                     panel.refresh_portrait_ui(reload_disk=True)
                     self.assertIn("Пишет Акиру на Python", panel.lbl_portrait_summary.text())
                     self.assertEqual(panel.portrait_items_layout.count(), 1)
+                    del_btns = panel.portrait_items_container.findChildren(QPushButton, "PortraitDeleteBtn")
+                    self.assertEqual(len(del_btns), 1)
+                    self.assertEqual(del_btns[0].text(), "✕")
 
                     mm2 = MemoryManager()
                     mm2.add_fact("Живёт в Калининграде", category="identity", push_sync=False)
