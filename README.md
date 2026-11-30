@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/RaccoonKa/Akira/releases"><img src="https://img.shields.io/badge/RELEASE-v5.1.0-facc15?style=for-the-badge&logo=github&logoColor=090b12&labelColor=181c29" alt="Release v5.1.0"/></a>
+  <a href="https://github.com/RaccoonKa/Akira/releases"><img src="https://img.shields.io/badge/RELEASE-v5.2.0-facc15?style=for-the-badge&logo=github&logoColor=090b12&labelColor=181c29" alt="Release v5.2.0"/></a>
   <img src="https://img.shields.io/badge/PYTHON-3.11%20%7C%203.12-fb923c?style=for-the-badge&logo=python&logoColor=white&labelColor=181c29" alt="Python"/>
   <img src="https://img.shields.io/badge/GUI-PyQt6%20Studio-facc15?style=for-the-badge&logo=qt&logoColor=white&labelColor=181c29" alt="PyQt6"/>
   <img src="https://img.shields.io/badge/ONNX-CUDA%20%2B%20DirectML-67e8f9?style=for-the-badge&logo=onnx&logoColor=white&labelColor=181c29" alt="ONNX Runtime"/>
@@ -147,10 +147,10 @@
 <details open>
 <summary><b>🪟 Windows Installation (<code>.msi</code>)</b></summary>
 
-1. Download `Akira-Setup-v5.1.0.msi` from [**GitHub Releases**](https://github.com/RaccoonKa/Akira/releases).
+1. Download `Akira-Setup-v5.2.0.msi` from [**GitHub Releases**](https://github.com/RaccoonKa/Akira/releases).
    - *If the release uses split parts (`.msi.part01`, `.msi.part02`, ...), download all parts into one folder, open `cmd` there, and combine them:*
      ```bat
-     copy /b Akira-Setup-v5.1.0.msi.part* Akira-Setup-v5.1.0.msi
+     copy /b Akira-Setup-v5.2.0.msi.part* Akira-Setup-v5.2.0.msi
      ```
 2. Open the `.msi` file and follow the installer wizard.
 
@@ -159,10 +159,10 @@
 <details open>
 <summary><b>🐧 Linux Mint / Ubuntu / Debian Installation (<code>.deb</code>)</b></summary>
 
-1. Download all `.deb.part*` files (`akira_5.1.0_amd64.deb.part01`, `akira_5.1.0_amd64.deb.part02`, ...) from [**GitHub Releases**](https://github.com/RaccoonKa/Akira/releases) into the same folder.
+1. Download all `.deb.part*` files (`akira_5.2.0_amd64.deb.part01`, `akira_5.2.0_amd64.deb.part02`, ...) from [**GitHub Releases**](https://github.com/RaccoonKa/Akira/releases) into the same folder.
 2. Open a terminal in that folder, merge the parts, and install:
    ```bash
-   cat akira_5.1.0_amd64.deb.part* > akira_5.1.0_amd64.deb && sudo apt install -y ./akira_5.1.0_amd64.deb
+   cat akira_5.2.0_amd64.deb.part* > akira_5.2.0_amd64.deb && sudo apt install -y ./akira_5.2.0_amd64.deb
    ```
 3. To uninstall later (your personal configs and chats in `~/.local/share/Akira` stay intact):
    ```bash
