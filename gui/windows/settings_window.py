@@ -1308,7 +1308,7 @@ class SettingsFrame(QFrame):
         row_tg_cloud_top = QHBoxLayout()
         row_tg_cloud_top.setContentsMargins(0, 0, 0, 0)
         row_tg_cloud_top.setSpacing(6)
-        lbl_tg_cloud = QLabel("Облачный чат в Telegram (когда ПК выключен)")
+        lbl_tg_cloud = QLabel("Облачный чат в Telegram")
         lbl_tg_cloud.setObjectName("ToggleLabel")
         lbl_tg_cloud.setFont(QFont(self.font_family, 9))
         row_tg_cloud_top.addWidget(lbl_tg_cloud, 1)
@@ -2050,7 +2050,7 @@ class SettingsFrame(QFrame):
         if getattr(_tg_mod, "is_cloud_profile_synced", False):
             self.lbl_tg_cloud_status.setText("✓ Профиль синхронизирован с облачным хабом")
         else:
-            self.lbl_tg_cloud_status.setText("✓ Готов к синхронизации с облачным хабом")
+            self.lbl_tg_cloud_status.setText("✓ Готов к синхронизации")
         self.lbl_tg_cloud_status.setStyleSheet(f"color: {active_col};")
 
     def _get_memory_manager(self):
@@ -2275,6 +2275,7 @@ class SettingsFrame(QFrame):
     def _update_all_statuses_ui(self):
         self._update_modes_status_ui()
         self._update_routerai_status_ui()
+        self._update_telegram_cloud_status_ui()
         self._update_gigachat_status_ui()
         self._update_yandex_status_ui()
         self._update_yandex_iot_status_ui()
@@ -2381,7 +2382,14 @@ class SettingsFrame(QFrame):
                     b.setStyleSheet(action_css)
 
     def _update_theme_ui(self):
-        for tog in (self.autostart_toggle, self.spotify_toggle, self.face_rec_toggle, self.eye_tracking_toggle, self.gestures_toggle):
+        for tog in (
+            self.autostart_toggle,
+            self.telegram_cloud_toggle,
+            self.spotify_toggle,
+            self.face_rec_toggle,
+            self.eye_tracking_toggle,
+            self.gestures_toggle,
+        ):
             tog.set_theme(self.current_theme)
         if hasattr(self, 'cards'):
             for card in self.cards:

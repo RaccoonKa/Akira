@@ -100,7 +100,7 @@ class TestStage10TelegramCloudSync(unittest.TestCase):
 
     def test_03_dialog_statuses_and_settings_cloud_toggle(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        from PyQt6.QtWidgets import QApplication, QMainWindow
+        from PyQt6.QtWidgets import QApplication, QLabel, QMainWindow
         from gui.dialogs.telegram_pair_dialog import TelegramPairDialog
         from gui.windows.settings_window import SettingsFrame
         from services.telegram import telegram_bot as tg_mod
@@ -136,10 +136,26 @@ class TestStage10TelegramCloudSync(unittest.TestCase):
             panel._update_telegram_cloud_status_ui()
             self.assertIn("Нужен ключ RouterAI", panel.lbl_tg_cloud_status.text())
 
-            tg_mod.is_cloud_profile_synced = True
+            tg_mod.is_cloud_profile_synced = False
             panel.routerai_key = "sk-live"
             panel._update_telegram_cloud_status_ui()
+            self.assertEqual(panel.lbl_tg_cloud_status.text(), "✓ Готов к синхронизации")
+
+            tg_mod.is_cloud_profile_synced = True
+            panel._update_telegram_cloud_status_ui()
             self.assertIn("синхронизирован", panel.lbl_tg_cloud_status.text())
+
+            label_texts = [lbl.text() for lbl in panel.findChildren(QLabel)]
+            self.assertIn("Облачный чат в Telegram", label_texts)
+            self.assertFalse(any("когда ПК выключен" in t for t in label_texts))
+
+            panel.set_theme("light")
+            self.assertEqual(panel.telegram_cloud_toggle.theme, "light")
+            self.assertEqual(panel.telegram_cloud_toggle.theme, panel.autostart_toggle.theme)
+
+            panel.set_theme("dark")
+            self.assertEqual(panel.telegram_cloud_toggle.theme, "dark")
+            self.assertEqual(panel.telegram_cloud_toggle.theme, panel.autostart_toggle.theme)
         finally:
             panel.deleteLater()
             host.deleteLater()
