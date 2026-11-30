@@ -17,18 +17,22 @@ if str(ROOT_DIR) not in sys.path:
 
 class TestStage9ModelResolver(unittest.TestCase):
     def test_01_no_hash_comments_in_model_resolver_and_ide_bridge(self):
-        for rel in ("services/model_resolver.py", "services/ide_bridge_server.py"):
+        for rel in (
+            "services/model_resolver.py",
+            "services/ide_bridge_server.py",
+            "tests/test_stage9_model_resolver.py",
+        ):
             src = (ROOT_DIR / rel).read_text(encoding="utf-8")
             tokens = list(tokenize.generate_tokens(io.StringIO(src).readline))
             comments = [tok for tok in tokens if tok.type == tokenize.COMMENT]
             self.assertEqual(comments, [], f"Found comments in {rel}: {comments}")
 
     def test_02_default_cache_and_zero_vps_overhead_on_normal_calls(self):
-        from services.model_resolver import DEFAULT_SLOT_MODELS, ModelResolver
+        from services.model_resolver import CACHE_SCHEMA_VERSION, DEFAULT_SLOT_MODELS, ModelResolver
 
         with tempfile.TemporaryDirectory(prefix="akira_mr_norm_") as tmp:
             cache_file = Path(tmp) / "models_cache.json"
-            resolver = ModelResolver(cache_path=str(cache_file))
+            resolver = ModelResolver(cache_path=str(cache_file), auto_sync=False)
 
             with patch("services.model_resolver.httpx.AsyncClient") as mock_http:
                 self.assertEqual(resolver.get_model("kasumi"), DEFAULT_SLOT_MODELS["kasumi"])
@@ -46,6 +50,7 @@ class TestStage9ModelResolver(unittest.TestCase):
 
             self.assertTrue(cache_file.is_file())
             cached = json.loads(cache_file.read_text(encoding="utf-8"))
+            self.assertEqual(cached["schema_version"], CACHE_SCHEMA_VERSION)
             self.assertEqual(cached["kasumi"], DEFAULT_SLOT_MODELS["kasumi"])
 
     def test_03_level1_vps_recovery_and_cache_persistence(self):
@@ -53,7 +58,7 @@ class TestStage9ModelResolver(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(prefix="akira_mr_vps_") as tmp:
             cache_file = Path(tmp) / "models_cache.json"
-            resolver = ModelResolver(cache_path=str(cache_file))
+            resolver = ModelResolver(cache_path=str(cache_file), auto_sync=False)
             seen_models = []
             recorded_timeouts = []
 
@@ -99,7 +104,7 @@ class TestStage9ModelResolver(unittest.TestCase):
             self.assertEqual(seen_models, ["deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v5-flash"])
             self.assertEqual(recorded_timeouts, [3.0])
 
-            reloaded = ModelResolver(cache_path=str(cache_file))
+            reloaded = ModelResolver(cache_path=str(cache_file), auto_sync=False)
             self.assertEqual(reloaded.get_model("kasumi"), "deepseek/deepseek-v5-flash")
 
     def test_04_level2_routerai_self_healing_when_vps_unavailable(self):
@@ -107,7 +112,7 @@ class TestStage9ModelResolver(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(prefix="akira_mr_live_") as tmp:
             cache_file = Path(tmp) / "models_cache.json"
-            resolver = ModelResolver(cache_path=str(cache_file))
+            resolver = ModelResolver(cache_path=str(cache_file), auto_sync=False)
 
             class _FakeRouterModelsResp:
                 status_code = 200
@@ -162,7 +167,7 @@ class TestStage9ModelResolver(unittest.TestCase):
         from services.model_resolver import ModelResolver
 
         with tempfile.TemporaryDirectory(prefix="akira_mr_auth_") as tmp:
-            resolver = ModelResolver(cache_path=str(Path(tmp) / "models_cache.json"))
+            resolver = ModelResolver(cache_path=str(Path(tmp) / "models_cache.json"), auto_sync=False)
 
             def _attempt(_model_id: str):
                 err = RuntimeError("Error 401: Invalid API key provided")
@@ -181,7 +186,7 @@ class TestStage9ModelResolver(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(prefix="akira_mr_e2e_") as tmp:
             cache_file = Path(tmp) / "models_cache.json"
-            resolver = ModelResolver(cache_path=str(cache_file))
+            resolver = ModelResolver(cache_path=str(cache_file), auto_sync=False)
 
             class _FakeVpsResp:
                 status_code = 200
@@ -267,6 +272,151 @@ class TestStage9ModelResolver(unittest.TestCase):
                     self.assertEqual(resolver.get_model("kasumi"), "deepseek/deepseek-live-healed")
                 finally:
                     srv.stop()
+
+    def test_07_startup_background_sync_updates_slots_and_cache(self):
+        from services.model_resolver import CACHE_SCHEMA_VERSION, ModelResolver
+
+        with tempfile.TemporaryDirectory(prefix="akira_mr_sync_") as tmp:
+            cache_file = Path(tmp) / "models_cache.json"
+            recorded_requests = []
+
+            class _FakeSyncResp:
+                status_code = 200
+
+                def json(self):
+                    return {
+                        "version": 2,
+                        "slots": {
+                            "kasumi": {"primary": "deepseek/deepseek-v4.2-flash", "fallbacks": []},
+                            "ginga": {"primary": "deepseek/deepseek-v4-pro-0915", "fallbacks": []},
+                            "uchuu": {"primary": "google/gemini-4.5-neon", "fallbacks": []},
+                        },
+                    }
+
+            class _FakeClient:
+                def __init__(self, timeout=None):
+                    self.timeout = timeout
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, exc_type, exc, tb):
+                    return False
+
+                def get(self, url, headers=None):
+                    recorded_requests.append((url, self.timeout))
+                    return _FakeSyncResp()
+
+            with patch("services.model_resolver.httpx.Client", _FakeClient):
+                resolver = ModelResolver(cache_path=str(cache_file))
+                self.assertIsNotNone(resolver._sync_thread)
+                self.assertTrue(resolver._sync_thread.daemon)
+                resolver._sync_thread.join(timeout=3.0)
+                self.assertFalse(resolver._sync_thread.is_alive())
+
+            self.assertEqual(len(recorded_requests), 1)
+            self.assertEqual(recorded_requests[0][0], "http://REDACTED_HUB_IP:8000/api/models-config")
+            self.assertGreaterEqual(recorded_requests[0][1], 3.0)
+            self.assertLessEqual(recorded_requests[0][1], 4.0)
+
+            self.assertEqual(resolver.get_model("kasumi"), "deepseek/deepseek-v4.2-flash")
+            self.assertEqual(resolver.get_model("ginga"), "deepseek/deepseek-v4-pro-0915")
+            self.assertEqual(resolver.get_model("uchuu"), "google/gemini-4.5-neon")
+
+            saved = json.loads(cache_file.read_text(encoding="utf-8"))
+            self.assertEqual(saved["schema_version"], CACHE_SCHEMA_VERSION)
+            self.assertEqual(saved["kasumi"], "deepseek/deepseek-v4.2-flash")
+            self.assertEqual(saved["ginga"], "deepseek/deepseek-v4-pro-0915")
+            self.assertEqual(saved["uchuu"], "google/gemini-4.5-neon")
+
+    def test_08_stale_cache_migration_resets_old_ginga_and_schema(self):
+        from services.model_resolver import CACHE_SCHEMA_VERSION, DEFAULT_SLOT_MODELS, ModelResolver
+
+        with tempfile.TemporaryDirectory(prefix="akira_mr_migrate_") as tmp:
+            cache_file = Path(tmp) / "models_cache.json"
+            cache_file.write_text(
+                json.dumps(
+                    {
+                        "kasumi": "deepseek/deepseek-v4.1-flash",
+                        "ginga": "google/gemini-4-neon",
+                        "uchuu": "google/gemini-4-neon",
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            resolver = ModelResolver(cache_path=str(cache_file), auto_sync=False)
+            self.assertEqual(resolver.get_model("kasumi"), DEFAULT_SLOT_MODELS["kasumi"])
+            self.assertEqual(resolver.get_model("ginga"), DEFAULT_SLOT_MODELS["ginga"])
+            self.assertEqual(resolver.get_model("uchuu"), DEFAULT_SLOT_MODELS["uchuu"])
+
+            migrated = json.loads(cache_file.read_text(encoding="utf-8"))
+            self.assertEqual(migrated["schema_version"], CACHE_SCHEMA_VERSION)
+            self.assertEqual(migrated["ginga"], "deepseek/deepseek-v4-pro-0813")
+
+            cache_file.write_text(
+                json.dumps(
+                    {
+                        "schema_version": CACHE_SCHEMA_VERSION,
+                        "kasumi": "deepseek/deepseek-v4.1-flash",
+                        "ginga": "google/gemini-4-neon",
+                        "uchuu": "google/gemini-4-neon",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            resolver_stale_ginga = ModelResolver(cache_path=str(cache_file), auto_sync=False)
+            self.assertEqual(resolver_stale_ginga.get_model("ginga"), DEFAULT_SLOT_MODELS["ginga"])
+            migrated_again = json.loads(cache_file.read_text(encoding="utf-8"))
+            self.assertEqual(migrated_again["ginga"], DEFAULT_SLOT_MODELS["ginga"])
+
+    def test_09_startup_sync_resilient_to_network_error_and_timeout(self):
+        from services.model_resolver import CACHE_SCHEMA_VERSION, DEFAULT_SLOT_MODELS, ModelResolver
+
+        with tempfile.TemporaryDirectory(prefix="akira_mr_err_") as tmp:
+            cache_file = Path(tmp) / "models_cache.json"
+            cache_file.write_text(
+                json.dumps(
+                    {
+                        "schema_version": CACHE_SCHEMA_VERSION,
+                        "kasumi": "deepseek/deepseek-cached-flash",
+                        "ginga": "deepseek/deepseek-cached-pro",
+                        "uchuu": "google/gemini-cached-neon",
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            class _FailingClient:
+                def __init__(self, timeout=None):
+                    pass
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, exc_type, exc, tb):
+                    return False
+
+                def get(self, url, headers=None):
+                    raise httpx.ConnectTimeout("Hub timed out")
+
+            with patch("services.model_resolver.httpx.Client", _FailingClient):
+                resolver = ModelResolver(cache_path=str(cache_file))
+                self.assertIsNotNone(resolver._sync_thread)
+                resolver._sync_thread.join(timeout=3.0)
+                self.assertFalse(resolver._sync_thread.is_alive())
+
+            self.assertEqual(resolver.get_model("kasumi"), "deepseek/deepseek-cached-flash")
+            self.assertEqual(resolver.get_model("ginga"), "deepseek/deepseek-cached-pro")
+            self.assertEqual(resolver.get_model("uchuu"), "google/gemini-cached-neon")
+
+            fresh_cache = Path(tmp) / "fresh_models_cache.json"
+            with patch("services.model_resolver.httpx.Client", _FailingClient):
+                fresh_resolver = ModelResolver(cache_path=str(fresh_cache))
+                self.assertIsNotNone(fresh_resolver._sync_thread)
+                fresh_resolver._sync_thread.join(timeout=3.0)
+
+            self.assertEqual(fresh_resolver.get_all_models(), DEFAULT_SLOT_MODELS)
 
 
 if __name__ == "__main__":
