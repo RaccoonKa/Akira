@@ -1009,10 +1009,10 @@ class OnboardingWizard(QDialog):
         widget = QWidget()
         layout = QVBoxLayout(widget)
         layout.setContentsMargins(0, 2, 0, 0)
-        layout.setSpacing(10)
+        layout.setSpacing(8)
 
         desc = QLabel(
-            "Подключи ключ GigaChat API для живого диалога и долговременной памяти. "
+            "Подключи RouterAI (Студия и облачный Telegram) и/или GigaChat API для живого диалога. "
             "Медиа-плеер, YouTube и прогноз погоды работают автономно без ключей."
         )
         desc.setObjectName("WizardDescText")
@@ -1020,17 +1020,55 @@ class OnboardingWizard(QDialog):
         desc.setWordWrap(True)
         layout.addWidget(desc)
 
-        card, card_layout = self._create_card("НЕЙРОСЕТЕВОЙ ИНТЕЛЛЕКТ (GIGACHAT)")
+        card, card_layout = self._create_card("НЕЙРОСЕТЕВОЙ ИНТЕЛЛЕКТ (ROUTERAI & GIGACHAT)")
+
+        from gui.ui_helpers import get_monospace_font
+
+        cell_routerai = QFrame()
+        cell_routerai.setObjectName("WizardSubCell")
+        cell_r_l = QVBoxLayout(cell_routerai)
+        cell_r_l.setContentsMargins(12, 8, 12, 8)
+        cell_r_l.setSpacing(6)
+
+        row_r_head = QHBoxLayout()
+        row_r_head.setSpacing(6)
+        lbl_routerai = QLabel("RouterAI API (Kasumi, Ginga, Uchū)")
+        lbl_routerai.setObjectName("WizardFieldLabel")
+        lbl_routerai.setFont(QFont(self.font_family, 10))
+        row_r_head.addWidget(lbl_routerai)
+        row_r_head.addStretch()
+
+        btn_routerai_oauth = QPushButton("ВОЙТИ В 1 КЛИК")
+        btn_routerai_oauth.setObjectName("WizardActionBtn")
+        btn_routerai_oauth.setFixedHeight(24)
+        btn_routerai_oauth.setFont(QFont(self.font_family, 8))
+        btn_routerai_oauth.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_routerai_oauth.clicked.connect(self._open_routerai_auth)
+        row_r_head.addWidget(btn_routerai_oauth)
+        cell_r_l.addLayout(row_r_head)
+
+        self.routerai_input = QLineEdit()
+        self.routerai_input.setObjectName("WizardInput")
+        self.routerai_input.setFont(get_monospace_font(10))
+        initial_routerai = ""
+        if isinstance(self.config, dict):
+            api_cfg = self.config.get("api_keys", {})
+            initial_routerai = api_cfg.get("routerai", "") or api_cfg.get("openrouter", "")
+        self.routerai_input.setText(initial_routerai)
+        self.routerai_input.setPlaceholderText("Вставь ключ sk-... или войди через кнопку выше...")
+        self.routerai_input.setFixedHeight(30)
+        cell_r_l.addWidget(self.routerai_input)
+        card_layout.addWidget(cell_routerai)
 
         cell_key = QFrame()
         cell_key.setObjectName("WizardSubCell")
         cell_key_l = QVBoxLayout(cell_key)
-        cell_key_l.setContentsMargins(12, 10, 12, 10)
-        cell_key_l.setSpacing(8)
+        cell_key_l.setContentsMargins(12, 8, 12, 8)
+        cell_key_l.setSpacing(6)
 
         row_head = QHBoxLayout()
         row_head.setSpacing(6)
-        lbl_giga = QLabel("Client Secret (Base64)")
+        lbl_giga = QLabel("GigaChat Client Secret (Base64)")
         lbl_giga.setObjectName("WizardFieldLabel")
         lbl_giga.setFont(QFont(self.font_family, 10))
         row_head.addWidget(lbl_giga)
@@ -1038,7 +1076,7 @@ class OnboardingWizard(QDialog):
 
         btn_portal = QPushButton("ПОРТАЛ SBER")
         btn_portal.setObjectName("WizardSecondaryBtn")
-        btn_portal.setFixedHeight(26)
+        btn_portal.setFixedHeight(24)
         btn_portal.setFont(QFont(self.font_family, 8))
         btn_portal.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_portal.clicked.connect(lambda: webbrowser.open("https://developers.sber.ru/studio/workspaces"))
@@ -1046,21 +1084,20 @@ class OnboardingWizard(QDialog):
 
         btn_paste = QPushButton("ВСТАВИТЬ")
         btn_paste.setObjectName("WizardActionBtn")
-        btn_paste.setFixedHeight(26)
+        btn_paste.setFixedHeight(24)
         btn_paste.setFont(QFont(self.font_family, 8))
         btn_paste.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_paste.clicked.connect(self._paste_giga_token)
         row_head.addWidget(btn_paste)
         cell_key_l.addLayout(row_head)
 
-        from gui.ui_helpers import get_monospace_font
         self.giga_input = QLineEdit()
         self.giga_input.setObjectName("WizardInput")
         self.giga_input.setFont(get_monospace_font(10))
         initial_key = self.config.get("api_keys", {}).get("gigachat", "") if isinstance(self.config, dict) else ""
         self.giga_input.setText(initial_key)
         self.giga_input.setPlaceholderText("Вставь строку авторизационных данных Base64...")
-        self.giga_input.setFixedHeight(34)
+        self.giga_input.setFixedHeight(30)
         cell_key_l.addWidget(self.giga_input)
 
         self.lbl_giga_status = QLabel("")
@@ -1070,7 +1107,7 @@ class OnboardingWizard(QDialog):
 
         card_layout.addWidget(cell_key)
 
-        cell_hint, row_hint = self._make_sub_cell(padding=(12, 9, 12, 9), spacing=10)
+        cell_hint, row_hint = self._make_sub_cell(padding=(12, 8, 12, 8), spacing=10)
         badge_info = QLabel("INFO")
         badge_info.setObjectName("WizardStepBadge")
         badge_info.setFont(QFont(self.font_family, 8))
@@ -1079,7 +1116,7 @@ class OnboardingWizard(QDialog):
         row_hint.addWidget(badge_info, 0, Qt.AlignmentFlag.AlignTop)
 
         self.step2_hint = QLabel(
-            "Этот шаг можно пропустить — подключить GigaChat или модели RouterAI (DeepSeek, Gemini Neon, Gemini Carbon) "
+            "Этот шаг можно пропустить — подключить RouterAI (DeepSeek, Gemini Neon) или GigaChat "
             "можно в любой момент в параметрах системы."
         )
         self.step2_hint.setObjectName("WizardSubDesc")
@@ -1091,6 +1128,12 @@ class OnboardingWizard(QDialog):
         layout.addWidget(card)
         layout.addStretch()
         return widget
+
+    def _open_routerai_auth(self):
+        from gui.dialogs.routerai_auth_dialog import RouterAiAuthDialog
+        dialog = RouterAiAuthDialog(font_family=self.font_family, parent=self)
+        dialog.key_saved.connect(lambda k: self.routerai_input.setText(str(k or "").strip()))
+        dialog.exec()
 
     def _paste_giga_token(self):
         clip = QApplication.clipboard().text().strip()
@@ -1278,7 +1321,7 @@ class OnboardingWizard(QDialog):
 
         tips = [
             ("01", f"Кликни по ядру микрофона или обратись по имени {_hl('«Акира»')}, чтобы отдать голосовую команду."),
-            ("02", f"В параметрах системы можно подключить {_hl('Яндекс Музыку')}, {_hl('Spotify')}, {_hl('Дом с Алисой')} и {_hl('Telegram Remote')}."),
+            ("02", f"В {_hl('Akira Studio')} (до 10 файлов, арты ✨ и музыка) и параметрах системы доступны {_hl('Яндекс Музыка')}, {_hl('Spotify')}, {_hl('Дом с Алисой')}, {_hl('облачный Telegram')} и {_hl('IDE Bridge')}."),
             ("03", f"Сценарии быстрого запуска {_hl('«Работа»')} и {_hl('«Отдых»')} настраиваются в дашборде профилей."),
         ]
 
@@ -1316,6 +1359,10 @@ class OnboardingWizard(QDialog):
         giga_key = self.giga_input.text().strip()
         cfg["api_keys"]["gigachat"] = giga_key
         cfg["modules"]["gigachat"] = bool(giga_key)
+
+        routerai_key = self.routerai_input.text().strip() if hasattr(self, "routerai_input") else ""
+        cfg["api_keys"]["routerai"] = routerai_key
+        cfg["modules"]["routerai"] = bool(routerai_key)
 
         face_on = self.face_toggle.isChecked()
         gest_on = self.gest_toggle.isChecked()

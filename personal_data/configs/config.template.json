@@ -1,4 +1,5 @@
 {
+    "is_developer": false,
     "user_name": "друг",
     "assistant_name": "Акира",
     "user_gender": "male",
@@ -15,8 +16,12 @@
     "custom_alarm_path": "",
     "target_fps": 60,
     "is_muted": false,
+    "is_game_mode": false,
     "is_mini_mode": false,
     "is_whisper_mode": false,
+    "is_ambient_chatter_enabled": true,
+    "telegram_cloud_chat_enabled": true,
+    "new_year_greeted_year": 0,
     "work_apps": [
         "https://github.com"
     ],
@@ -33,9 +38,14 @@
         "routerai": false,
         "memory": true
     },
+    "ide_bridge": {
+        "enabled": true,
+        "port": 11435
+    },
     "api_keys": {
         "gigachat": "",
         "routerai": "",
+        "openrouter": "",
         "telegram_token": "",
         "telegram_admin_id": 0,
         "yandex_music_token": "",

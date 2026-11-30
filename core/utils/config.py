@@ -1,3 +1,4 @@
+import copy
 import json
 import os
 import sys
@@ -157,12 +158,12 @@ def get_user_data_path(*subpaths) -> str:
 
 
 def _deep_merge(default: dict, custom: dict) -> dict:
-    merged = default.copy()
+    merged = copy.deepcopy(default)
     for key, value in custom.items():
         if key in merged and isinstance(merged[key], dict) and isinstance(value, dict):
             merged[key] = _deep_merge(merged[key], value)
         else:
-            merged[key] = value
+            merged[key] = copy.deepcopy(value)
     return merged
 
 
@@ -193,7 +194,7 @@ def load_config() -> dict:
                 pass
 
     if cfg is None:
-        cfg = DEFAULT_CONFIG.copy()
+        cfg = copy.deepcopy(DEFAULT_CONFIG)
         save_config(cfg)
 
     cfg["is_developer"] = is_creator_key_valid()
