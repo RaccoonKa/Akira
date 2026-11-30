@@ -331,14 +331,14 @@ class BentoCard(QFrame):
 
     def _viewport_width_hint(self) -> int:
         if self.width() > 140:
-            return self.width() - 20
+            return self.width() - 24
         vp_w = self.content_viewport.width() if hasattr(self, "content_viewport") else 0
         if self.content_viewport.isVisible() and vp_w > 140:
             return vp_w
         parent_w = self.parentWidget().width() if self.parentWidget() is not None else 0
         if parent_w > 160:
-            return parent_w - 28
-        return 284
+            return parent_w - 32
+        return 280
 
     def _measure_content_height(self, width_hint: int) -> int:
         w = max(180, int(width_hint))
@@ -1651,15 +1651,15 @@ class SettingsFrame(QFrame):
             cell.setObjectName("BentoCell")
             cell.setMinimumWidth(0)
             l = QHBoxLayout(cell)
-            l.setContentsMargins(8, 6, 8, 6)
-            l.setSpacing(4)
+            l.setContentsMargins(6, 5, 6, 5)
+            l.setSpacing(3)
 
             info_col = QVBoxLayout()
-            info_col.setContentsMargins(0, 0, 2, 0)
+            info_col.setContentsMargins(0, 0, 0, 0)
             info_col.setSpacing(2)
             t = QLabel(title)
             t.setObjectName("BentoCellTitle")
-            t.setFont(QFont(self.font_family, 9, ))
+            t.setFont(QFont(self.font_family, 8))
             t.setWordWrap(True)
             t.setMinimumWidth(0)
             t.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
@@ -1675,7 +1675,8 @@ class SettingsFrame(QFrame):
             l.addWidget(guide_btn, 0, Qt.AlignmentFlag.AlignVCenter)
             l.addWidget(hint_btn, 0, Qt.AlignmentFlag.AlignVCenter)
             btn.setParent(cell)
-            btn.setFixedHeight(22)
+            btn.setProperty("compact", True)
+            btn.setFixedHeight(20)
             l.addWidget(btn, 0, Qt.AlignmentFlag.AlignVCenter)
             return cell
 
@@ -1731,13 +1732,13 @@ class SettingsFrame(QFrame):
         cell_sp_toggle.setObjectName("BentoCell")
         cell_sp_toggle.setMinimumWidth(0)
         cell_sp_l = QHBoxLayout(cell_sp_toggle)
-        cell_sp_l.setContentsMargins(8, 6, 8, 6)
-        cell_sp_l.setSpacing(6)
+        cell_sp_l.setContentsMargins(6, 5, 6, 5)
+        cell_sp_l.setSpacing(4)
         lbl_sp_tog = QLabel("Приоритет Spotify (вместо Яндекс)")
         lbl_sp_tog.setObjectName("ToggleLabel")
         lbl_sp_tog.setWordWrap(True)
         lbl_sp_tog.setMinimumWidth(0)
-        lbl_sp_tog.setFont(QFont(self.font_family, 9))
+        lbl_sp_tog.setFont(QFont(self.font_family, 8))
         cell_sp_l.addWidget(lbl_sp_tog, 1)
         cell_sp_l.addWidget(self._create_hint_button("music_service"))
         self.spotify_toggle = ModernToggle(parent=cell_sp_toggle)
@@ -2582,6 +2583,11 @@ class SettingsFrame(QFrame):
                     background-color: #2b313d;
                     color: #ffffff;
                 }
+                QPushButton#BentoActionBtn[compact="true"] {
+                    padding: 3px 7px;
+                    font-size: 8px;
+                    letter-spacing: 0.3px;
+                }
             """
             secondary_css = """
                 QPushButton#BentoSecondaryBtn {
@@ -2628,6 +2634,11 @@ class SettingsFrame(QFrame):
                     padding: 4px 10px;
                     font-size: 9px;
                     letter-spacing: 0.5px;
+                }
+                QPushButton#BentoActionBtn[compact="true"] {
+                    padding: 3px 7px;
+                    font-size: 8px;
+                    letter-spacing: 0.3px;
                 }
                 QPushButton#BentoActionBtn:hover {
                     background: #ffffff;
