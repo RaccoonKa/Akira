@@ -10,6 +10,9 @@ from core.utils.config import get_user_data_path, load_config
 
 VPS_MODELS_CONFIG_URL = "http://185.79.139.120:8000/api/models-config"
 ROUTERAI_MODELS_URL = "https://routerai.ru/api/v1/models"
+CACHE_SCHEMA_VERSION = 2
+STARTUP_SYNC_TIMEOUT = 3.5
+STALE_GINGA_MODEL = "google/gemini-4-neon"
 
 DEFAULT_SLOT_MODELS = {
     "kasumi": "deepseek/deepseek-v4.1-flash",
@@ -120,15 +123,73 @@ class ModelResolver:
         vps_url: str = VPS_MODELS_CONFIG_URL,
         routerai_models_url: str = ROUTERAI_MODELS_URL,
         vps_timeout: float = 3.0,
+        startup_sync_timeout: float = STARTUP_SYNC_TIMEOUT,
+        auto_sync: bool = True,
     ):
         self._uses_default_cache_path = cache_path is None
         self._cache_path = cache_path or get_user_data_path("cache", "models_cache.json")
         self.vps_url = vps_url
         self.routerai_models_url = routerai_models_url
         self.vps_timeout = float(vps_timeout)
+        self.startup_sync_timeout = float(startup_sync_timeout)
         self._lock = threading.RLock()
         self._slots: dict[str, str] = {}
         self._loaded = False
+        self._sync_thread: threading.Thread | None = None
+        if auto_sync:
+            self._start_background_sync()
+
+    def _start_background_sync(self):
+        thread = threading.Thread(
+            target=self._background_sync_worker,
+            name="ModelResolverStartupSync",
+            daemon=True,
+        )
+        self._sync_thread = thread
+        thread.start()
+
+    def _background_sync_worker(self):
+        self.sync_from_vps_blocking()
+
+    def sync_from_vps_blocking(self) -> bool:
+        if not self.vps_url:
+            return False
+        try:
+            with httpx.Client(timeout=self.startup_sync_timeout) as client:
+                resp = client.get(self.vps_url)
+                if resp.status_code != 200:
+                    return False
+                payload = resp.json()
+        except Exception:
+            return False
+
+        if not isinstance(payload, dict):
+            return False
+        raw_slots = payload.get("slots")
+        if not isinstance(raw_slots, dict):
+            return False
+
+        updates: dict[str, str] = {}
+        for key in DEFAULT_SLOT_MODELS:
+            entry = raw_slots.get(key)
+            if isinstance(entry, dict):
+                primary = entry.get("primary")
+                if isinstance(primary, str) and primary.strip():
+                    updates[key] = primary.strip()
+
+        if not updates:
+            return False
+
+        self._ensure_loaded()
+        with self._lock:
+            changed = False
+            for key, model_id in updates.items():
+                if self._slots.get(key) != model_id:
+                    self._slots[key] = model_id
+                    changed = True
+            if changed or not os.path.isfile(self._cache_path):
+                self._write_cache_unlocked()
+        return True
 
     def _ensure_loaded(self):
         if self._loaded:
@@ -140,25 +201,40 @@ class ModelResolver:
             cache_exists = os.path.isfile(self._cache_path)
             legacy_path = get_user_data_path("models_cache.json") if self._uses_default_cache_path else ""
             migrated_legacy = False
+            needs_rewrite = not cache_exists
             read_path = self._cache_path
             if not cache_exists and legacy_path and os.path.isfile(legacy_path):
                 read_path = legacy_path
                 migrated_legacy = True
+                needs_rewrite = True
             if cache_exists or migrated_legacy:
                 try:
                     with open(read_path, "r", encoding="utf-8") as f:
                         data = json.load(f)
                     if isinstance(data, dict):
+                        raw_schema = data.get("schema_version")
+                        schema_version = raw_schema if isinstance(raw_schema, int) else 0
                         source = data.get("slots") if isinstance(data.get("slots"), dict) else data
+                        parsed: dict[str, str] = {}
                         for key in DEFAULT_SLOT_MODELS:
                             val = source.get(key)
                             if isinstance(val, str) and val.strip():
-                                slots[key] = val.strip()
+                                parsed[key] = val.strip()
+                        stale_schema = schema_version < CACHE_SCHEMA_VERSION
+                        stale_ginga = parsed.get("ginga") == STALE_GINGA_MODEL
+                        if stale_schema or stale_ginga:
+                            slots = dict(DEFAULT_SLOT_MODELS)
+                            needs_rewrite = True
+                        else:
+                            for key, val in parsed.items():
+                                slots[key] = val
+                    else:
+                        needs_rewrite = True
                 except Exception:
-                    pass
+                    needs_rewrite = True
             self._slots = slots
             self._loaded = True
-            if not cache_exists:
+            if needs_rewrite:
                 self._write_cache_unlocked()
             if migrated_legacy and os.path.isfile(self._cache_path):
                 try:
@@ -171,8 +247,13 @@ class ModelResolver:
             parent = os.path.dirname(self._cache_path)
             if parent:
                 os.makedirs(parent, exist_ok=True)
+            payload: dict[str, Any] = {"schema_version": CACHE_SCHEMA_VERSION}
+            for key in DEFAULT_SLOT_MODELS:
+                val = self._slots.get(key)
+                if isinstance(val, str) and val.strip():
+                    payload[key] = val.strip()
             with open(self._cache_path, "w", encoding="utf-8") as f:
-                json.dump(self._slots, f, ensure_ascii=False, indent=2)
+                json.dump(payload, f, ensure_ascii=False, indent=2)
         except Exception:
             pass
 
