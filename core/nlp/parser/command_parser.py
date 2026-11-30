@@ -871,7 +871,7 @@ class CommandParser:
             "is_whisper": is_whisper,
         }
 
-    def process_command(self, text, audio_data=None, is_voice=False, attached_file=None):
+    def process_command(self, text, audio_data=None, is_voice=False, attached_file=None, source="compact"):
         if not text and not attached_file:
             return ""
 
@@ -1528,7 +1528,7 @@ class CommandParser:
                         else f"Изучи эти файлы ({len(attached_paths)} шт.), сопоставь их и расскажи кратко, о чем они."
                     )
                     prompt = text if text else default_prompt
-                    ans = self.llm.ask_with_context(prompt, combined_text, file_names=file_names)
+                    ans = self.llm.ask_with_context(prompt, combined_text, file_names=file_names, source=source)
                     return {"user_display": user_display, "chat": ans, "voice": ans, "emotion": emotion, "is_whisper": is_whisper}
                 else:
                     msg = (
@@ -1941,7 +1941,7 @@ class CommandParser:
             is_confident_emo = (emotion != "neutral") and (emo_conf >= 0.75) and (words_count >= 3)
             emo_prefix = f"[Эмоциональный тон пользователя: {emo_desc}] " if is_confident_emo else ""
             prompt_with_emotion = f"{user_prefix}{emo_prefix}{text}"
-            ans = self.llm.ask(prompt_with_emotion, raw_user_text=text)
+            ans = self.llm.ask(prompt_with_emotion, raw_user_text=text, source=source)
             return {"user_display": user_display, "chat": ans, "voice": ans, "emotion": emotion,
                     "is_whisper": is_whisper, "followup": True}
 
@@ -2028,7 +2028,7 @@ class CommandParser:
             prompt_with_emotion = f"{stress_directive}\n\n{prompt_with_emotion}"
             emotion = "sad"
 
-        ans = self.llm.ask(prompt_with_emotion, raw_user_text=text)
+        ans = self.llm.ask(prompt_with_emotion, raw_user_text=text, source=source)
         voice_ans = clean_voice_text(ans) or ans
         return {"user_display": user_display, "chat": ans, "voice": voice_ans, "emotion": emotion, "is_whisper": is_whisper,
                 "followup": True}

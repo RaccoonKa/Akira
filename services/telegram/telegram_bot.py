@@ -32,6 +32,7 @@ else:
 
 SERVER_HOST = "REDACTED_HUB_IP:8000"
 PAIRING_PATH = Path(get_user_data_path("pairing_session.json"))
+SYNC_STATE_PATH = Path(get_user_data_path("telegram_sync_state.json"))
 
 main_window_instance = None
 command_parser_instance = None
@@ -39,6 +40,9 @@ active_ws_client = None
 pending_token_registration = None
 outgoing_queue = None
 is_cloud_profile_synced = False
+_initial_pull_completed = False
+_last_snapshot_push_ts = 0.0
+_last_acked_cloud_id = 0
 
 
 def get_device_uuid() -> str:
@@ -233,6 +237,91 @@ def sync_cloud_profile_to_server(cfg: dict | None = None) -> bool:
     return False
 
 
+def _load_sync_state() -> dict:
+    if SYNC_STATE_PATH.exists():
+        try:
+            with open(SYNC_STATE_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return {"last_pulled_cloud_id": int(data.get("last_pulled_cloud_id", 0) or 0)}
+        except Exception:
+            pass
+    return {"last_pulled_cloud_id": 0}
+
+
+def _save_sync_state(last_pulled_cloud_id: int):
+    try:
+        os.makedirs(SYNC_STATE_PATH.parent, exist_ok=True)
+        with open(SYNC_STATE_PATH, "w", encoding="utf-8") as f:
+            json.dump({"last_pulled_cloud_id": int(last_pulled_cloud_id)}, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+
+def _get_existing_parser():
+    global command_parser_instance, main_window_instance
+    if main_window_instance and getattr(main_window_instance, "command_parser", None):
+        return main_window_instance.command_parser
+    return command_parser_instance
+
+
+def build_context_snapshot_payload(parser=None) -> dict:
+    target_parser = parser if parser is not None else _get_existing_parser()
+    llm = getattr(target_parser, "llm", None) if target_parser is not None else None
+    messages: list[dict] = []
+    memory_summary = ""
+    if llm is not None:
+        if hasattr(llm, "export_compact_snapshot"):
+            messages = llm.export_compact_snapshot(max_messages=14, max_chars=1800)
+        mem = getattr(llm, "memory", None)
+        if mem is not None and hasattr(mem, "get_memory_summary"):
+            memory_summary = mem.get_memory_summary(max_chars=2000)
+    else:
+        from core.nlp.generative.memory import MemoryManager
+        memory_summary = MemoryManager().get_memory_summary(max_chars=2000)
+    return {
+        "action": "push_context_snapshot",
+        "messages": messages,
+        "memory_summary": memory_summary,
+    }
+
+
+def push_context_snapshot_to_server(force: bool = False) -> bool:
+    global active_ws_client, outgoing_queue, _initial_pull_completed, _last_snapshot_push_ts
+    if not _initial_pull_completed:
+        return False
+    now = time.time()
+    if not force and (now - _last_snapshot_push_ts) < 5.0:
+        return False
+    if active_ws_client is None or not active_ws_client.loop or not active_ws_client.loop.is_running():
+        return False
+
+    payload = build_context_snapshot_payload()
+    raw = json.dumps(payload, ensure_ascii=False)
+    _last_snapshot_push_ts = now
+
+    if force and active_ws_client.ws is not None and not getattr(active_ws_client.ws, "closed", False):
+        try:
+            running_loop = None
+            try:
+                running_loop = asyncio.get_running_loop()
+            except RuntimeError:
+                running_loop = None
+            if running_loop is active_ws_client.loop:
+                asyncio.create_task(active_ws_client.ws.send(raw))
+                return True
+            fut = asyncio.run_coroutine_threadsafe(active_ws_client.ws.send(raw), active_ws_client.loop)
+            fut.result(timeout=1.2)
+            return True
+        except Exception:
+            pass
+
+    if outgoing_queue is not None:
+        active_ws_client.loop.call_soon_threadsafe(outgoing_queue.put_nowait, raw)
+        return True
+    return False
+
+
 def send_text_to_server(text: str):
     _enqueue_message({"action": "text_notification", "text": text})
 
@@ -364,7 +453,7 @@ class TelegramBotThread(QThread):
                 self.loop.close()
 
     async def _client_loop(self):
-        global pending_token_registration, outgoing_queue
+        global pending_token_registration, outgoing_queue, _initial_pull_completed
         device_id = get_device_uuid()
         ws_url = f"ws://{SERVER_HOST}/ws/{device_id}"
 
@@ -381,12 +470,14 @@ class TelegramBotThread(QThread):
                         ping_timeout=5
                 ) as ws:
                     self.ws = ws
+                    _initial_pull_completed = False
                     print(f"[TelegramBot]: Связь с сервером установлена (UUID: {device_id})", flush=True)
 
                     cfg_now = load_config()
                     if cfg_now.get("api_keys", {}).get("telegram_admin_id"):
                         try:
                             await ws.send(json.dumps(build_cloud_profile_payload(cfg_now)))
+                            await ws.send(json.dumps({"action": "pull_cloud_history"}))
                         except Exception:
                             pass
 
@@ -460,7 +551,7 @@ class TelegramBotThread(QThread):
                 await asyncio.sleep(2)
 
     async def _handle_server_message(self, data: dict):
-        global pending_token_registration, is_cloud_profile_synced
+        global pending_token_registration, is_cloud_profile_synced, _initial_pull_completed, _last_acked_cloud_id
         action = data.get("action")
         req_id = data.get("req_id")
         payload = data.get("payload", {})
@@ -520,6 +611,53 @@ class TelegramBotThread(QThread):
             is_cloud_profile_synced = True
             return
 
+        if action == "cloud_history_pulled":
+            incoming = data.get("messages") or []
+            state = _load_sync_state()
+            last_id = int(state.get("last_pulled_cloud_id", 0) or 0)
+            fresh = []
+            max_id = last_id
+            for m in incoming:
+                if not isinstance(m, dict):
+                    continue
+                try:
+                    mid = int(m.get("id", 0) or 0)
+                except (TypeError, ValueError):
+                    mid = 0
+                if mid > last_id:
+                    fresh.append(m)
+                    if mid > max_id:
+                        max_id = mid
+
+            if fresh:
+                parser = get_command_parser()
+                llm = getattr(parser, "llm", None) if parser is not None else None
+                if llm is not None and hasattr(llm, "merge_cloud_history"):
+                    llm.merge_cloud_history(fresh)
+                _save_sync_state(max_id)
+                _last_acked_cloud_id = max_id
+                ack_msg = json.dumps({"action": "ack_cloud_history", "max_id": max_id})
+                if self.ws is not None and not getattr(self.ws, "closed", False):
+                    try:
+                        await self.ws.send(ack_msg)
+                    except Exception:
+                        _enqueue_message({"action": "ack_cloud_history", "max_id": max_id})
+                else:
+                    _enqueue_message({"action": "ack_cloud_history", "max_id": max_id})
+
+            _initial_pull_completed = True
+            push_context_snapshot_to_server(force=True)
+            return
+
+        if action == "cloud_history_acked":
+            acked = int(data.get("max_id", 0) or 0)
+            if acked > _last_acked_cloud_id:
+                _last_acked_cloud_id = acked
+            return
+
+        if action == "context_snapshot_synced":
+            return
+
         resp_payload = {}
 
         if action == "save_incoming_file":
@@ -546,12 +684,15 @@ class TelegramBotThread(QThread):
             SystemActions.lock_screen()
             resp_payload = {"text": "Заблокировала твой ПК 🔒"}
         elif action == "restart":
+            push_context_snapshot_to_server(force=True)
             _platform_power.restart_system(delay_seconds=5)
             resp_payload = {"text": "Перезагружаю компьютер... 🔄"}
         elif action == "shutdown":
+            push_context_snapshot_to_server(force=True)
             _platform_power.shutdown_system(delay_seconds=5)
             resp_payload = {"text": "Выключаю ПК. До связи! 👋"}
         elif action == "shutdown_now":
+            push_context_snapshot_to_server(force=True)
             self.download_watcher.stop()
             _platform_power.shutdown_system(delay_seconds=0)
             resp_payload = {"text": "Выключаю прямо сейчас"}
@@ -567,7 +708,8 @@ class TelegramBotThread(QThread):
         elif action == "chat":
             text = payload.get("text", "")
             parser = get_command_parser()
-            result = await self.loop.run_in_executor(None, parser.process_command, text, None, False, None)
+            result = await self.loop.run_in_executor(None, lambda: parser.process_command(text, None, False, None, source="telegram"))
+            push_context_snapshot_to_server()
             if isinstance(result, dict):
                 if result.get("action") == "download_torrserver_and_play":
                     movie_payload = result.get("movie_payload") or {}

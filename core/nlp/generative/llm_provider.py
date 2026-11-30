@@ -7,6 +7,7 @@ import socket
 import struct
 import ctypes
 import datetime
+import threading
 from openai import OpenAI
 from core.utils.config import (
     AKIRA_GIT_AUTHOR_STRING,
@@ -215,6 +216,9 @@ class LLMProvider:
     def __init__(self, max_history=10):
         self.max_history = max_history
         self.history = []
+        self.compact_history = []
+        self.max_compact_history = 14
+        self._history_lock = threading.RLock()
         self.memory = MemoryManager()
         self.lore_rag = LoreRAG()
 
@@ -826,7 +830,109 @@ class LLMProvider:
 
         return ans
 
-    def ask(self, user_text: str, raw_user_text: str = None):
+    def _record_compact_turn(self, user_text: str, assistant_text: str, source: str = "compact"):
+        if source not in ("compact", "telegram"):
+            return
+        u_clean = str(user_text or "").strip()
+        a_clean = str(assistant_text or "").strip()
+        if not u_clean and not a_clean:
+            return
+        if source == "telegram" and u_clean and not u_clean.startswith("[Telegram]"):
+            u_clean = f"[Telegram] {u_clean}"
+        with self._history_lock:
+            if u_clean:
+                self.compact_history.append({"role": "user", "content": u_clean[:1800]})
+            if a_clean:
+                self.compact_history.append({"role": "assistant", "content": a_clean[:1800]})
+            if len(self.compact_history) > self.max_compact_history:
+                self.compact_history = self.compact_history[-self.max_compact_history:]
+
+    def export_compact_snapshot(self, max_messages: int = 14, max_chars: int = 1800) -> list[dict]:
+        with self._history_lock:
+            snapshot = []
+            for item in self.compact_history[-max_messages:]:
+                role = item.get("role")
+                if role not in ("user", "assistant"):
+                    continue
+                content = str(item.get("content", "")).strip()
+                if content.startswith("[Telegram] "):
+                    content = content[len("[Telegram] "):].strip()
+                elif content.startswith("[Telegram]"):
+                    content = content[len("[Telegram]"):].strip()
+                if content:
+                    snapshot.append({"role": role, "content": content[:max_chars]})
+            return snapshot
+
+    def _get_memory_extraction_target(self):
+        has_giga, has_routerai = self.get_key_status()
+        if has_routerai:
+            ok, _ = self._init_routerai()
+            if ok and self.routerai_client is not None:
+                return self.routerai_client, get_model_resolver().get_model("kasumi")
+        if has_giga:
+            ok, _ = self._init_gigachat()
+            if ok and self.giga_client is not None:
+                return self.giga_client, self.giga_model_name
+        return None, ""
+
+    def merge_cloud_history(self, cloud_messages: list[dict], max_turns: int = 14) -> int:
+        valid = []
+        for msg in (cloud_messages or []):
+            if not isinstance(msg, dict):
+                continue
+            role = msg.get("role")
+            content = str(msg.get("content", "")).strip()
+            if role in ("user", "assistant") and content:
+                created_at = float(msg.get("created_at") or 0.0)
+                msg_id = int(msg.get("id") or 0)
+                valid.append((created_at, msg_id, role, content))
+
+        if not valid:
+            return 0
+
+        valid.sort(key=lambda item: (item[0], item[1]))
+        pending_user_text = None
+        pairs_for_memory: list[tuple[str, str]] = []
+
+        with self._history_lock:
+            for _, _, role, raw_content in valid:
+                stored_content = raw_content
+                if role == "user":
+                    if not raw_content.startswith("[Telegram]"):
+                        stored_content = f"[Telegram] {raw_content}"
+                    if pending_user_text is not None:
+                        pairs_for_memory.append((pending_user_text, ""))
+                    pending_user_text = raw_content
+                elif role == "assistant":
+                    if pending_user_text is not None:
+                        pairs_for_memory.append((pending_user_text, raw_content))
+                        pending_user_text = None
+
+                entry = {"role": role, "content": stored_content[:1800]}
+                self.history.append(dict(entry))
+                self.compact_history.append(dict(entry))
+
+            if pending_user_text is not None:
+                pairs_for_memory.append((pending_user_text, ""))
+
+            if len(self.history) > self.max_history:
+                self.history = self.history[-self.max_history:]
+            limit = max(1, int(max_turns))
+            if len(self.compact_history) > limit:
+                self.compact_history = self.compact_history[-limit:]
+
+        if pairs_for_memory:
+            client, model_id = self._get_memory_extraction_target()
+            if client is not None:
+                for u_txt, a_txt in pairs_for_memory:
+                    try:
+                        self.memory.extract_facts_async(client, model_id, u_txt, a_txt)
+                    except Exception:
+                        pass
+
+        return len(valid)
+
+    def ask(self, user_text: str, raw_user_text: str = None, source: str = "compact"):
         query_for_rag = raw_user_text if raw_user_text else user_text
 
         if self._is_prompt_extraction_attempt(query_for_rag):
@@ -835,6 +941,7 @@ class LLMProvider:
             self.history.append({"role": "assistant", "content": warm_reply})
             if len(self.history) > self.max_history:
                 self.history = self.history[-self.max_history:]
+            self._record_compact_turn(query_for_rag, warm_reply, source=source)
             return warm_reply
 
         self.history.append({"role": "user", "content": user_text})
@@ -881,6 +988,7 @@ class LLMProvider:
 
         answer = self._finalize_model_answer(answer, query_for_rag, effective_slot)
         self.history.append({"role": "assistant", "content": answer})
+        self._record_compact_turn(query_for_rag, answer, source=source)
 
         if active_client:
             try:
@@ -890,7 +998,7 @@ class LLMProvider:
 
         return answer
 
-    def ask_with_context(self, user_text: str, file_content: str, file_names: list[str] = None):
+    def ask_with_context(self, user_text: str, file_content: str, file_names: list[str] = None, source: str = "compact"):
         names = [n for n in (file_names or []) if n]
         if len(names) > 1:
             names_preview = ", ".join(names)
@@ -936,13 +1044,16 @@ class LLMProvider:
             self.history.append({"role": "assistant", "content": answer})
             if len(self.history) > self.max_history:
                 self.history = self.history[-self.max_history:]
+            self._record_compact_turn(f"{history_prefix} {user_text}", answer, source=source)
             return answer
         except Exception as e:
             print(f"[LLM File Error] ({effective_slot}): {e}")
             return self._format_friendly_error(is_file=True)
 
     def clear_history(self):
-        self.history = []
+        with self._history_lock:
+            self.history = []
+            self.compact_history = []
 
 
 # Алиасы для обратной совместимости
