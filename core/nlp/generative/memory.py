@@ -1,11 +1,14 @@
+from datetime import datetime
 import json
 import os
 import re
 import threading
+import time
+import uuid
 
 from core.utils.config import get_user_data_path
 
-MEMORY_VERSION = 2
+MEMORY_VERSION = 3
 
 MEMORY_CATEGORIES = (
     "identity",
@@ -25,6 +28,11 @@ CATEGORY_TITLES = {
 
 MAX_ITEMS_PER_CATEGORY = 12
 MAX_TOTAL_ITEMS = 50
+MAX_OPEN_LOOPS = 10
+DEFAULT_OPEN_LOOP_TTL_HOURS = 72.0
+OPEN_LOOP_REMIND_COOLDOWN_SECONDS = 6 * 3600.0
+MAX_CHRONICLE_DAYS = 21
+MAX_CHRONICLE_ENTRIES_PER_DAY = 6
 
 
 def _empty_categories() -> dict[str, list[str]]:
@@ -40,15 +48,15 @@ def _normalize_item(text: str) -> str:
 
 def _classify_fact_category(text: str) -> str:
     low = str(text or "").lower()
-    if any(kw in low for kw in ("акир", "аки", "ассистент", "создател", "свят")):
-        return "relationship_with_akira"
     if any(kw in low for kw in (
         "python", "c#", "c++", "js", "ts", "linux", "windows", "mint",
         "проект", "код", "гит", "github", "видеокарт", "gpu", "cpu", "сервер", "vps",
     )):
         return "tech_and_projects"
-    if any(kw in low for kw in ("зовут", "имя", "город", "живёт", "лет", "учит", "работает", "професс")):
+    if any(kw in low for kw in ("зовут", "имя", "город", "живёт", "живет", "лет", "учит", "работает", "професс")):
         return "identity"
+    if any(kw in low for kw in ("акир", "аки", "создател", "отношен", "вместе с", "шутк")):
+        return "relationship_with_akira"
     if any(kw in low for kw in ("любит", "нравится", "музык", "игр", "предпочит", "кофе", "стиль", "привыч")):
         return "preferences_and_style"
     return "goals_and_context"
@@ -70,6 +78,43 @@ def _extract_json_object(raw_text: str) -> dict | None:
         return None
 
 
+def _topic_stems(text: str) -> tuple[set[str], set[str]]:
+    tokens = re.findall(r"[a-zа-яё0-9]+", str(text or "").lower())
+    stems: set[str] = set()
+    digits: set[str] = set()
+    for tok in tokens:
+        if tok.isdigit():
+            digits.add(tok)
+            continue
+        if len(tok) <= 2:
+            continue
+        if len(tok) == 4 and tok[-1] in "аяуюыиео":
+            stems.add(tok[:3])
+        elif len(tok) >= 4:
+            stems.add(tok[:4])
+        else:
+            stems.add(tok)
+    return stems, digits
+
+
+def _topics_match(a: str, b: str) -> bool:
+    a_low = _normalize_item(a).lower()
+    b_low = _normalize_item(b).lower()
+    if not a_low or not b_low:
+        return False
+    if a_low == b_low or a_low in b_low or b_low in a_low:
+        return True
+    stems_a, digits_a = _topic_stems(a_low)
+    stems_b, digits_b = _topic_stems(b_low)
+    if digits_a and digits_b and digits_a != digits_b:
+        return False
+    if not stems_a or not stems_b:
+        return False
+    common = stems_a & stems_b
+    needed = 2 if min(len(stems_a), len(stems_b)) >= 2 else 1
+    return len(common) >= needed
+
+
 def _notify_telegram_memory_sync():
     try:
         from services.telegram.telegram_bot import push_context_snapshot_to_server
@@ -85,6 +130,8 @@ class MemoryManager:
         self.lock = threading.RLock()
         self._portrait_summary = ""
         self._categories: dict[str, list[str]] = _empty_categories()
+        self._open_loops: list[dict] = []
+        self._chronicle: list[dict] = []
         self._migrate_old_files()
         self._load_portrait()
 
@@ -122,6 +169,88 @@ class MemoryManager:
             all_items.extend(self._categories.get(cat, []))
         return all_items
 
+    def _prune_open_loops_unlocked(self, now: float | None = None) -> bool:
+        if not hasattr(self, "_open_loops"):
+            self._open_loops = []
+        ts = time.time() if now is None else float(now)
+        valid: list[dict] = []
+        changed = False
+        for item in self._open_loops:
+            if not isinstance(item, dict):
+                changed = True
+                continue
+            topic = _normalize_item(item.get("topic") or "")
+            if not topic:
+                changed = True
+                continue
+            expires_at = float(item.get("expires_at") or 0.0)
+            if expires_at <= ts:
+                changed = True
+                continue
+            status = str(item.get("status") or "open").strip().lower()
+            if status not in ("open", "closed"):
+                status = "open"
+            valid.append({
+                "id": str(item.get("id") or uuid.uuid4().hex[:8]),
+                "topic": topic[:140],
+                "context": str(item.get("context") or "").strip()[:240],
+                "created_at": float(item.get("created_at") or ts),
+                "expires_at": expires_at,
+                "last_reminded_at": float(item.get("last_reminded_at") or 0.0),
+                "status": status,
+            })
+
+        active = [x for x in valid if x["status"] == "open"]
+        closed = [x for x in valid if x["status"] == "closed"]
+        if len(active) > MAX_OPEN_LOOPS:
+            active = sorted(active, key=lambda x: x["created_at"])[-MAX_OPEN_LOOPS:]
+            changed = True
+        if len(closed) > MAX_OPEN_LOOPS:
+            closed = sorted(closed, key=lambda x: x["created_at"])[-MAX_OPEN_LOOPS:]
+            changed = True
+
+        self._open_loops = active + closed
+        return changed
+
+    def _prune_chronicle_unlocked(self) -> bool:
+        if not hasattr(self, "_chronicle"):
+            self._chronicle = []
+        by_date: dict[str, list[str]] = {}
+        changed = False
+        for day in self._chronicle:
+            if not isinstance(day, dict):
+                changed = True
+                continue
+            date_str = str(day.get("date") or "").strip()
+            if not re.match(r"^\d{4}-\d{2}-\d{2}$", date_str):
+                changed = True
+                continue
+            raw_entries = day.get("entries")
+            if not isinstance(raw_entries, list):
+                changed = True
+                continue
+            bucket = by_date.setdefault(date_str, [])
+            seen_low = {e.lower() for e in bucket}
+            for raw_entry in raw_entries:
+                norm = _normalize_item(raw_entry)
+                if not norm:
+                    continue
+                if len(norm) > 120:
+                    norm = norm[:117].rstrip() + "..."
+                if norm.lower() not in seen_low:
+                    bucket.append(norm)
+                    seen_low.add(norm.lower())
+            if len(bucket) > MAX_CHRONICLE_ENTRIES_PER_DAY:
+                by_date[date_str] = bucket[-MAX_CHRONICLE_ENTRIES_PER_DAY:]
+                changed = True
+
+        sorted_dates = sorted(d for d, entries in by_date.items() if entries)
+        if len(sorted_dates) > MAX_CHRONICLE_DAYS:
+            sorted_dates = sorted_dates[-MAX_CHRONICLE_DAYS:]
+            changed = True
+        self._chronicle = [{"date": d, "entries": by_date[d]} for d in sorted_dates]
+        return changed
+
     def _enforce_limits_unlocked(self):
         for cat in MEMORY_CATEGORIES:
             items = self._categories.get(cat, [])
@@ -136,10 +265,15 @@ class MemoryManager:
             self._categories[longest_cat].pop(0)
             total -= 1
 
+        self._prune_open_loops_unlocked()
+        self._prune_chronicle_unlocked()
+
     def _load_portrait(self):
         with self.lock:
             categories = _empty_categories()
             summary = ""
+            open_loops: list[dict] = []
+            chronicle: list[dict] = []
             needs_migration_save = False
 
             if os.path.exists(self.memory_file):
@@ -159,6 +293,12 @@ class MemoryManager:
                                         categories[cat].append(norm)
                                         seen.add(norm.lower())
                         summary = str(data.get("portrait_summary") or "").strip()
+                        raw_loops = data.get("open_loops")
+                        if isinstance(raw_loops, list):
+                            open_loops = list(raw_loops)
+                        raw_chronicle = data.get("chronicle")
+                        if isinstance(raw_chronicle, list):
+                            chronicle = list(raw_chronicle)
                         if data.get("version") != MEMORY_VERSION:
                             needs_migration_save = True
                     else:
@@ -175,18 +315,26 @@ class MemoryManager:
                     print(f"[Memory Load Error]: {e}")
 
             self._categories = categories
+            self._open_loops = open_loops
+            self._chronicle = chronicle
+            pruned_loops = self._prune_open_loops_unlocked()
+            pruned_chron = self._prune_chronicle_unlocked()
             self._enforce_limits_unlocked()
             self._portrait_summary = summary or self._build_fallback_summary_unlocked()
 
-            if needs_migration_save:
+            if needs_migration_save or pruned_loops or pruned_chron:
                 self._save_portrait_unlocked()
 
     def _save_portrait_unlocked(self):
+        self._prune_open_loops_unlocked()
+        self._prune_chronicle_unlocked()
         os.makedirs(self.memory_dir, exist_ok=True)
         payload = {
             "version": MEMORY_VERSION,
             "portrait_summary": self._portrait_summary,
             "categories": {cat: list(self._categories.get(cat, [])) for cat in MEMORY_CATEGORIES},
+            "open_loops": [dict(x) for x in self._open_loops],
+            "chronicle": [{"date": d["date"], "entries": list(d["entries"])} for d in self._chronicle],
         }
         try:
             with open(self.memory_file, "w", encoding="utf-8") as f:
@@ -217,11 +365,21 @@ class MemoryManager:
 
     def get_portrait_snapshot(self) -> dict:
         with self.lock:
+            self._prune_open_loops_unlocked()
+            self._prune_chronicle_unlocked()
             return {
                 "version": MEMORY_VERSION,
                 "portrait_summary": self._portrait_summary,
                 "categories": {cat: list(self._categories.get(cat, [])) for cat in MEMORY_CATEGORIES},
+                "open_loops": [dict(x) for x in self._open_loops],
+                "chronicle": [{"date": d["date"], "entries": list(d["entries"])} for d in self._chronicle],
             }
+
+    def get_active_open_loops(self) -> list[dict]:
+        with self.lock:
+            now = time.time()
+            self._prune_open_loops_unlocked(now)
+            return [dict(x) for x in self._open_loops if x.get("status") == "open" and x.get("expires_at", 0.0) > now]
 
     def _remove_item_unlocked(self, target_text: str) -> bool:
         target_low = str(target_text or "").strip().strip(" .\"'«»*-•").lower()
@@ -283,17 +441,124 @@ class MemoryManager:
             _notify_telegram_memory_sync()
         return removed
 
+    def _open_loop_unlocked(self, topic: str, context: str = "", ttl_hours: float = DEFAULT_OPEN_LOOP_TTL_HOURS) -> dict | None:
+        norm_topic = _normalize_item(topic)[:140]
+        if not norm_topic:
+            return None
+        now = time.time()
+        self._prune_open_loops_unlocked(now)
+        for existing in self._open_loops:
+            if existing.get("status") == "open" and _topics_match(existing.get("topic", ""), norm_topic):
+                return None
+
+        try:
+            hours = float(ttl_hours) if ttl_hours is not None else DEFAULT_OPEN_LOOP_TTL_HOURS
+        except Exception:
+            hours = DEFAULT_OPEN_LOOP_TTL_HOURS
+        if hours <= 0:
+            hours = DEFAULT_OPEN_LOOP_TTL_HOURS
+
+        loop_obj = {
+            "id": uuid.uuid4().hex[:8],
+            "topic": norm_topic,
+            "context": str(context or "").strip()[:240],
+            "created_at": now,
+            "expires_at": now + hours * 3600.0,
+            "last_reminded_at": 0.0,
+            "status": "open",
+        }
+        self._open_loops.append(loop_obj)
+        self._prune_open_loops_unlocked(now)
+        return dict(loop_obj)
+
+    def add_open_loop(
+        self,
+        topic: str,
+        context: str = "",
+        ttl_hours: float = DEFAULT_OPEN_LOOP_TTL_HOURS,
+        push_sync: bool = True,
+    ) -> dict | None:
+        created = None
+        with self.lock:
+            created = self._open_loop_unlocked(topic, context=context, ttl_hours=ttl_hours)
+            if created is not None:
+                self._save_portrait_unlocked()
+        if created is not None and push_sync:
+            _notify_telegram_memory_sync()
+        return created
+
+    def _close_open_loop_unlocked(self, topic_or_id: str) -> bool:
+        needle = str(topic_or_id or "").strip()
+        if not needle:
+            return False
+        closed_any = False
+        now = time.time()
+        self._prune_open_loops_unlocked(now)
+        for item in self._open_loops:
+            if item.get("status") != "open":
+                continue
+            if item.get("id") == needle or _topics_match(item.get("topic", ""), needle):
+                item["status"] = "closed"
+                closed_any = True
+        return closed_any
+
+    def close_open_loop(self, topic_or_id: str, push_sync: bool = True) -> bool:
+        closed = False
+        with self.lock:
+            closed = self._close_open_loop_unlocked(topic_or_id)
+            if closed:
+                self._save_portrait_unlocked()
+        if closed and push_sync:
+            _notify_telegram_memory_sync()
+        return closed
+
+    def _add_chronicle_entry_unlocked(self, entry_text: str, date_str: str | None = None) -> bool:
+        norm = _normalize_item(entry_text)
+        if not norm:
+            return False
+        if len(norm) > 120:
+            norm = norm[:117].rstrip() + "..."
+        target_date = date_str or datetime.now().strftime("%Y-%m-%d")
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", target_date):
+            target_date = datetime.now().strftime("%Y-%m-%d")
+
+        target_day = None
+        for day in self._chronicle:
+            if day.get("date") == target_date:
+                target_day = day
+                break
+        if target_day is None:
+            target_day = {"date": target_date, "entries": []}
+            self._chronicle.append(target_day)
+
+        existing_low = {str(x).strip().lower() for x in target_day["entries"]}
+        if norm.lower() in existing_low:
+            return False
+
+        target_day["entries"].append(norm)
+        self._prune_chronicle_unlocked()
+        return True
+
+    def add_chronicle_entry(self, entry_text: str, date_str: str | None = None, push_sync: bool = True) -> bool:
+        added = False
+        with self.lock:
+            added = self._add_chronicle_entry_unlocked(entry_text, date_str=date_str)
+            if added:
+                self._save_portrait_unlocked()
+        if added and push_sync:
+            _notify_telegram_memory_sync()
+        return added
+
     def clear_memory(self):
         with self.lock:
             self._categories = _empty_categories()
             self._portrait_summary = ""
+            self._open_loops = []
+            self._chronicle = []
             self._save_portrait_unlocked()
         _notify_telegram_memory_sync()
 
-    def _apply_portrait_action(self, parsed: dict) -> bool:
-        if not isinstance(parsed, dict):
-            return False
-
+    def _apply_portrait_action_unlocked(self, parsed: dict) -> bool:
         action = str(parsed.get("action") or "NONE").strip().upper()
         if action not in ("ADD", "UPDATE", "REMOVE"):
             return False
@@ -304,65 +569,153 @@ class MemoryManager:
         new_summary = str(parsed.get("portrait_summary") or "").strip()
 
         changed = False
+        if action == "REMOVE":
+            target_old = old_item or new_item
+            if target_old:
+                changed = self._remove_item_unlocked(target_old)
+        elif action == "UPDATE":
+            if not new_item or len(new_item) > 180:
+                return False
+            if old_item:
+                self._remove_item_unlocked(old_item)
+            cat = raw_cat if raw_cat in MEMORY_CATEGORIES else _classify_fact_category(new_item)
+            if not self._item_exists_unlocked(new_item):
+                self._categories[cat].append(new_item)
+                changed = True
+        elif action == "ADD":
+            if not new_item or len(new_item) > 180:
+                return False
+            cat = raw_cat if raw_cat in MEMORY_CATEGORIES else _classify_fact_category(new_item)
+            if not self._item_exists_unlocked(new_item):
+                self._categories[cat].append(new_item)
+                changed = True
+
+        if changed:
+            self._enforce_limits_unlocked()
+            if new_summary:
+                self._portrait_summary = new_summary[:800]
+            elif not self._portrait_summary or action == "REMOVE":
+                self._portrait_summary = self._build_fallback_summary_unlocked()
+
+        return changed
+
+    def _apply_extraction_result(self, parsed: dict, context_hint: str = "") -> bool:
+        if not isinstance(parsed, dict):
+            return False
+
+        changed = False
         with self.lock:
-            if action == "REMOVE":
-                target_old = old_item or new_item
-                if target_old:
-                    changed = self._remove_item_unlocked(target_old)
-            elif action == "UPDATE":
-                if not new_item or len(new_item) > 180:
-                    return False
-                if old_item:
-                    self._remove_item_unlocked(old_item)
-                cat = raw_cat if raw_cat in MEMORY_CATEGORIES else _classify_fact_category(new_item)
-                if not self._item_exists_unlocked(new_item):
-                    self._categories[cat].append(new_item)
-                    changed = True
-            elif action == "ADD":
-                if not new_item or len(new_item) > 180:
-                    return False
-                cat = raw_cat if raw_cat in MEMORY_CATEGORIES else _classify_fact_category(new_item)
-                if not self._item_exists_unlocked(new_item):
-                    self._categories[cat].append(new_item)
-                    changed = True
+            if self._apply_portrait_action_unlocked(parsed):
+                changed = True
+
+            raw_loop = parsed.get("open_loop")
+            if isinstance(raw_loop, dict):
+                loop_action = str(raw_loop.get("action") or "NONE").strip().upper()
+                loop_topic = str(raw_loop.get("topic") or "").strip()
+                if loop_action == "OPEN" and loop_topic:
+                    if self._open_loop_unlocked(
+                        loop_topic,
+                        context=context_hint,
+                        ttl_hours=raw_loop.get("ttl_hours", DEFAULT_OPEN_LOOP_TTL_HOURS),
+                    ) is not None:
+                        changed = True
+                elif loop_action == "CLOSE" and loop_topic:
+                    if self._close_open_loop_unlocked(loop_topic):
+                        changed = True
+
+            chron_entry = parsed.get("chronicle_entry")
+            if isinstance(chron_entry, str) and chron_entry.strip():
+                if chron_entry.strip().lower() != "null":
+                    if self._add_chronicle_entry_unlocked(chron_entry):
+                        changed = True
 
             if changed:
-                self._enforce_limits_unlocked()
-                if new_summary:
-                    self._portrait_summary = new_summary[:800]
-                elif not self._portrait_summary or action == "REMOVE":
-                    self._portrait_summary = self._build_fallback_summary_unlocked()
                 self._save_portrait_unlocked()
 
         if changed:
             _notify_telegram_memory_sync()
         return changed
 
+    def _apply_portrait_action(self, parsed: dict) -> bool:
+        return self._apply_extraction_result(parsed)
+
     def get_memory_context(self) -> str:
         with self.lock:
+            now = time.time()
+            pruned = self._prune_open_loops_unlocked(now)
             has_items = any(self._categories[cat] for cat in MEMORY_CATEGORIES)
-            if not has_items and not self._portrait_summary:
+            remindable_loops = [
+                loop for loop in self._open_loops
+                if loop.get("status") == "open"
+                and loop.get("expires_at", 0.0) > now
+                and (now - float(loop.get("last_reminded_at") or 0.0)) >= OPEN_LOOP_REMIND_COOLDOWN_SECONDS
+            ]
+            recent_chronicle = self._chronicle[-5:] if self._chronicle else []
+
+            if not has_items and not self._portrait_summary and not remindable_loops and not recent_chronicle:
+                if pruned:
+                    self._save_portrait_unlocked()
                 return ""
 
-            sections: list[str] = ["\n\nДОСЬЕ И ПОРТРЕТ ПОЛЬЗОВАТЕЛЯ (ДОЛГОВРЕМЕННАЯ ПАМЯТЬ):"]
-            if self._portrait_summary:
-                sections.append(f"ПОРТРЕТ ПОЛЬЗОВАТЕЛЯ (РЕЗЮМЕ):\n{self._portrait_summary}")
+            sections: list[str] = []
+            if has_items or self._portrait_summary:
+                sections.append("\n\nДОСЬЕ И ПОРТРЕТ ПОЛЬЗОВАТЕЛЯ (ДОЛГОВРЕМЕННАЯ ПАМЯТЬ):")
+                if self._portrait_summary:
+                    sections.append(f"ПОРТРЕТ ПОЛЬЗОВАТЕЛЯ (РЕЗЮМЕ):\n{self._portrait_summary}")
 
-            for cat in MEMORY_CATEGORIES:
-                items = self._categories.get(cat, [])
-                if items:
-                    title = CATEGORY_TITLES.get(cat, cat)
-                    bullets = "\n".join(f"- {item}" for item in items)
-                    sections.append(f"[{title}]:\n{bullets}")
+                for cat in MEMORY_CATEGORIES:
+                    items = self._categories.get(cat, [])
+                    if items:
+                        title = CATEGORY_TITLES.get(cat, cat)
+                        bullets = "\n".join(f"- {item}" for item in items)
+                        sections.append(f"[{title}]:\n{bullets}")
+
+            if remindable_loops:
+                loop_lines = "\n".join(f"- {loop['topic']}" for loop in remindable_loops)
+                sections.append(
+                    "АКТИВНЫЕ НЕЗАКРЫТЫЕ ДЕЛА ПОЛЬЗОВАТЕЛЯ (OPEN LOOPS):\n"
+                    f"{loop_lines}\n"
+                    "ИНСТРУКЦИЯ: Ненавязчиво поинтересуйся ими при подходящем случае, не задавая все вопросы подряд."
+                )
+                for loop in remindable_loops:
+                    loop["last_reminded_at"] = now
+                self._save_portrait_unlocked()
+            elif pruned:
+                self._save_portrait_unlocked()
+
+            if recent_chronicle:
+                chron_lines = [f"- {day['date']}: {'; '.join(day['entries'])}" for day in recent_chronicle if day.get("entries")]
+                if chron_lines:
+                    sections.append(
+                        "ЭПИЗОДИЧЕСКАЯ ХРОНИКА ПОСЛЕДНИХ ДНЕЙ:\n" + "\n".join(chron_lines)
+                    )
 
             sections.append("Используй эти знания естественным образом в общении, если это уместно.")
-            return "\n\n".join(sections)
+            result = "\n\n".join(sections)
+            return result if result.startswith("\n\n") else f"\n\n{result}"
 
     def get_memory_summary(self, max_chars: int = 2000) -> str:
         with self.lock:
+            now = time.time()
+            self._prune_open_loops_unlocked(now)
             blocks: list[str] = []
             if self._portrait_summary:
                 blocks.append(f"Резюме: {self._portrait_summary}")
+
+            active_loops = [
+                loop["topic"] for loop in self._open_loops
+                if loop.get("status") == "open" and loop.get("expires_at", 0.0) > now
+            ][:3]
+            if active_loops:
+                blocks.append(f"Незакрытые дела: {'; '.join(active_loops)}")
+
+            recent_days = [
+                f"{day['date']}: {'; '.join(day['entries'])}"
+                for day in self._chronicle[-3:]
+                if day.get("entries")
+            ]
+            if recent_days:
+                blocks.append(f"Хроника: {' | '.join(recent_days)}")
 
             for cat in MEMORY_CATEGORIES:
                 items = self._categories.get(cat, [])
@@ -407,21 +760,32 @@ class MemoryManager:
         if low_text.startswith(ignore_prefixes) and "запомни" not in low_text:
             return
 
-        current_portrait_json = json.dumps(self.get_portrait_snapshot(), ensure_ascii=False)
+        snapshot = self.get_portrait_snapshot()
+        active_loops_preview = [
+            {"id": x["id"], "topic": x["topic"]}
+            for x in snapshot.get("open_loops", [])
+            if x.get("status") == "open"
+        ]
+        compact_context = {
+            "portrait_summary": snapshot.get("portrait_summary", ""),
+            "categories": snapshot.get("categories", {}),
+            "active_open_loops": active_loops_preview,
+        }
+        current_portrait_json = json.dumps(compact_context, ensure_ascii=False)
         extraction_prompt = (
-            "Ты — аналитик долговременной памяти Акиры. В диалоге участвуют Пользователь и Ассистент (Акира / Аки).\n"
-            "Проанализируй текущий портрет пользователя и последнюю пару реплик.\n"
-            "Если пользователь не сообщил значимых личных сведений или просто болтает/спрашивает общую тему — верни action: NONE.\n"
-            "Если факт новый — верни ADD. Если факт обновляет/меняет существующий (например смену ОС, модели, статуса) — верни UPDATE и укажи ТОЧНЫЙ old_item из текущего портрета. Если пользователь просит забыть пункт — верни REMOVE.\n\n"
-            "ПРАВИЛА:\n"
-            "1. Категории: identity, tech_and_projects, preferences_and_style, goals_and_context, relationship_with_akira.\n"
-            "2. ОТНОШЕНИЕ К АКИРЕ: Акира (Аки) — сам ассистент, а НЕ сторонняя персона. "
-            "Если пользователь тепло обращается к Акире ('любимая', 'моя хорошая', 'я тебя люблю') — пиши в relationship_with_akira (например: 'Пользователь тепло любит Акиру и считает её своей любимой').\n"
-            "3. Формулируй new_item кратко от 3-го лица без воды.\n"
-            "4. Если action != NONE, верни обновлённый связный portrait_summary в 3–5 предложениях от 3-го лица.\n"
-            "5. ОТВЕТЬ СТРОГО В JSON БЕЗ ЛИШНЕГО ТЕКСТА:\n"
-            '{"action": "ADD|UPDATE|REMOVE|NONE", "category": "...", "old_item": "...", "new_item": "...", "portrait_summary": "..."}\n\n'
-            f"Текущий портрет:\n{current_portrait_json}\n\n"
+            "Ты — аналитик долговременной и эпизодической памяти Акиры. В диалоге участвуют Пользователь и Ассистент (Акира / Аки).\n"
+            "За ОДИН проход проанализируй текущий портрет, активные незакрытые дела и последнюю пару реплик.\n"
+            "1. ПОРТРЕТ: Если новых личных сведений нет — action: NONE. Если факт новый — ADD. Если факт меняет существующий — UPDATE с точным old_item. Если пользователь просит забыть — REMOVE.\n"
+            "Категории портрета: identity, tech_and_projects, preferences_and_style, goals_and_context, relationship_with_akira.\n"
+            "Акира (Аки) — сам ассистент, теплое отношение к ней пиши в relationship_with_akira. При action != NONE обнови portrait_summary (3–5 предложений от 3-го лица).\n"
+            "2. НЕЗАКРЫТЫЕ ГЕШТАЛЬТЫ (open_loop): Если пользователь упомянул предстоящее дело/экзамен/дедлайн/задачу — action: OPEN и краткий topic (ttl_hours обычно 72). "
+            "Если пользователь сообщил, что закрыл/сдал/выполнил активное дело из active_open_loops — action: CLOSE и укажи его topic. Иначе — NONE.\n"
+            "3. ХРОНИКА ДНЯ (chronicle_entry): Если произошло значимое событие, достижение или важная решённая задача — краткая фраза до 120 символов от 3-го лица; иначе null.\n"
+            "ОТВЕТЬ СТРОГО В JSON БЕЗ ЛИШНЕГО ТЕКСТА:\n"
+            '{"action": "ADD|UPDATE|REMOVE|NONE", "category": "...", "old_item": "...", "new_item": "...", '
+            '"portrait_summary": "...", "open_loop": {"action": "OPEN|CLOSE|NONE", "topic": "...", "ttl_hours": 72}, '
+            '"chronicle_entry": null}\n\n'
+            f"Текущее состояние памяти:\n{current_portrait_json}\n\n"
             f"Реплика пользователя: {user_text}\n"
             f"Ответ ассистента: {assistant_reply}\n"
         )
@@ -447,7 +811,7 @@ class MemoryManager:
                     model=target_model,
                     messages=[{"role": "user", "content": extraction_prompt}],
                     temperature=0.2,
-                    max_tokens=320,
+                    max_tokens=420,
                 )
                 if response and getattr(response, "choices", None):
                     choice = response.choices[0]
@@ -457,6 +821,6 @@ class MemoryManager:
 
             parsed = _extract_json_object(str(raw_content or ""))
             if parsed:
-                self._apply_portrait_action(parsed)
+                self._apply_extraction_result(parsed, context_hint=str(user_text or "")[:200])
         except Exception as e:
             print(f"[Memory Extract Error]: {e}")

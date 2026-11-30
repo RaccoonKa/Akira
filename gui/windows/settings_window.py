@@ -8,11 +8,11 @@ import wave
 from PyQt6.QtWidgets import (
     QFrame, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QScrollArea, QWidget, QComboBox, QDialog,
-    QSlider, QProgressBar, QLineEdit, QSizePolicy
+    QSlider, QProgressBar, QLineEdit, QSizePolicy, QLayout
 )
 from PyQt6.QtCore import (
     Qt, QTimer, QRectF, QPoint, QPointF, pyqtSignal,
-    QVariantAnimation, QEasingCurve, QUrl, QSize, QByteArray,
+    QVariantAnimation, QEasingCurve, QUrl, QSize, QByteArray, QEvent,
 )
 from PyQt6.QtGui import (
     QPainter, QPen, QColor, QLinearGradient, QBrush, QPainterPath,
@@ -159,7 +159,7 @@ API_GUIDES = {
     "ide_bridge": {
         "title": "Подключение IDE Bridge (VS Code / Antigravity)",
         "text": "1. Убедись, что подключён RouterAI (ключ берётся автоматически из настроек Акиры).\n"
-                "2. Нажми 'КОПИРОВАТЬ URL' в карточке IDE Bridge (по умолчанию http://127.0.0.1:11435/v1).\n"
+                "2. Нажми 'КОПИРОВАТЬ' в карточке IDE Bridge (по умолчанию http://127.0.0.1:11435/v1).\n"
                 "3. В расширении IDE (Cline, Roo Code, Continue или Antigravity) выбери провайдера 'OpenAI Compatible'.\n"
                 "4. Вставь скопированный Base URL, в поле API Key впиши любую строку (например, akira).\n"
                 "5. Выбери модель в списке агента: akira-auto (умный роутер), akira-ginga (код), akira-kasumi или akira-uchuu.\n"
@@ -220,6 +220,18 @@ def render_svg_icon(svg_xml: str, color: str, size: int = 14) -> QIcon:
     return QIcon(pixmap)
 
 
+class PortraitWrappedLabel(QLabel):
+    def __init__(self, text: str = "", parent=None, extra_bottom: int = 5):
+        super().__init__(text, parent)
+        self._extra_bottom = extra_bottom
+        self.setWordWrap(True)
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+
+    def heightForWidth(self, w: int) -> int:
+        return super().heightForWidth(max(140, int(w))) + self._extra_bottom
+
+
 class BentoCard(QFrame):
     def __init__(self, title_text: str, font_family: str, parent=None, expanded: bool = False):
         super().__init__(parent)
@@ -263,29 +275,51 @@ class BentoCard(QFrame):
             self.card_layout.addWidget(self.header_widget)
             self.header_widget.mousePressEvent = self._on_header_clicked
 
-        self.content_widget = QWidget(self)
+        self.content_viewport = QWidget(self)
+        self.content_viewport.setObjectName("BentoContentViewport")
+        self.content_viewport.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+        self.content_widget = QWidget(self.content_viewport)
         self.content_widget.setObjectName("BentoContentWidget")
-        self.content_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.content_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.content_widget.installEventFilter(self)
+        self._is_measuring = False
+        self._sync_timer = QTimer(self)
+        self._sync_timer.setSingleShot(True)
+        self._sync_timer.setInterval(0)
+        self._sync_timer.timeout.connect(self._sync_target_height)
         self.content_layout = QVBoxLayout(self.content_widget)
         self.content_layout.setContentsMargins(0, 4, 0, 0)
         self.content_layout.setSpacing(6)
         self.content_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
-        self.card_layout.addWidget(self.content_widget)
+        self.card_layout.addWidget(self.content_viewport)
 
         self.anim = QVariantAnimation(self)
-        self.anim.setDuration(320)
+        self.anim.setDuration(380)
         self.anim.setEasingCurve(QEasingCurve.Type.InOutQuad)
         self.anim.valueChanged.connect(self._on_anim_step)
         self.anim.finished.connect(self._on_anim_finished)
 
         if not self.is_expanded:
-            self.content_widget.setFixedHeight(0)
-            self.content_widget.setVisible(False)
+            self.content_viewport.setFixedHeight(0)
+            self.content_viewport.setVisible(False)
+            self.setFixedHeight(self._collapsed_height())
         else:
-            self.content_widget.setVisible(True)
+            self.content_viewport.setVisible(True)
+            self._sync_target_height()
+            self._schedule_sync()
 
         self.update_arrow()
+
+    def _collapsed_height(self) -> int:
+        margins = self.card_layout.contentsMargins()
+        hdr_h = self.header_widget.height() if hasattr(self, "header_widget") else 0
+        return margins.top() + margins.bottom() + hdr_h
+
+    def _schedule_sync(self):
+        if hasattr(self, "_sync_timer") and not self._sync_timer.isActive():
+            self._sync_timer.start()
 
     def _on_header_clicked(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -295,57 +329,133 @@ class BentoCard(QFrame):
     def toggle_expanded(self):
         self.set_expanded(not self.is_expanded)
 
-    def _sync_target_height(self):
-        if self.is_expanded and self.anim.state() != QVariantAnimation.State.Running:
+    def _viewport_width_hint(self) -> int:
+        if self.width() > 140:
+            return self.width() - 20
+        vp_w = self.content_viewport.width() if hasattr(self, "content_viewport") else 0
+        if self.content_viewport.isVisible() and vp_w > 140:
+            return vp_w
+        parent_w = self.parentWidget().width() if self.parentWidget() is not None else 0
+        if parent_w > 160:
+            return parent_w - 28
+        return 284
+
+    def _measure_content_height(self, width_hint: int) -> int:
+        w = max(180, int(width_hint))
+        self._is_measuring = True
+        try:
+            for ch in self.content_widget.findChildren(QWidget):
+                ch.ensurePolished()
+            self.content_widget.ensurePolished()
+            self.content_widget.setMinimumWidth(w)
+            self.content_widget.setMaximumWidth(w)
+            self.content_widget.setMinimumHeight(0)
+            self.content_widget.setMaximumHeight(16777215)
+            self.content_widget.resize(w, 2000)
+            for lay in reversed(self.content_widget.findChildren(QLayout)):
+                lay.activate()
             self.content_layout.activate()
-            h = self.content_layout.sizeHint().height()
-            if h > 0:
+            max_b = 0
+            for i in range(self.content_layout.count()):
+                it = self.content_layout.itemAt(i)
+                if it is None:
+                    continue
+                wg = it.widget()
+                if wg is not None and wg.isHidden():
+                    continue
+                max_b = max(max_b, it.geometry().bottom() + 1)
+            h = max(max_b, self.content_layout.sizeHint().height())
+            h_final = max(0, int(h or 0))
+            self.content_widget.setFixedHeight(max(1, h_final))
+            self.content_widget.setGeometry(0, 0, w, max(1, h_final))
+            self.content_layout.activate()
+            return h_final
+        finally:
+            self._is_measuring = False
+
+    def _apply_height(self, vp_height: int):
+        h = max(0, int(vp_height))
+        self.content_viewport.setFixedHeight(h)
+        self.setFixedHeight(self._collapsed_height() + h)
+        p = self.parentWidget()
+        if p is not None and p.layout() is not None:
+            p.layout().activate()
+
+    def _sync_target_height(self):
+        if not self.is_expanded or self.anim.state() == QVariantAnimation.State.Running:
+            return
+        vp_w = self._viewport_width_hint()
+        h = self._measure_content_height(vp_w)
+        if h > 0:
+            total_h = self._collapsed_height() + h
+            if self.content_viewport.height() != h or self.target_height != h or self.height() != total_h:
                 self.target_height = h
-                self.content_widget.setFixedHeight(h)
-                self.updateGeometry()
+                self._apply_height(h)
+
+    def eventFilter(self, obj, event):
+        if (
+            not self._is_measuring
+            and obj is getattr(self, "content_widget", None)
+            and event.type() == QEvent.Type.LayoutRequest
+        ):
+            if self.is_expanded and self.anim.state() != QVariantAnimation.State.Running:
+                self._schedule_sync()
+        return super().eventFilter(obj, event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.is_expanded and self.anim.state() != QVariantAnimation.State.Running:
+            vp_w = self._viewport_width_hint()
+            if self.content_widget.width() != vp_w or self.height() != (self._collapsed_height() + self.content_viewport.height()):
+                self._schedule_sync()
 
     def set_expanded(self, state: bool):
-        if self.is_expanded == state and self.content_widget.isVisible() == state:
+        if self.is_expanded == state and self.content_viewport.isVisible() == state:
             return
 
         self.is_expanded = state
         self.update_arrow()
         self.anim.stop()
 
+        vp_w = self._viewport_width_hint()
         if state:
+            self.content_viewport.setFixedHeight(0)
+            self.content_viewport.setVisible(True)
             self.content_widget.setVisible(True)
-            self.content_widget.setMinimumHeight(0)
-            self.content_widget.setMaximumHeight(16777215)
-            self.content_layout.activate()
-            target_h = self.content_layout.sizeHint().height()
+            target_h = self._measure_content_height(vp_w)
             if target_h <= 0:
                 target_h = 240
             self.target_height = target_h
-
-            self.content_widget.setFixedHeight(0)
-            self.anim.setStartValue(0)
-            self.anim.setEndValue(target_h)
+            self.anim.setDuration(380)
+            self.anim.setStartValue(0.0)
+            self.anim.setEndValue(float(target_h))
             self.anim.start()
         else:
-            current_h = self.content_widget.height()
+            current_h = self.content_viewport.height()
             if current_h <= 0:
-                current_h = self.content_layout.sizeHint().height()
+                current_h = self.target_height or self._measure_content_height(vp_w)
             self.target_height = current_h
-            self.anim.setStartValue(current_h)
-            self.anim.setEndValue(0)
+            self.anim.setDuration(320)
+            self.anim.setStartValue(float(current_h))
+            self.anim.setEndValue(0.0)
             self.anim.start()
 
     def _on_anim_step(self, val):
-        self.content_widget.setFixedHeight(int(val))
-        self.updateGeometry()
+        self._apply_height(int(round(float(val))))
 
     def _on_anim_finished(self):
         if self.is_expanded:
-            self.content_widget.setFixedHeight(self.target_height)
+            vp_w = self._viewport_width_hint()
+            final_h = self._measure_content_height(vp_w)
+            self.target_height = final_h
+            self._apply_height(final_h)
         else:
-            self.content_widget.setFixedHeight(0)
-            self.content_widget.setVisible(False)
-        self.updateGeometry()
+            self.content_viewport.setFixedHeight(0)
+            self.content_viewport.setVisible(False)
+            self.setFixedHeight(self._collapsed_height())
+            p = self.parentWidget()
+            if p is not None and p.layout() is not None:
+                p.layout().activate()
 
     def set_theme(self, theme: str):
         self.current_theme = theme
@@ -362,12 +472,12 @@ class BentoCard(QFrame):
         widget.setParent(self.content_widget)
         self.content_layout.addWidget(widget)
         if self.is_expanded and self.anim.state() != QVariantAnimation.State.Running:
-            QTimer.singleShot(0, self._sync_target_height)
+            self._schedule_sync()
 
     def add_layout(self, layout):
         self.content_layout.addLayout(layout)
         if self.is_expanded and self.anim.state() != QVariantAnimation.State.Running:
-            QTimer.singleShot(0, self._sync_target_height)
+            self._schedule_sync()
 
 
 class ApiGuideDialog(QDialog):
@@ -815,9 +925,9 @@ class SmoothScrollArea(QScrollArea):
         self._target_pos = None
         self._current_pos = 0.0
         self._velocity = 0.0
-        self._friction = 0.935
+        self._friction = 0.80
         self._timer = QTimer(self)
-        self._timer.setInterval(14)
+        self._timer.setInterval(12)
         self._timer.timeout.connect(self._on_smooth_step)
 
         v_bar = self.verticalScrollBar()
@@ -845,16 +955,16 @@ class SmoothScrollArea(QScrollArea):
         p_delta = event.pixelDelta().y()
         a_delta = event.angleDelta().y()
 
-        if p_delta != 0:
-            impulse = -p_delta * 0.45
-        elif a_delta != 0:
-            impulse = -(a_delta / 120.0) * 7.5
+        if a_delta != 0:
+            impulse = -(a_delta / 120.0) * 6.5
+        elif p_delta != 0:
+            impulse = -p_delta * 0.10
         else:
             super().wheelEvent(event)
             return
 
         self._velocity += impulse
-        self._velocity = max(-35.0, min(35.0, self._velocity))
+        self._velocity = max(-18.0, min(18.0, self._velocity))
 
         if not self._timer.isActive():
             self._timer.start()
@@ -878,9 +988,17 @@ class SmoothScrollArea(QScrollArea):
 
         v_bar.setValue(int(round(self._current_pos)))
 
-        if abs(self._velocity) < 0.2:
+        if abs(self._velocity) < 0.15:
             self._velocity = 0.0
             self._timer.stop()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        w = self.widget()
+        if w is not None and self.viewport() is not None:
+            vp_w = self.viewport().width()
+            if vp_w > 0:
+                w.setMaximumWidth(vp_w)
 
 
 class ModernToggle(QWidget):
@@ -1005,7 +1123,6 @@ class SettingsFrame(QFrame):
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.animate_border)
-        self.timer.start(20)
 
         self.init_ui()
         self.load_settings()
@@ -1117,6 +1234,7 @@ class SettingsFrame(QFrame):
         self.scroll = SmoothScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
         self.scroll.setObjectName("SettingsScroll")
 
         scroll_content = QWidget()
@@ -1177,6 +1295,61 @@ class SettingsFrame(QFrame):
         self.card_user.add_layout(row_user_top)
 
         scroll_layout.addWidget(self.card_user)
+
+        self.card_portrait = BentoCard("ПОРТРЕТ ПОЛЬЗОВАТЕЛЯ (ПАМЯТЬ АКИРЫ)", self.font_family, self, expanded=False)
+
+        portrait_summary_cell = QFrame(self.card_portrait.content_widget)
+        portrait_summary_cell.setObjectName("BentoCell")
+        ps_l = QVBoxLayout(portrait_summary_cell)
+        ps_l.setContentsMargins(10, 8, 10, 8)
+        ps_l.setSpacing(6)
+
+        ps_hdr_row = QHBoxLayout()
+        ps_hdr_row.setContentsMargins(0, 0, 0, 0)
+        ps_hdr_row.setSpacing(6)
+        lbl_ps_hdr = QLabel("СВЯЗНЫЙ ПОРТРЕТ")
+        lbl_ps_hdr.setObjectName("BentoCellTitle")
+        lbl_ps_hdr.setFont(QFont(self.font_family, 9))
+        ps_hdr_row.addWidget(lbl_ps_hdr)
+        ps_hdr_row.addStretch()
+        self.lbl_portrait_count = QLabel("Пусто")
+        self.lbl_portrait_count.setObjectName("BentoStatusIdle")
+        self.lbl_portrait_count.setFont(QFont(self.font_family, 8))
+        ps_hdr_row.addWidget(self.lbl_portrait_count)
+        ps_l.addLayout(ps_hdr_row)
+
+        self.lbl_portrait_summary = PortraitWrappedLabel("Пока нет сохранённых фактов о пользователе.", portrait_summary_cell, extra_bottom=4)
+        self.lbl_portrait_summary.setObjectName("ToggleLabel")
+        self.lbl_portrait_summary.setFont(QFont(self.font_family, 9))
+        ps_l.addWidget(self.lbl_portrait_summary)
+
+        portrait_btn_row = QHBoxLayout()
+        portrait_btn_row.setContentsMargins(0, 2, 0, 0)
+        portrait_btn_row.setSpacing(6)
+        self.btn_portrait_refresh = QPushButton("ОБНОВИТЬ", portrait_summary_cell)
+        self.btn_portrait_refresh.setObjectName("BentoSecondaryBtn")
+        self.btn_portrait_refresh.setFixedHeight(24)
+        self.btn_portrait_refresh.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_portrait_refresh.clicked.connect(lambda: self.refresh_portrait_ui(reload_disk=True))
+        portrait_btn_row.addWidget(self.btn_portrait_refresh, 1)
+
+        self.btn_portrait_clear = QPushButton("ОЧИСТИТЬ ПОРТРЕТ", portrait_summary_cell)
+        self.btn_portrait_clear.setObjectName("BentoActionBtn")
+        self.btn_portrait_clear.setFixedHeight(24)
+        self.btn_portrait_clear.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_portrait_clear.clicked.connect(self._on_clear_portrait_clicked)
+        portrait_btn_row.addWidget(self.btn_portrait_clear, 1)
+        ps_l.addLayout(portrait_btn_row)
+
+        self.card_portrait.add_widget(portrait_summary_cell)
+
+        self.portrait_items_container = QWidget(self.card_portrait.content_widget)
+        self.portrait_items_layout = QVBoxLayout(self.portrait_items_container)
+        self.portrait_items_layout.setContentsMargins(0, 0, 0, 0)
+        self.portrait_items_layout.setSpacing(6)
+        self.card_portrait.add_widget(self.portrait_items_container)
+
+        scroll_layout.addWidget(self.card_portrait)
 
         self.card_sys = BentoCard("СИСТЕМНОЕ ЯДРО", self.font_family, self, expanded=False)
 
@@ -1476,23 +1649,34 @@ class SettingsFrame(QFrame):
         def _make_service_cell(title, guide_key, hint_key, status_lbl, btn):
             cell = QFrame(self.card_cloud.content_widget)
             cell.setObjectName("BentoCell")
+            cell.setMinimumWidth(0)
             l = QHBoxLayout(cell)
             l.setContentsMargins(8, 6, 8, 6)
-            l.setSpacing(6)
+            l.setSpacing(4)
 
             info_col = QVBoxLayout()
+            info_col.setContentsMargins(0, 0, 2, 0)
             info_col.setSpacing(2)
             t = QLabel(title)
             t.setObjectName("BentoCellTitle")
             t.setFont(QFont(self.font_family, 9, ))
+            t.setWordWrap(True)
+            t.setMinimumWidth(0)
+            t.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
             info_col.addWidget(t)
+            status_lbl.setWordWrap(True)
+            status_lbl.setMinimumWidth(0)
+            status_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
             info_col.addWidget(status_lbl)
             l.addLayout(info_col, 1)
 
-            l.addWidget(self._create_guide_button(guide_key))
-            l.addWidget(self._create_hint_button(hint_key))
+            guide_btn = self._create_guide_button(guide_key)
+            hint_btn = self._create_hint_button(hint_key)
+            l.addWidget(guide_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+            l.addWidget(hint_btn, 0, Qt.AlignmentFlag.AlignVCenter)
             btn.setParent(cell)
-            l.addWidget(btn)
+            btn.setFixedHeight(22)
+            l.addWidget(btn, 0, Qt.AlignmentFlag.AlignVCenter)
             return cell
 
         self.lbl_routerai_status = QLabel("НЕ ПОДКЛЮЧЕН")
@@ -1513,7 +1697,7 @@ class SettingsFrame(QFrame):
 
         self.lbl_ide_bridge_status = QLabel("ОСТАНОВЛЕН")
         self.lbl_ide_bridge_status.setObjectName("BentoStatusIdle")
-        self.btn_ide_bridge_copy = QPushButton("КОПИРОВАТЬ URL")
+        self.btn_ide_bridge_copy = QPushButton("КОПИРОВАТЬ")
         self.btn_ide_bridge_copy.setObjectName("BentoActionBtn")
         self.btn_ide_bridge_copy.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_ide_bridge_copy.clicked.connect(self._copy_ide_bridge_url)
@@ -1545,13 +1729,16 @@ class SettingsFrame(QFrame):
 
         cell_sp_toggle = QFrame(self.card_cloud.content_widget)
         cell_sp_toggle.setObjectName("BentoCell")
+        cell_sp_toggle.setMinimumWidth(0)
         cell_sp_l = QHBoxLayout(cell_sp_toggle)
         cell_sp_l.setContentsMargins(8, 6, 8, 6)
+        cell_sp_l.setSpacing(6)
         lbl_sp_tog = QLabel("Приоритет Spotify (вместо Яндекс)")
         lbl_sp_tog.setObjectName("ToggleLabel")
+        lbl_sp_tog.setWordWrap(True)
+        lbl_sp_tog.setMinimumWidth(0)
         lbl_sp_tog.setFont(QFont(self.font_family, 9))
-        cell_sp_l.addWidget(lbl_sp_tog)
-        cell_sp_l.addStretch()
+        cell_sp_l.addWidget(lbl_sp_tog, 1)
         cell_sp_l.addWidget(self._create_hint_button("music_service"))
         self.spotify_toggle = ModernToggle(parent=cell_sp_toggle)
         cell_sp_l.addWidget(self.spotify_toggle)
@@ -1588,58 +1775,16 @@ class SettingsFrame(QFrame):
         self.card_upd.add_widget(self.update_progress)
 
         scroll_layout.addWidget(self.card_upd)
-
-        self.card_portrait = BentoCard("ПОРТРЕТ ПОЛЬЗОВАТЕЛЯ (ПАМЯТЬ АКИРЫ)", self.font_family, self, expanded=False)
-
-        portrait_summary_cell = QFrame(self.card_portrait.content_widget)
-        portrait_summary_cell.setObjectName("BentoCell")
-        ps_l = QVBoxLayout(portrait_summary_cell)
-        ps_l.setContentsMargins(8, 6, 8, 6)
-        ps_l.setSpacing(4)
-        lbl_ps_hdr = QLabel("СВЯЗНЫЙ ПОРТРЕТ")
-        lbl_ps_hdr.setObjectName("BentoCellTitle")
-        lbl_ps_hdr.setFont(QFont(self.font_family, 9))
-        ps_l.addWidget(lbl_ps_hdr)
-        self.lbl_portrait_summary = QLabel("Пока нет сохранённых фактов о пользователе.")
-        self.lbl_portrait_summary.setObjectName("ToggleLabel")
-        self.lbl_portrait_summary.setWordWrap(True)
-        self.lbl_portrait_summary.setFont(QFont(self.font_family, 9))
-        ps_l.addWidget(self.lbl_portrait_summary)
-        self.card_portrait.add_widget(portrait_summary_cell)
-
-        portrait_btn_row = QHBoxLayout()
-        portrait_btn_row.setSpacing(8)
-        self.btn_portrait_refresh = QPushButton("ОБНОВИТЬ", self.card_portrait.content_widget)
-        self.btn_portrait_refresh.setObjectName("BentoActionBtn")
-        self.btn_portrait_refresh.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_portrait_refresh.clicked.connect(lambda: self.refresh_portrait_ui(reload_disk=True))
-        portrait_btn_row.addWidget(self.btn_portrait_refresh)
-
-        self.btn_portrait_clear = QPushButton("ОЧИСТИТЬ ПОРТРЕТ", self.card_portrait.content_widget)
-        self.btn_portrait_clear.setObjectName("BentoActionBtn")
-        self.btn_portrait_clear.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_portrait_clear.clicked.connect(self._on_clear_portrait_clicked)
-        portrait_btn_row.addWidget(self.btn_portrait_clear)
-        portrait_btn_row.addStretch()
-        self.card_portrait.add_layout(portrait_btn_row)
-
-        self.portrait_items_container = QWidget(self.card_portrait.content_widget)
-        self.portrait_items_layout = QVBoxLayout(self.portrait_items_container)
-        self.portrait_items_layout.setContentsMargins(0, 2, 0, 0)
-        self.portrait_items_layout.setSpacing(6)
-        self.card_portrait.add_widget(self.portrait_items_container)
-
-        scroll_layout.addWidget(self.card_portrait)
         scroll_layout.addStretch()
 
         self.cards = [
             self.card_user,
+            self.card_portrait,
             self.card_sys,
             self.card_modes,
             self.card_bio,
             self.card_cloud,
             self.card_upd,
-            self.card_portrait,
         ]
 
         self.scroll.setWidget(scroll_content)
@@ -1647,8 +1792,15 @@ class SettingsFrame(QFrame):
 
     def showEvent(self, event):
         super().showEvent(event)
+        if hasattr(self, "timer") and not self.timer.isActive():
+            self.timer.start(35)
         if hasattr(self, "refresh_portrait_ui"):
             self.refresh_portrait_ui(reload_disk=True)
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        if hasattr(self, "timer") and self.timer.isActive():
+            self.timer.stop()
 
     def _connect_auto_save(self):
         self.name_input.editingFinished.connect(self.auto_save)
@@ -2026,10 +2178,10 @@ class SettingsFrame(QFrame):
         active_col, idle_col = self._get_status_colors()
         running, base_url = self._get_ide_bridge_info()
         if running:
-            self.lbl_ide_bridge_status.setText(f"АКТИВЕН ✓ • {base_url}")
+            self.lbl_ide_bridge_status.setText(f"АКТИВЕН ✓\n{base_url}")
             self.lbl_ide_bridge_status.setStyleSheet(f"color: {active_col};")
         else:
-            self.lbl_ide_bridge_status.setText(f"ОСТАНОВЛЕН • {base_url}")
+            self.lbl_ide_bridge_status.setText(f"ОСТАНОВЛЕН\n{base_url}")
             self.lbl_ide_bridge_status.setStyleSheet(f"color: {idle_col};")
 
     def _update_telegram_cloud_status_ui(self):
@@ -2063,6 +2215,65 @@ class SettingsFrame(QFrame):
         from core.nlp.generative.memory import MemoryManager
         return MemoryManager()
 
+    def _format_facts_count(self, n: int) -> str:
+        if n <= 0:
+            return "Пусто"
+        if n % 10 == 1 and n % 100 != 11:
+            return f"{n} факт"
+        if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14):
+            return f"{n} факта"
+        return f"{n} фактов"
+
+    def _style_portrait_controls(self):
+        is_light = self.current_theme == "light"
+        active_col, idle_col = self._get_status_colors()
+        if hasattr(self, "lbl_portrait_count"):
+            count_col = active_col if self.lbl_portrait_count.text() != "Пусто" else idle_col
+            self.lbl_portrait_count.setStyleSheet(f"color: {count_col};")
+
+        if is_light:
+            del_css = (
+                "QPushButton#PortraitDeleteBtn {"
+                " background-color: rgba(17, 19, 24, 0.06);"
+                " color: #111318;"
+                " border: 1px solid rgba(17, 19, 24, 0.22);"
+                " border-radius: 6px;"
+                " padding: 0px;"
+                " font-size: 10px;"
+                "}"
+                "QPushButton#PortraitDeleteBtn:hover {"
+                " background-color: rgba(229, 57, 53, 0.14);"
+                " color: #c62828;"
+                " border: 1px solid #e53935;"
+                "}"
+            )
+            div_css = "background-color: rgba(17, 19, 24, 0.10); border: none;"
+        else:
+            del_css = (
+                "QPushButton#PortraitDeleteBtn {"
+                " background-color: rgba(120, 115, 95, 0.14);"
+                " color: #ded7c4;"
+                " border: 1px solid rgba(158, 151, 128, 0.40);"
+                " border-radius: 6px;"
+                " padding: 0px;"
+                " font-size: 10px;"
+                "}"
+                "QPushButton#PortraitDeleteBtn:hover {"
+                " background-color: rgba(255, 82, 82, 0.18);"
+                " color: #ff8a80;"
+                " border: 1px solid #ff5252;"
+                "}"
+            )
+            div_css = "background-color: rgba(158, 151, 128, 0.18); border: none;"
+
+        if hasattr(self, "portrait_items_container"):
+            for btn in self.portrait_items_container.findChildren(QPushButton, "PortraitDeleteBtn"):
+                btn.setStyleSheet(del_css)
+            for div in self.portrait_items_container.findChildren(QFrame, "PortraitDivider"):
+                div.setStyleSheet(div_css)
+            for cnt_lbl in self.portrait_items_container.findChildren(QLabel, "PortraitCatCount"):
+                cnt_lbl.setStyleSheet(f"color: {idle_col};")
+
     def refresh_portrait_ui(self, reload_disk: bool = True):
         if not hasattr(self, "lbl_portrait_summary") or not hasattr(self, "portrait_items_layout"):
             return
@@ -2079,44 +2290,115 @@ class SettingsFrame(QFrame):
             child = self.portrait_items_layout.takeAt(0)
             w = child.widget()
             if w is not None:
+                w.setParent(None)
                 w.deleteLater()
 
         categories = snapshot.get("categories") or {}
+        total_facts = 0
         for cat in MEMORY_CATEGORIES:
             items = categories.get(cat) or []
             if not items:
                 continue
-            group_cell = QFrame(self.portrait_items_container)
-            group_cell.setObjectName("BentoCell")
-            group_l = QVBoxLayout(group_cell)
-            group_l.setContentsMargins(8, 6, 8, 6)
-            group_l.setSpacing(4)
+            total_facts += len(items)
+            self._add_portrait_list_card(
+                CATEGORY_TITLES.get(cat, cat).upper(),
+                [(item_text, lambda _chk=False, c=cat, t=item_text: self._on_delete_portrait_item(c, t)) for item_text in items],
+            )
 
-            cat_lbl = QLabel(CATEGORY_TITLES.get(cat, cat).upper())
-            cat_lbl.setObjectName("BentoCellTitle")
-            cat_lbl.setFont(QFont(self.font_family, 8))
-            group_l.addWidget(cat_lbl)
+        active_loops = mem.get_active_open_loops() if hasattr(mem, "get_active_open_loops") else []
+        if active_loops:
+            self._add_portrait_list_card(
+                "НЕЗАКРЫТЫЕ ДЕЛА",
+                [
+                    (loop["topic"], lambda _chk=False, lid=loop["id"]: self._on_close_open_loop(lid))
+                    for loop in active_loops
+                ],
+            )
 
-            for item_text in items:
-                item_row = QHBoxLayout()
-                item_row.setContentsMargins(0, 0, 0, 0)
-                item_row.setSpacing(6)
+        chronicle_days = [d for d in (snapshot.get("chronicle") or []) if d.get("entries")][-5:]
+        if chronicle_days:
+            self._add_portrait_list_card(
+                "ХРОНИКА ПОСЛЕДНИХ ДНЕЙ",
+                [
+                    (f"{day['date']}: {'; '.join(day['entries'])}", None)
+                    for day in reversed(chronicle_days)
+                ],
+                count_override=str(len(chronicle_days)),
+            )
 
-                txt_lbl = QLabel(f"• {item_text}")
-                txt_lbl.setObjectName("ToggleLabel")
-                txt_lbl.setWordWrap(True)
-                txt_lbl.setFont(QFont(self.font_family, 9))
-                item_row.addWidget(txt_lbl, 1)
+        if hasattr(self, "lbl_portrait_count"):
+            self.lbl_portrait_count.setText(self._format_facts_count(total_facts))
+        has_any_section = self.portrait_items_layout.count() > 0
+        self.portrait_items_container.setVisible(has_any_section)
+        self._style_portrait_controls()
+        if hasattr(self, "card_portrait"):
+            self.card_portrait._sync_target_height()
+            self.card_portrait._schedule_sync()
 
-                del_btn = QPushButton("✕", group_cell)
-                del_btn.setObjectName("BentoActionBtn")
+    def _add_portrait_list_card(self, title: str, rows: list[tuple[str, object]], count_override: str | None = None):
+        group_cell = QFrame(self.portrait_items_container)
+        group_cell.setObjectName("BentoCell")
+        group_l = QVBoxLayout(group_cell)
+        group_l.setContentsMargins(10, 8, 10, 8)
+        group_l.setSpacing(6)
+
+        cat_hdr_row = QHBoxLayout()
+        cat_hdr_row.setContentsMargins(0, 0, 0, 0)
+        cat_hdr_row.setSpacing(6)
+        cat_lbl = QLabel(title)
+        cat_lbl.setObjectName("BentoCellTitle")
+        cat_lbl.setFont(QFont(self.font_family, 8))
+        cat_lbl.setMinimumWidth(0)
+        cat_hdr_row.addWidget(cat_lbl, 1)
+
+        cat_cnt = QLabel(count_override if count_override is not None else str(len(rows)))
+        cat_cnt.setObjectName("PortraitCatCount")
+        cat_cnt.setFont(QFont(self.font_family, 8))
+        cat_hdr_row.addWidget(cat_cnt)
+        group_l.addLayout(cat_hdr_row)
+
+        for idx, (row_text, on_remove) in enumerate(rows):
+            if idx > 0:
+                divider = QFrame(group_cell)
+                divider.setObjectName("PortraitDivider")
+                divider.setFixedHeight(1)
+                group_l.addWidget(divider)
+
+            item_w = QWidget(group_cell)
+            item_row = QHBoxLayout(item_w)
+            item_row.setContentsMargins(0, 3, 0, 3)
+            item_row.setSpacing(8)
+
+            bullet_lbl = QLabel("•", item_w)
+            bullet_lbl.setObjectName("ToggleLabel")
+            bullet_lbl.setFont(QFont(self.font_family, 9))
+            bullet_lbl.setFixedWidth(8)
+            bullet_lbl.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
+            item_row.addWidget(bullet_lbl, 0, Qt.AlignmentFlag.AlignTop)
+
+            txt_lbl = PortraitWrappedLabel(row_text, item_w, extra_bottom=5)
+            txt_lbl.setObjectName("ToggleLabel")
+            txt_lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+            txt_lbl.setFont(QFont(self.font_family, 9))
+            txt_lbl.setStyleSheet("padding-top: 1px; padding-bottom: 3px; background: transparent;")
+            item_row.addWidget(txt_lbl, 1)
+
+            if on_remove is not None:
+                del_btn = QPushButton("✕", item_w)
+                del_btn.setObjectName("PortraitDeleteBtn")
                 del_btn.setFixedSize(20, 20)
                 del_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-                del_btn.clicked.connect(lambda _chk=False, c=cat, t=item_text: self._on_delete_portrait_item(c, t))
-                item_row.addWidget(del_btn)
-                group_l.addLayout(item_row)
+                del_btn.clicked.connect(on_remove)
+                item_row.addWidget(del_btn, 0, Qt.AlignmentFlag.AlignTop)
+            group_l.addWidget(item_w)
 
-            self.portrait_items_layout.addWidget(group_cell)
+        self.portrait_items_layout.addWidget(group_cell)
+
+    def _on_close_open_loop(self, loop_id: str):
+        mem = self._get_memory_manager()
+        if hasattr(mem, "close_open_loop"):
+            mem.close_open_loop(loop_id)
+        self.refresh_portrait_ui(reload_disk=False)
 
     def _on_delete_portrait_item(self, category: str, item_text: str):
         mem = self._get_memory_manager()
@@ -2150,13 +2432,13 @@ class SettingsFrame(QFrame):
         if clipboard is not None:
             clipboard.setText(base_url)
         self.btn_ide_bridge_copy.setText("СКОПИРОВАНО ✓")
-        QTimer.singleShot(1800, lambda: self.btn_ide_bridge_copy.setText("КОПИРОВАТЬ URL"))
+        QTimer.singleShot(1800, lambda: self.btn_ide_bridge_copy.setText("КОПИРОВАТЬ"))
 
     def _update_routerai_status_ui(self):
         active_col, idle_col = self._get_status_colors()
         if self.routerai_key:
             masked = f"{self.routerai_key[:6]}...{self.routerai_key[-4:]}" if len(self.routerai_key) > 12 else "АКТИВЕН"
-            self.lbl_routerai_status.setText(f"ПОДКЛЮЧЕН ✓ ({masked})")
+            self.lbl_routerai_status.setText(f"ПОДКЛЮЧЕН ✓\n({masked})")
             self.lbl_routerai_status.setStyleSheet(f"color: {active_col}")
             self.btn_routerai_auth.setText("ИЗМЕНИТЬ")
         else:
@@ -2277,6 +2559,7 @@ class SettingsFrame(QFrame):
         self._update_routerai_status_ui()
         self._update_telegram_cloud_status_ui()
         self._update_gigachat_status_ui()
+        self.update_ide_bridge_status_ui()
         self._update_yandex_status_ui()
         self._update_yandex_iot_status_ui()
         self._update_spotify_status_ui()
@@ -2318,13 +2601,16 @@ class SettingsFrame(QFrame):
             """
             action_buttons = [
                 self.btn_enroll_owner, self.btn_manage_faces, self.pair_btn,
-                self.btn_routerai_auth, self.btn_gigachat_auth, self.btn_ya_auth, self.btn_ya_iot_auth, self.btn_spotify_auth
+                self.btn_routerai_auth, self.btn_gigachat_auth, self.btn_ide_bridge_copy,
+                self.btn_ya_auth, self.btn_ya_iot_auth, self.btn_spotify_auth,
+                self.btn_portrait_clear,
             ]
             for btn in action_buttons:
                 btn.setStyleSheet(action_css)
 
             secondary_buttons = [
-                self.btn_add_friend, self.btn_add_face, self.btn_preview_alarm, self.btn_choose_custom_alarm
+                self.btn_add_friend, self.btn_add_face, self.btn_preview_alarm,
+                self.btn_choose_custom_alarm, self.btn_portrait_refresh,
             ]
             for btn in secondary_buttons:
                 btn.setStyleSheet(secondary_css)
@@ -2366,13 +2652,16 @@ class SettingsFrame(QFrame):
             """
             action_buttons = [
                 self.btn_enroll_owner, self.btn_manage_faces, self.pair_btn,
-                self.btn_routerai_auth, self.btn_gigachat_auth, self.btn_ya_auth, self.btn_ya_iot_auth, self.btn_spotify_auth
+                self.btn_routerai_auth, self.btn_gigachat_auth, self.btn_ide_bridge_copy,
+                self.btn_ya_auth, self.btn_ya_iot_auth, self.btn_spotify_auth,
+                self.btn_portrait_clear,
             ]
             for btn in action_buttons:
                 btn.setStyleSheet(action_css)
 
             secondary_buttons = [
-                self.btn_add_friend, self.btn_add_face, self.btn_preview_alarm, self.btn_choose_custom_alarm
+                self.btn_add_friend, self.btn_add_face, self.btn_preview_alarm,
+                self.btn_choose_custom_alarm, self.btn_portrait_refresh,
             ]
             for btn in secondary_buttons:
                 btn.setStyleSheet(secondary_css)
@@ -2380,6 +2669,7 @@ class SettingsFrame(QFrame):
             if hasattr(self, 'card_modes') and hasattr(self.card_modes, 'content_widget'):
                 for b in self.card_modes.content_widget.findChildren(QPushButton, "BentoActionBtn"):
                     b.setStyleSheet(action_css)
+        self._style_portrait_controls()
 
     def _update_theme_ui(self):
         for tog in (
@@ -2621,7 +2911,9 @@ class SettingsFrame(QFrame):
 
     def animate_border(self):
         if self.border_opacity > 0.001:
-            self.border_phase += 0.010
+            if hasattr(self, "cards") and any(c.anim.state() == QVariantAnimation.State.Running for c in self.cards):
+                return
+            self.border_phase += 0.015
             self.update()
 
     def _refresh_voiceprint_ui(self):
