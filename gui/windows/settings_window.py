@@ -1588,12 +1588,67 @@ class SettingsFrame(QFrame):
         self.card_upd.add_widget(self.update_progress)
 
         scroll_layout.addWidget(self.card_upd)
+
+        self.card_portrait = BentoCard("ПОРТРЕТ ПОЛЬЗОВАТЕЛЯ (ПАМЯТЬ АКИРЫ)", self.font_family, self, expanded=False)
+
+        portrait_summary_cell = QFrame(self.card_portrait.content_widget)
+        portrait_summary_cell.setObjectName("BentoCell")
+        ps_l = QVBoxLayout(portrait_summary_cell)
+        ps_l.setContentsMargins(8, 6, 8, 6)
+        ps_l.setSpacing(4)
+        lbl_ps_hdr = QLabel("СВЯЗНЫЙ ПОРТРЕТ")
+        lbl_ps_hdr.setObjectName("BentoCellTitle")
+        lbl_ps_hdr.setFont(QFont(self.font_family, 9))
+        ps_l.addWidget(lbl_ps_hdr)
+        self.lbl_portrait_summary = QLabel("Пока нет сохранённых фактов о пользователе.")
+        self.lbl_portrait_summary.setObjectName("ToggleLabel")
+        self.lbl_portrait_summary.setWordWrap(True)
+        self.lbl_portrait_summary.setFont(QFont(self.font_family, 9))
+        ps_l.addWidget(self.lbl_portrait_summary)
+        self.card_portrait.add_widget(portrait_summary_cell)
+
+        portrait_btn_row = QHBoxLayout()
+        portrait_btn_row.setSpacing(8)
+        self.btn_portrait_refresh = QPushButton("ОБНОВИТЬ", self.card_portrait.content_widget)
+        self.btn_portrait_refresh.setObjectName("BentoActionBtn")
+        self.btn_portrait_refresh.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_portrait_refresh.clicked.connect(lambda: self.refresh_portrait_ui(reload_disk=True))
+        portrait_btn_row.addWidget(self.btn_portrait_refresh)
+
+        self.btn_portrait_clear = QPushButton("ОЧИСТИТЬ ПОРТРЕТ", self.card_portrait.content_widget)
+        self.btn_portrait_clear.setObjectName("BentoActionBtn")
+        self.btn_portrait_clear.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_portrait_clear.clicked.connect(self._on_clear_portrait_clicked)
+        portrait_btn_row.addWidget(self.btn_portrait_clear)
+        portrait_btn_row.addStretch()
+        self.card_portrait.add_layout(portrait_btn_row)
+
+        self.portrait_items_container = QWidget(self.card_portrait.content_widget)
+        self.portrait_items_layout = QVBoxLayout(self.portrait_items_container)
+        self.portrait_items_layout.setContentsMargins(0, 2, 0, 0)
+        self.portrait_items_layout.setSpacing(6)
+        self.card_portrait.add_widget(self.portrait_items_container)
+
+        scroll_layout.addWidget(self.card_portrait)
         scroll_layout.addStretch()
 
-        self.cards = [self.card_user, self.card_sys, self.card_modes, self.card_bio, self.card_cloud, self.card_upd]
+        self.cards = [
+            self.card_user,
+            self.card_sys,
+            self.card_modes,
+            self.card_bio,
+            self.card_cloud,
+            self.card_upd,
+            self.card_portrait,
+        ]
 
         self.scroll.setWidget(scroll_content)
         main_layout.addWidget(self.scroll, 1)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if hasattr(self, "refresh_portrait_ui"):
+            self.refresh_portrait_ui(reload_disk=True)
 
     def _connect_auto_save(self):
         self.name_input.editingFinished.connect(self.auto_save)
@@ -1998,6 +2053,97 @@ class SettingsFrame(QFrame):
             self.lbl_tg_cloud_status.setText("✓ Готов к синхронизации с облачным хабом")
         self.lbl_tg_cloud_status.setStyleSheet(f"color: {active_col};")
 
+    def _get_memory_manager(self):
+        main_win = self.window()
+        parser = getattr(main_win, "command_parser", None) if main_win is not None else None
+        llm = getattr(parser, "llm", None) if parser is not None else None
+        mem = getattr(llm, "memory", None) if llm is not None else None
+        if mem is not None:
+            return mem
+        from core.nlp.generative.memory import MemoryManager
+        return MemoryManager()
+
+    def refresh_portrait_ui(self, reload_disk: bool = True):
+        if not hasattr(self, "lbl_portrait_summary") or not hasattr(self, "portrait_items_layout"):
+            return
+        from core.nlp.generative.memory import CATEGORY_TITLES, MEMORY_CATEGORIES
+
+        mem = self._get_memory_manager()
+        if reload_disk and hasattr(mem, "reload"):
+            mem.reload()
+        snapshot = mem.get_portrait_snapshot()
+        summary = str(snapshot.get("portrait_summary") or "").strip()
+        self.lbl_portrait_summary.setText(summary if summary else "Пока нет сохранённых фактов о пользователе.")
+
+        while self.portrait_items_layout.count():
+            child = self.portrait_items_layout.takeAt(0)
+            w = child.widget()
+            if w is not None:
+                w.deleteLater()
+
+        categories = snapshot.get("categories") or {}
+        for cat in MEMORY_CATEGORIES:
+            items = categories.get(cat) or []
+            if not items:
+                continue
+            group_cell = QFrame(self.portrait_items_container)
+            group_cell.setObjectName("BentoCell")
+            group_l = QVBoxLayout(group_cell)
+            group_l.setContentsMargins(8, 6, 8, 6)
+            group_l.setSpacing(4)
+
+            cat_lbl = QLabel(CATEGORY_TITLES.get(cat, cat).upper())
+            cat_lbl.setObjectName("BentoCellTitle")
+            cat_lbl.setFont(QFont(self.font_family, 8))
+            group_l.addWidget(cat_lbl)
+
+            for item_text in items:
+                item_row = QHBoxLayout()
+                item_row.setContentsMargins(0, 0, 0, 0)
+                item_row.setSpacing(6)
+
+                txt_lbl = QLabel(f"• {item_text}")
+                txt_lbl.setObjectName("ToggleLabel")
+                txt_lbl.setWordWrap(True)
+                txt_lbl.setFont(QFont(self.font_family, 9))
+                item_row.addWidget(txt_lbl, 1)
+
+                del_btn = QPushButton("✕", group_cell)
+                del_btn.setObjectName("BentoActionBtn")
+                del_btn.setFixedSize(20, 20)
+                del_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                del_btn.clicked.connect(lambda _chk=False, c=cat, t=item_text: self._on_delete_portrait_item(c, t))
+                item_row.addWidget(del_btn)
+                group_l.addLayout(item_row)
+
+            self.portrait_items_layout.addWidget(group_cell)
+
+    def _on_delete_portrait_item(self, category: str, item_text: str):
+        mem = self._get_memory_manager()
+        mem.remove_item(item_text, category=category)
+        self.refresh_portrait_ui(reload_disk=False)
+
+    def _on_clear_portrait_clicked(self):
+        dialog = ApiGuideDialog(
+            "ОЧИСТКА ПОРТРЕТА ПОЛЬЗОВАТЕЛЯ",
+            "Точно удалить все накопленные факты и связный портрет пользователя?\n"
+            "Это действие очистит память на ПК и синхронизирует пустой портрет с Telegram-хабом.",
+            self.font_family,
+            self,
+            width=440,
+            height=220,
+        )
+        ok_btn = QPushButton("ПОДТВЕРДИТЬ", dialog)
+        ok_btn.setObjectName("BentoActionBtn")
+        ok_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        ok_btn.clicked.connect(dialog.accept)
+        if dialog.layout() is not None:
+            dialog.layout().addWidget(ok_btn)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            mem = self._get_memory_manager()
+            mem.clear_memory()
+            self.refresh_portrait_ui(reload_disk=False)
+
     def _copy_ide_bridge_url(self):
         _, base_url = self._get_ide_bridge_info()
         clipboard = QGuiApplication.clipboard()
@@ -2329,6 +2475,7 @@ class SettingsFrame(QFrame):
         self.gigachat_key = api_keys.get("gigachat", "")
         self._update_gigachat_status_ui()
         self.update_ide_bridge_status_ui()
+        self.refresh_portrait_ui(reload_disk=True)
 
         self.yandex_music_token = api_keys.get("yandex_music_token", "")
         self._update_yandex_status_ui()
