@@ -569,7 +569,47 @@ class LLMProvider:
             print(f"[RouterAI Init Error]: {e}")
             return False, self._format_friendly_error()
 
-    def _get_active_system_prompt(self, user_text: str = "") -> str:
+    STUDIO_ARCHIVE_TRIGGERS = (
+        "вспомни", "помнишь", "найди в чатах", "найди в истории", "в студии",
+        "мы делали", "мы чинили", "на прошлой неделе", "в прошлый раз",
+        "какой конфиг", "какой порт", "скинь тот код", "тот код",
+        "мы обсуждали", "мы писали", "мы настраивали",
+    )
+
+    @classmethod
+    def _should_search_studio_history(cls, user_text: str) -> bool:
+        low = str(user_text or "").strip().lower()
+        if not low:
+            return False
+        return any(trig in low for trig in cls.STUDIO_ARCHIVE_TRIGGERS)
+
+    @staticmethod
+    def _build_studio_archive_context(user_text: str, limit: int = 3) -> str:
+        try:
+            from core.database.chat_db import studio_db
+            hits = studio_db.search_studio_history(user_text, limit=limit)
+        except Exception:
+            return ""
+        if not hits:
+            return ""
+        lines: list[str] = []
+        for item in hits:
+            title = item.get("thread_title") or "Диалог"
+            dt = item.get("updated_at") or ""
+            role = "Пользователь" if item.get("role") == "user" else "Акира"
+            snippet = item.get("snippet") or ""
+            if snippet:
+                lines.append(f"- [Ветка «{title}» | {dt} | {role}]: {snippet}")
+        if not lines:
+            return ""
+        return (
+            "\n\n--- РЕЛЕВАНТНЫЕ ФРАГМЕНТЫ ИЗ ИСТОРИИ AKIRA STUDIO ---\n"
+            + "\n".join(lines)
+            + "\nИНСТРУКЦИЯ: Используй эти архивные фрагменты для точного ответа пользователю, если они относятся к его вопросу.\n"
+            "--------------------------------------------------------"
+        )
+
+    def _get_active_system_prompt(self, user_text: str = "", source: str = "compact") -> str:
         self._init_system_prompt()
         prompt = self.base_system_prompt
 
@@ -620,6 +660,11 @@ class LLMProvider:
         memory_ctx = self.memory.get_memory_context()
         if memory_ctx:
             prompt += memory_ctx
+
+        if source in ("compact", "telegram") and self._should_search_studio_history(user_text):
+            archive_ctx = self._build_studio_archive_context(user_text, limit=3)
+            if archive_ctx:
+                prompt += archive_ctx
 
         return prompt
 
@@ -948,7 +993,7 @@ class LLMProvider:
         if len(self.history) > self.max_history:
             self.history = self.history[-self.max_history:]
 
-        messages = [{"role": "system", "content": self._get_active_system_prompt(query_for_rag)}]
+        messages = [{"role": "system", "content": self._get_active_system_prompt(query_for_rag, source=source)}]
         messages.extend(self.history)
 
         effective_slot = self._resolve_effective_model(self.active_model)
@@ -1017,7 +1062,7 @@ class LLMProvider:
             )
             history_prefix = f"(Отправил файл{f' {names[0]}' if names else ''})"
 
-        messages = [{"role": "system", "content": self._get_active_system_prompt(user_text)}]
+        messages = [{"role": "system", "content": self._get_active_system_prompt(user_text, source=source)}]
         messages.extend(self.history)
         messages.append({"role": "user", "content": temp_prompt})
 
