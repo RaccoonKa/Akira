@@ -8,7 +8,7 @@ import requests
 from packaging import version
 from PyQt6.QtCore import QThread, pyqtSignal
 
-CURRENT_VERSION = "5.1.0"
+CURRENT_VERSION = "5.2.0"
 GITHUB_REPO = "RaccoonKa/Akira"
 _PART_SUFFIX_RE = re.compile(r"^(?P<base>.+?)\.part(?P<num>\d+)$", re.IGNORECASE)
 
