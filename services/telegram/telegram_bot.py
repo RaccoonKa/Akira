@@ -32,7 +32,8 @@ else:
 
 SERVER_HOST = "185.79.139.120:8000"
 PAIRING_PATH = Path(get_user_data_path("pairing_session.json"))
-SYNC_STATE_PATH = Path(get_user_data_path("telegram_sync_state.json"))
+DEFAULT_SYNC_STATE_PATH = Path(get_user_data_path("telegram", "telegram_sync_state.json"))
+SYNC_STATE_PATH = DEFAULT_SYNC_STATE_PATH
 
 main_window_instance = None
 command_parser_instance = None
@@ -238,12 +239,25 @@ def sync_cloud_profile_to_server(cfg: dict | None = None) -> bool:
 
 
 def _load_sync_state() -> dict:
-    if SYNC_STATE_PATH.exists():
+    source_path = SYNC_STATE_PATH
+    migrated_legacy = False
+    legacy_path = Path(get_user_data_path("telegram_sync_state.json"))
+    if not source_path.exists() and SYNC_STATE_PATH == DEFAULT_SYNC_STATE_PATH and legacy_path.exists():
+        source_path = legacy_path
+        migrated_legacy = True
+    if source_path.exists():
         try:
-            with open(SYNC_STATE_PATH, "r", encoding="utf-8") as f:
+            with open(source_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             if isinstance(data, dict):
-                return {"last_pulled_cloud_id": int(data.get("last_pulled_cloud_id", 0) or 0)}
+                val = int(data.get("last_pulled_cloud_id", 0) or 0)
+                if migrated_legacy:
+                    _save_sync_state(val)
+                    try:
+                        legacy_path.unlink()
+                    except Exception:
+                        pass
+                return {"last_pulled_cloud_id": val}
         except Exception:
             pass
     return {"last_pulled_cloud_id": 0}
