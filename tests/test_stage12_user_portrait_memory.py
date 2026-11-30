@@ -1,0 +1,198 @@
+import io
+import json
+import os
+import sys
+import tempfile
+import textwrap
+import tokenize
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+
+class TestStage12UserPortraitMemory(unittest.TestCase):
+    def test_01_no_hash_comments_in_memory_and_portrait_ui(self):
+        for rel in ("core/nlp/generative/memory.py", "tests/test_stage12_user_portrait_memory.py"):
+            src = (ROOT_DIR / rel).read_text(encoding="utf-8")
+            comments = [t for t in tokenize.generate_tokens(io.StringIO(src).readline) if t.type == tokenize.COMMENT]
+            self.assertEqual(comments, [], f"Found comments in {rel}: {comments}")
+
+        win_src = (ROOT_DIR / "gui" / "windows" / "settings_window.py").read_text(encoding="utf-8")
+        s1 = win_src.index("    def _get_memory_manager")
+        e1 = win_src.index("    def _copy_ide_bridge_url")
+        sub_tokens = list(tokenize.generate_tokens(io.StringIO(textwrap.dedent(win_src[s1:e1])).readline))
+        self.assertEqual([t for t in sub_tokens if t.type == tokenize.COMMENT], [])
+
+    def test_02_seamless_migration_from_legacy_facts_format(self):
+        from core.nlp.generative.memory import MEMORY_VERSION, MemoryManager
+
+        with tempfile.TemporaryDirectory(prefix="akira_mem_v2_mig_") as tmp:
+            mem_dir = Path(tmp) / "memory"
+            mem_dir.mkdir(parents=True)
+            mem_file = mem_dir / "user_memory.json"
+            legacy_payload = {
+                "facts": [
+                    "Пользователя зовут Светозар",
+                    "Пишет на Python под Linux Mint",
+                    "Любит крепкий кофе и синтвейв",
+                    "Пользователь тепло любит Акиру и считает её своей любимой",
+                    "Планирует отпуск в горах в июле",
+                ]
+            }
+            mem_file.write_text(json.dumps(legacy_payload, ensure_ascii=False), encoding="utf-8")
+
+            with patch("core.nlp.generative.memory.get_user_data_path", side_effect=lambda *p: str(Path(tmp).joinpath(*p))):
+                mm = MemoryManager()
+
+            snap = mm.get_portrait_snapshot()
+            self.assertEqual(snap["version"], MEMORY_VERSION)
+            self.assertTrue(snap["portrait_summary"])
+            self.assertIn("Пользователя зовут Светозар", snap["categories"]["identity"])
+            self.assertIn("Пишет на Python под Linux Mint", snap["categories"]["tech_and_projects"])
+            self.assertIn("Любит крепкий кофе и синтвейв", snap["categories"]["preferences_and_style"])
+            self.assertIn("Пользователь тепло любит Акиру и считает её своей любимой", snap["categories"]["relationship_with_akira"])
+            self.assertIn("Планирует отпуск в горах в июле", snap["categories"]["goals_and_context"])
+            self.assertEqual(len(mm.facts), 5)
+
+            persisted = json.loads(mem_file.read_text(encoding="utf-8"))
+            self.assertEqual(persisted["version"], MEMORY_VERSION)
+            self.assertIn("categories", persisted)
+
+    def test_03_extractor_fenced_json_add_update_remove_none_and_sync(self):
+        from core.nlp.generative.memory import MemoryManager
+
+        with tempfile.TemporaryDirectory(prefix="akira_mem_ext_") as tmp:
+            sync_calls = []
+            with patch("core.nlp.generative.memory.get_user_data_path", side_effect=lambda *p: str(Path(tmp).joinpath(*p))), \
+                    patch("core.nlp.generative.memory._notify_telegram_memory_sync", side_effect=lambda: sync_calls.append("sync")):
+                mm = MemoryManager()
+
+                class _FakeResp:
+                    def __init__(self, text: str):
+                        class _Msg:
+                            content = text
+                            reasoning = ""
+
+                        class _Choice:
+                            message = _Msg()
+
+                        self.choices = [_Choice()]
+
+                responses = [
+                    '```json\n{"action": "ADD", "category": "tech_and_projects", "old_item": "", "new_item": "Использует Windows 11", "portrait_summary": "Разработчик на Windows 11."}\n```',
+                    'Вот ответ:\n{"action": "UPDATE", "category": "identity", "old_item": "  использует windows 11  ", "new_item": "Основная ОС — Linux Mint Cinnamon", "portrait_summary": "Разработчик перешёл на Linux Mint Cinnamon."}',
+                    '{"action": "ADD", "category": "relationship_with_akira", "old_item": "", "new_item": "Пользователь тепло любит Акиру и считает её своей любимой", "portrait_summary": "Разработчик на Linux Mint Cinnamon, тепло относится к Акире."}',
+                    '{"action": "NONE"}',
+                    '{"action": "REMOVE", "category": "goals_and_context", "old_item": "основная ос — linux mint cinnamon", "new_item": "", "portrait_summary": "Пользователь тепло относится к Акире."}',
+                ]
+
+                class _FakeCompletions:
+                    def create(self, **_kw):
+                        return _FakeResp(responses.pop(0))
+
+                class _FakeChat:
+                    completions = _FakeCompletions()
+
+                class _FakeClient:
+                    chat = _FakeChat()
+
+                client = _FakeClient()
+                mm._extract_worker(client, "deepseek/deepseek-v4.1-flash", "Я работаю на винде 11", "Поняла!")
+                self.assertIn("Использует Windows 11", mm.facts)
+
+                mm._extract_worker(client, "deepseek/deepseek-v4.1-flash", "Я перешёл на Linux Mint", "Огонь!")
+                self.assertNotIn("Использует Windows 11", mm.facts)
+                self.assertIn("Основная ОС — Linux Mint Cinnamon", mm.facts)
+                self.assertEqual(mm.get_portrait_snapshot()["categories"]["tech_and_projects"], [])
+
+                mm._extract_worker(client, "deepseek/deepseek-v4.1-flash", "Моя любимая Аки!", "Мур!")
+                rel = mm.get_portrait_snapshot()["categories"]["relationship_with_akira"]
+                self.assertIn("Пользователь тепло любит Акиру и считает её своей любимой", rel)
+
+                before_none = mm.get_portrait_snapshot()
+                mm._extract_worker(client, "deepseek/deepseek-v4.1-flash", "Привет, как дела?", "Отлично!")
+                self.assertEqual(mm.get_portrait_snapshot(), before_none)
+
+                mm._extract_worker(client, "deepseek/deepseek-v4.1-flash", "Забудь про мою ОС", "Забыла!")
+                self.assertNotIn("Основная ОС — Linux Mint Cinnamon", mm.facts)
+                self.assertEqual(len(sync_calls), 4)
+
+    def test_04_limits_context_formatting_and_compat_methods(self):
+        from core.nlp.generative.memory import MAX_ITEMS_PER_CATEGORY, MAX_TOTAL_ITEMS, MemoryManager
+
+        with tempfile.TemporaryDirectory(prefix="akira_mem_lim_") as tmp:
+            with patch("core.nlp.generative.memory.get_user_data_path", side_effect=lambda *p: str(Path(tmp).joinpath(*p))), \
+                    patch("core.nlp.generative.memory._notify_telegram_memory_sync"):
+                mm = MemoryManager()
+                for i in range(18):
+                    mm.add_fact(f"Факт техники {i}: " + ("Z" * 120), category="tech_and_projects", push_sync=False)
+                snap = mm.get_portrait_snapshot()
+                self.assertEqual(len(snap["categories"]["tech_and_projects"]), MAX_ITEMS_PER_CATEGORY)
+                self.assertLessEqual(len(mm.facts), MAX_TOTAL_ITEMS)
+
+                ctx = mm.get_memory_context()
+                self.assertIn("ПОРТРЕТ ПОЛЬЗОВАТЕЛЯ (РЕЗЮМЕ):", ctx)
+                self.assertIn("[Технологии, железо и проекты]:", ctx)
+
+                summary = mm.get_memory_summary(max_chars=2000)
+                self.assertGreater(len(summary), 0)
+                self.assertLessEqual(len(summary), 2000)
+
+                mm.clear_memory()
+                self.assertEqual(mm.facts, [])
+                self.assertEqual(mm.get_memory_context(), "")
+                self.assertEqual(mm.get_memory_summary(), "")
+
+                mm.facts = ["Зовут Свят", "Пишет на Python"]
+                self.assertEqual(len(mm.facts), 2)
+
+    def test_05_settings_frame_portrait_card_reload_and_item_delete(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication, QMainWindow
+        from core.nlp.generative.memory import MemoryManager
+        from gui.windows.settings_window import SettingsFrame
+
+        app = QApplication.instance() or QApplication(sys.argv)
+        with tempfile.TemporaryDirectory(prefix="akira_mem_ui_") as tmp:
+            with patch("core.nlp.generative.memory.get_user_data_path", side_effect=lambda *p: str(Path(tmp).joinpath(*p))), \
+                    patch("core.nlp.generative.memory._notify_telegram_memory_sync"):
+                mm = MemoryManager()
+                mm.add_fact("Пишет Акиру на Python", category="tech_and_projects", push_sync=False)
+
+                host = QMainWindow()
+
+                class _LLM:
+                    memory = mm
+
+                class _Parser:
+                    llm = _LLM()
+
+                host.command_parser = _Parser()
+                panel = SettingsFrame(host)
+                try:
+                    self.assertTrue(hasattr(panel, "card_portrait"))
+                    self.assertTrue(hasattr(panel, "lbl_portrait_summary"))
+                    panel.refresh_portrait_ui(reload_disk=True)
+                    self.assertIn("Пишет Акиру на Python", panel.lbl_portrait_summary.text())
+                    self.assertEqual(panel.portrait_items_layout.count(), 1)
+
+                    mm2 = MemoryManager()
+                    mm2.add_fact("Живёт в Калининграде", category="identity", push_sync=False)
+                    panel.showEvent(None)
+                    self.assertEqual(panel.portrait_items_layout.count(), 2)
+
+                    panel._on_delete_portrait_item("tech_and_projects", "Пишет Акиру на Python")
+                    self.assertNotIn("Пишет Акиру на Python", mm.facts)
+                    self.assertEqual(panel.portrait_items_layout.count(), 1)
+                finally:
+                    panel.deleteLater()
+                    host.deleteLater()
+                    app.processEvents()
+
+
+if __name__ == "__main__":
+    unittest.main()
