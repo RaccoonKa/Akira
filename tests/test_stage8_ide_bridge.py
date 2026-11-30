@@ -33,8 +33,8 @@ class TestStage8IdeBridge(unittest.TestCase):
         self.assertEqual(cfg_mod.AKIRA_GIT_AUTHOR_STRING, "Akira <362359100+akira-mira@users.noreply.github.com>")
 
         self.assertEqual(resolve_target_routerai_model("akira-kasumi", {"messages": []}), "deepseek/deepseek-v4.1-flash")
-        self.assertEqual(resolve_target_routerai_model("akira-ginga", {"messages": []}), "google/gemini-4-neon")
-        self.assertEqual(resolve_target_routerai_model("akira-uchuu", {"messages": []}), "google/gemini-4-carbon")
+        self.assertEqual(resolve_target_routerai_model("akira-ginga", {"messages": []}), "deepseek/deepseek-v4-pro-0813")
+        self.assertEqual(resolve_target_routerai_model("akira-uchuu", {"messages": []}), "google/gemini-4-neon")
 
         self.assertEqual(
             resolve_target_routerai_model("akira-auto", {"messages": [{"role": "user", "content": "hi"}]}),
@@ -45,14 +45,14 @@ class TestStage8IdeBridge(unittest.TestCase):
                 "akira-auto",
                 {"messages": [{"role": "user", "content": "fix bug"}], "tools": [{"type": "function"}]},
             ),
-            "google/gemini-4-neon",
+            "deepseek/deepseek-v4-pro-0813",
         )
         self.assertEqual(
             resolve_target_routerai_model(
                 "akira-auto",
                 {"messages": [{"role": "user", "content": "analyze deadlock architecture in async pipeline"}]},
             ),
-            "google/gemini-4-carbon",
+            "google/gemini-4-neon",
         )
 
     def test_03_models_port_fallback_and_non_stream_tools_forwarding(self):
@@ -140,7 +140,7 @@ class TestStage8IdeBridge(unittest.TestCase):
             self.assertEqual(chat_resp.status_code, 200)
             self.assertEqual(captured["headers"]["Authorization"], "Bearer sk-real-routerai-secret")
             sent = captured["json"]
-            self.assertEqual(sent["model"], "google/gemini-4-neon")
+            self.assertEqual(sent["model"], "deepseek/deepseek-v4-pro-0813")
             self.assertEqual(sent["tool_choice"], "auto")
             self.assertEqual(sent["tools"][0]["function"]["name"], "read_file")
             self.assertEqual(len(sent["messages"]), 3)

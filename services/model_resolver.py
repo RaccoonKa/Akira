@@ -13,14 +13,14 @@ ROUTERAI_MODELS_URL = "https://routerai.ru/api/v1/models"
 
 DEFAULT_SLOT_MODELS = {
     "kasumi": "deepseek/deepseek-v4.1-flash",
-    "ginga": "google/gemini-4-neon",
-    "uchuu": "google/gemini-4-carbon",
+    "ginga": "deepseek/deepseek-v4-pro-0813",
+    "uchuu": "google/gemini-4-neon",
 }
 
 SLOT_RECOVERY_KEYWORDS = {
     "kasumi": ["deepseek", "flash"],
-    "ginga": ["neon", "gemini", "sonnet"],
-    "uchuu": ["carbon", "gemini", "pro", "opus"],
+    "ginga": ["pro", "deepseek", "neon"],
+    "uchuu": ["neon", "gemini", "pro", "carbon"],
 }
 
 MODEL_UNAVAILABLE_MARKERS = (
