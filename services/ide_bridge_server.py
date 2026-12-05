@@ -10,6 +10,7 @@ import httpx
 from core.logger import (
     generate_trace_id,
     get_logger,
+    get_trace_id,
     sanitize_log_text,
     trace_context,
     track_stage,
@@ -778,6 +779,7 @@ class IdeBridgeServer:
                         source="ide_bridge",
                         slot=target_slot,
                         model_slug=str(used_model or target_model),
+                        trace_id=get_trace_id(),
                     )
                 except Exception:
                     pass
@@ -865,6 +867,7 @@ class IdeBridgeServer:
                         source="ide_bridge",
                         slot=target_slot,
                         model_slug=str(used_stream_model or target_model),
+                        trace_id=get_trace_id(),
                     )
                 except Exception:
                     pass

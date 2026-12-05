@@ -6,7 +6,7 @@ import threading
 import time
 import uuid
 
-from core.logger import get_logger, sanitize_log_text
+from core.logger import get_logger, get_trace_id, sanitize_log_text, trace_context
 from core.utils.config import get_user_data_path
 
 logger = get_logger("memory")
@@ -911,13 +911,29 @@ class MemoryManager:
         assistant_reply: str,
         recent_context: list[dict] | None = None,
     ):
+        parent_trace_id = get_trace_id()
         threading.Thread(
             target=self._extract_worker,
-            args=(client, model_name, user_text, assistant_reply, recent_context),
+            args=(client, model_name, user_text, assistant_reply, recent_context, parent_trace_id),
             daemon=True,
         ).start()
 
     def _extract_worker(
+        self,
+        client,
+        model_name: str,
+        user_text: str,
+        assistant_reply: str,
+        recent_context: list[dict] | None = None,
+        parent_trace_id: str = "-",
+    ):
+        if parent_trace_id and parent_trace_id != "-":
+            with trace_context(parent_trace_id):
+                self._extract_worker_traced(client, model_name, user_text, assistant_reply, recent_context)
+        else:
+            self._extract_worker_traced(client, model_name, user_text, assistant_reply, recent_context)
+
+    def _extract_worker_traced(
         self,
         client,
         model_name: str,
@@ -1022,6 +1038,17 @@ class MemoryManager:
                     temperature=0.2,
                     max_tokens=560,
                 )
+                try:
+                    from services.usage_tracker import get_usage_tracker
+                    get_usage_tracker().record_from_response_payload(
+                        response,
+                        source="memory",
+                        slot="kasumi",
+                        model_slug=target_model,
+                        trace_id=get_trace_id(),
+                    )
+                except Exception:
+                    pass
                 if response and getattr(response, "choices", None):
                     choice = response.choices[0]
                     raw_content = getattr(choice.message, "content", None)

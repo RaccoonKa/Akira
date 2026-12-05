@@ -1,15 +1,31 @@
 from datetime import datetime
+from decimal import Decimal
 import os
+import re
 import sqlite3
 import threading
 import time
 from typing import Any, Callable
 
+from core.logger import get_trace_id
 from core.utils.config import get_user_data_path, load_config
 from core.utils.platform_utils import get_default_user_data_dir
 
 DEFAULT_DAILY_BUDGET_LIMIT_RUB = 50.0
 DEFAULT_IDE_SESSION_LIMIT_RUB = 25.0
+
+MODEL_FALLBACK_RATES_RUB_PER_1M: tuple[tuple[str, tuple[float, float, float, float]], ...] = (
+    ("deepseek-v4.1-flash", (25.0, 6.25, 100.0, 100.0)),
+    ("deepseek-chat", (25.0, 6.25, 100.0, 100.0)),
+    ("deepseek", (35.0, 8.75, 140.0, 140.0)),
+    ("gemini-4-neon", (30.0, 7.5, 120.0, 120.0)),
+    ("gemini-2.5-flash-lite", (10.0, 2.5, 40.0, 40.0)),
+    ("gemini", (90.0, 22.5, 360.0, 360.0)),
+    ("gpt-4o-mini", (15.0, 7.5, 60.0, 60.0)),
+    ("gpt", (180.0, 90.0, 720.0, 720.0)),
+    ("claude", (270.0, 27.0, 1350.0, 1350.0)),
+)
+DEFAULT_FALLBACK_RATES_RUB_PER_1M: tuple[float, float, float, float] = (30.0, 7.5, 120.0, 120.0)
 
 
 def get_usage_db_path() -> str:
@@ -29,11 +45,26 @@ def _safe_int(val: Any) -> int:
         return 0
 
 
-def _safe_float(val: Any) -> float:
+def _parse_optional_float(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float, Decimal)):
+        return max(0.0, float(val))
+    text = str(val).strip()
+    if not text:
+        return None
+    cleaned = re.sub(r"[^\d,.\-+eE]", "", text).replace(",", ".")
+    if not cleaned:
+        return None
     try:
-        return max(0.0, float(val or 0.0))
+        return max(0.0, float(cleaned))
     except (TypeError, ValueError):
-        return 0.0
+        return None
+
+
+def _safe_float(val: Any) -> float:
+    parsed = _parse_optional_float(val)
+    return 0.0 if parsed is None else parsed
 
 
 def _extract_field(obj: Any, key: str, default: Any = None) -> Any:
@@ -52,31 +83,119 @@ def _extract_field(obj: Any, key: str, default: Any = None) -> Any:
     return default
 
 
-def extract_usage_metrics(usage_obj: Any) -> dict[str, Any]:
-    if usage_obj is None:
+def _lookup_fallback_rates(model_slug: str) -> tuple[float, float, float, float]:
+    low = str(model_slug or "").strip().lower()
+    for pattern, rates in MODEL_FALLBACK_RATES_RUB_PER_1M:
+        if pattern in low:
+            return rates
+    return DEFAULT_FALLBACK_RATES_RUB_PER_1M
+
+
+def estimate_fallback_cost_rub(
+    model_slug: str,
+    prompt_tokens: int,
+    cached_tokens: int,
+    completion_tokens: int,
+    reasoning_tokens: int = 0,
+) -> float:
+    in_rate, cache_rate, out_rate, reason_rate = _lookup_fallback_rates(model_slug)
+    uncached_prompt = max(0, prompt_tokens - cached_tokens)
+    base_completion = completion_tokens
+    extra_reasoning = 0
+    if reasoning_tokens > 0:
+        if base_completion == 0:
+            extra_reasoning = reasoning_tokens
+        elif reasoning_tokens > base_completion:
+            extra_reasoning = reasoning_tokens - base_completion
+    total_rub = (
+        (uncached_prompt * in_rate)
+        + (cached_tokens * cache_rate)
+        + (base_completion * out_rate)
+        + (extra_reasoning * reason_rate)
+    ) / 1_000_000.0
+    return round(max(0.0, total_rub), 8)
+
+
+def _extract_explicit_billing_cost(usage_obj: Any, payload_obj: Any = None) -> float | None:
+    candidate_keys = ("cost", "total_cost", "cost_rub", "rub_cost", "price")
+    candidates: list[float] = []
+
+    for source_obj in (usage_obj, payload_obj):
+        if source_obj is None:
+            continue
+        for key in candidate_keys:
+            parsed = _parse_optional_float(_extract_field(source_obj, key, None))
+            if parsed is not None:
+                candidates.append(parsed)
+
+        cost_details = _extract_field(source_obj, "cost_details", None)
+        if cost_details is not None:
+            for d_key in ("upstream_inference_cost", "total_cost", "cost", "cost_rub"):
+                parsed = _parse_optional_float(_extract_field(cost_details, d_key, None))
+                if parsed is not None:
+                    candidates.append(parsed)
+
+    if not candidates:
+        return None
+    for val in candidates:
+        if val > 0.0:
+            return val
+    return candidates[0]
+
+
+def extract_usage_metrics(
+    usage_obj: Any,
+    model_slug: str = "",
+    payload_obj: Any = None,
+) -> dict[str, Any]:
+    if usage_obj is None and payload_obj is None:
         return {
             "prompt_tokens": 0,
             "cached_tokens": 0,
             "completion_tokens": 0,
+            "reasoning_tokens": 0,
             "cost_rub": 0.0,
+            "cost_source": "none",
         }
     prompt_tokens = _safe_int(_extract_field(usage_obj, "prompt_tokens", 0))
     completion_tokens = _safe_int(_extract_field(usage_obj, "completion_tokens", 0))
-    details = _extract_field(usage_obj, "prompt_tokens_details", None)
-    cached_tokens = _safe_int(_extract_field(details, "cached_tokens", None))
+
+    p_details = _extract_field(usage_obj, "prompt_tokens_details", None)
+    cached_tokens = _safe_int(_extract_field(p_details, "cached_tokens", None))
     if cached_tokens == 0:
         cached_tokens = _safe_int(_extract_field(usage_obj, "cached_tokens", 0))
     if cached_tokens > prompt_tokens and prompt_tokens > 0:
         cached_tokens = prompt_tokens
-    cost_val = _extract_field(usage_obj, "cost", None)
-    if cost_val is None:
-        cost_val = _extract_field(usage_obj, "cost_rub", 0.0)
-    cost_rub = _safe_float(cost_val)
+
+    c_details = _extract_field(usage_obj, "completion_tokens_details", None)
+    reasoning_tokens = _safe_int(_extract_field(c_details, "reasoning_tokens", None))
+    if reasoning_tokens == 0:
+        reasoning_tokens = _safe_int(_extract_field(usage_obj, "reasoning_tokens", 0))
+
+    explicit_cost = _extract_explicit_billing_cost(usage_obj, payload_obj=payload_obj)
+    if explicit_cost is not None:
+        cost_rub = explicit_cost
+        cost_source = "api"
+    elif prompt_tokens > 0 or completion_tokens > 0 or reasoning_tokens > 0:
+        cost_rub = estimate_fallback_cost_rub(
+            model_slug=model_slug,
+            prompt_tokens=prompt_tokens,
+            cached_tokens=cached_tokens,
+            completion_tokens=completion_tokens,
+            reasoning_tokens=reasoning_tokens,
+        )
+        cost_source = "fallback"
+    else:
+        cost_rub = 0.0
+        cost_source = "none"
+
     return {
         "prompt_tokens": prompt_tokens,
         "cached_tokens": cached_tokens,
         "completion_tokens": completion_tokens,
+        "reasoning_tokens": reasoning_tokens,
         "cost_rub": cost_rub,
+        "cost_source": cost_source,
     }
 
 
@@ -86,6 +205,7 @@ def _empty_bucket() -> dict[str, Any]:
         "prompt_tokens": 0,
         "cached_tokens": 0,
         "completion_tokens": 0,
+        "reasoning_tokens": 0,
         "total_tokens": 0,
         "cost_rub": 0.0,
         "cache_hit_pct": 0.0,
@@ -100,6 +220,7 @@ def _row_to_bucket(row: sqlite3.Row | tuple | None) -> dict[str, Any]:
     cached_tokens = _safe_int(row[2])
     completion_tokens = _safe_int(row[3])
     cost_rub = _safe_float(row[4])
+    reasoning_tokens = _safe_int(row[5]) if len(row) > 5 else 0
     total_tokens = prompt_tokens + completion_tokens
     cache_hit_pct = (cached_tokens / prompt_tokens * 100.0) if prompt_tokens > 0 else 0.0
     return {
@@ -107,6 +228,7 @@ def _row_to_bucket(row: sqlite3.Row | tuple | None) -> dict[str, Any]:
         "prompt_tokens": prompt_tokens,
         "cached_tokens": cached_tokens,
         "completion_tokens": completion_tokens,
+        "reasoning_tokens": reasoning_tokens,
         "total_tokens": total_tokens,
         "cost_rub": round(cost_rub, 6),
         "cache_hit_pct": round(cache_hit_pct, 1),
@@ -173,12 +295,21 @@ class UsageTracker:
                         prompt_tokens INTEGER NOT NULL DEFAULT 0,
                         cached_tokens INTEGER NOT NULL DEFAULT 0,
                         completion_tokens INTEGER NOT NULL DEFAULT 0,
-                        cost_rub REAL NOT NULL DEFAULT 0.0
+                        reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+                        cost_rub REAL NOT NULL DEFAULT 0.0,
+                        trace_id TEXT NOT NULL DEFAULT ''
                     );
                     """
                 )
+                cursor.execute("PRAGMA table_info(token_usage);")
+                existing_cols = {str(r[1]) for r in cursor.fetchall()}
+                if "reasoning_tokens" not in existing_cols:
+                    cursor.execute("ALTER TABLE token_usage ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0;")
+                if "trace_id" not in existing_cols:
+                    cursor.execute("ALTER TABLE token_usage ADD COLUMN trace_id TEXT NOT NULL DEFAULT '';")
                 cursor.execute("CREATE INDEX IF NOT EXISTS idx_token_usage_ts ON token_usage(timestamp);")
                 cursor.execute("CREATE INDEX IF NOT EXISTS idx_token_usage_source_ts ON token_usage(source, timestamp);")
+                cursor.execute("CREATE INDEX IF NOT EXISTS idx_token_usage_trace ON token_usage(trace_id);")
                 conn.commit()
             finally:
                 conn.close()
@@ -193,6 +324,8 @@ class UsageTracker:
         completion_tokens: int = 0,
         cost_rub: float = 0.0,
         timestamp: float | None = None,
+        reasoning_tokens: int = 0,
+        trace_id: str | None = None,
     ) -> int:
         ts = float(time.time() if timestamp is None else timestamp)
         clean_source = str(source or "chat").strip().lower() or "chat"
@@ -201,7 +334,10 @@ class UsageTracker:
         p_tok = _safe_int(prompt_tokens)
         c_tok = min(p_tok, _safe_int(cached_tokens)) if p_tok > 0 else _safe_int(cached_tokens)
         comp_tok = _safe_int(completion_tokens)
+        r_tok = _safe_int(reasoning_tokens)
         cost = _safe_float(cost_rub)
+        raw_trace = get_trace_id() if trace_id is None else str(trace_id)
+        clean_trace = "" if not raw_trace or raw_trace == "-" else str(raw_trace).strip()
 
         with self.lock:
             conn = self._get_connection()
@@ -211,10 +347,11 @@ class UsageTracker:
                     """
                     INSERT INTO token_usage (
                         timestamp, source, slot, model_slug,
-                        prompt_tokens, cached_tokens, completion_tokens, cost_rub
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        prompt_tokens, cached_tokens, completion_tokens,
+                        reasoning_tokens, cost_rub, trace_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (ts, clean_source, clean_slot, clean_model, p_tok, c_tok, comp_tok, cost),
+                    (ts, clean_source, clean_slot, clean_model, p_tok, c_tok, comp_tok, r_tok, cost, clean_trace),
                 )
                 conn.commit()
                 return int(cursor.lastrowid or 0)
@@ -228,11 +365,14 @@ class UsageTracker:
         slot: str,
         model_slug: str,
         timestamp: float | None = None,
+        trace_id: str | None = None,
+        payload_obj: Any = None,
     ) -> int:
-        metrics = extract_usage_metrics(usage_obj)
+        metrics = extract_usage_metrics(usage_obj, model_slug=model_slug, payload_obj=payload_obj)
         if (
             metrics["prompt_tokens"] == 0
             and metrics["completion_tokens"] == 0
+            and metrics["reasoning_tokens"] == 0
             and metrics["cost_rub"] == 0.0
         ):
             return 0
@@ -245,6 +385,8 @@ class UsageTracker:
             completion_tokens=metrics["completion_tokens"],
             cost_rub=metrics["cost_rub"],
             timestamp=timestamp,
+            reasoning_tokens=metrics["reasoning_tokens"],
+            trace_id=trace_id,
         )
 
     def record_from_response_payload(
@@ -254,9 +396,10 @@ class UsageTracker:
         slot: str,
         model_slug: str,
         timestamp: float | None = None,
+        trace_id: str | None = None,
     ) -> int:
         usage_obj = _extract_field(payload, "usage", None)
-        if usage_obj is None:
+        if usage_obj is None and _extract_explicit_billing_cost(None, payload_obj=payload) is None:
             return 0
         return self.record_from_usage_object(
             usage_obj=usage_obj,
@@ -264,7 +407,28 @@ class UsageTracker:
             slot=slot,
             model_slug=model_slug,
             timestamp=timestamp,
+            trace_id=trace_id,
+            payload_obj=payload,
         )
+
+    def get_cost_by_trace_id(self, trace_id: str) -> dict[str, Any]:
+        clean = str(trace_id or "").strip()
+        if not clean or clean == "-":
+            return _empty_bucket()
+        with self.lock:
+            conn = self._get_connection()
+            try:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(cached_tokens), 0), "
+                    "COALESCE(SUM(completion_tokens), 0), COALESCE(SUM(cost_rub), 0.0), "
+                    "COALESCE(SUM(reasoning_tokens), 0) "
+                    "FROM token_usage WHERE trace_id = ?",
+                    (clean,),
+                )
+                return _row_to_bucket(cursor.fetchone())
+            finally:
+                conn.close()
 
     def _query_aggregate_locked(
         self,
@@ -277,14 +441,16 @@ class UsageTracker:
             placeholders = ",".join("?" for _ in source_filter)
             sql = (
                 "SELECT COUNT(*), COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(cached_tokens), 0), "
-                "COALESCE(SUM(completion_tokens), 0), COALESCE(SUM(cost_rub), 0.0) "
+                "COALESCE(SUM(completion_tokens), 0), COALESCE(SUM(cost_rub), 0.0), "
+                "COALESCE(SUM(reasoning_tokens), 0) "
                 f"FROM token_usage WHERE timestamp >= ? AND source IN ({placeholders})"
             )
             params: tuple[Any, ...] = (float(since_ts), *source_filter)
         else:
             sql = (
                 "SELECT COUNT(*), COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(cached_tokens), 0), "
-                "COALESCE(SUM(completion_tokens), 0), COALESCE(SUM(cost_rub), 0.0) "
+                "COALESCE(SUM(completion_tokens), 0), COALESCE(SUM(cost_rub), 0.0), "
+                "COALESCE(SUM(reasoning_tokens), 0) "
                 "FROM token_usage WHERE timestamp >= ?"
             )
             params = (float(since_ts),)
@@ -305,7 +471,7 @@ class UsageTracker:
         now = float(time.time() if now_ts is None else now_ts)
         today_start = self._local_midnight_timestamp(now)
         month_start = now - (30.0 * 86400.0)
-        akira_sources = ("chat", "studio", "voice", "telegram", "compact")
+        akira_sources = ("chat", "studio", "voice", "telegram", "compact", "memory")
 
         with self.lock:
             conn = self._get_connection()

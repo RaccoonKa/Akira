@@ -373,6 +373,107 @@ class TestFinOpsAndContextEngineering(unittest.TestCase):
             self.assertIn("За 30 дней:", panel.lbl_finops_month.text())
             panel.deleteLater()
 
+    def test_07_routerai_billing_cost_parsing_and_fallback_and_eval_live_trace(self):
+        from core.logger import get_trace_id
+        from services.usage_tracker import estimate_fallback_cost_rub, extract_usage_metrics
+        from tests.eval_persona import EVAL_CASES, run_live_evals
+
+        metrics_str = extract_usage_metrics(
+            {
+                "prompt_tokens": 1500,
+                "completion_tokens": 400,
+                "prompt_tokens_details": {"cached_tokens": 500},
+                "completion_tokens_details": {"reasoning_tokens": 200},
+                "cost": "0.1840",
+            },
+            model_slug="deepseek/deepseek-v4.1-flash",
+        )
+        self.assertEqual(metrics_str["cost_source"], "api")
+        self.assertAlmostEqual(metrics_str["cost_rub"], 0.184, places=6)
+        self.assertEqual(metrics_str["cached_tokens"], 500)
+        self.assertEqual(metrics_str["reasoning_tokens"], 200)
+
+        metrics_extra = extract_usage_metrics(
+            SimpleNamespace(
+                prompt_tokens=1000,
+                completion_tokens=250,
+                model_extra={"total_cost": "0,245 ₽"},
+            ),
+            model_slug="deepseek/deepseek-chat",
+        )
+        self.assertEqual(metrics_extra["cost_source"], "api")
+        self.assertAlmostEqual(metrics_extra["cost_rub"], 0.245, places=6)
+
+        metrics_nested = extract_usage_metrics(
+            {
+                "prompt_tokens": 1000,
+                "completion_tokens": 300,
+                "cost": None,
+                "cost_details": {"upstream_inference_cost": 0.312},
+            },
+            model_slug="deepseek/deepseek-v4.1-flash",
+        )
+        self.assertEqual(metrics_nested["cost_source"], "api")
+        self.assertAlmostEqual(metrics_nested["cost_rub"], 0.312, places=6)
+
+        metrics_fallback = extract_usage_metrics(
+            {
+                "prompt_tokens": 10000,
+                "cached_tokens": 2000,
+                "completion_tokens": 1000,
+                "completion_tokens_details": {"reasoning_tokens": 1500},
+            },
+            model_slug="deepseek/deepseek-v4.1-flash",
+        )
+        self.assertEqual(metrics_fallback["cost_source"], "fallback")
+        expected_fb = estimate_fallback_cost_rub(
+            "deepseek/deepseek-v4.1-flash", 10000, 2000, 1000, 1500
+        )
+        self.assertGreater(expected_fb, 0.0)
+        self.assertAlmostEqual(metrics_fallback["cost_rub"], expected_fb, places=8)
+
+        self.tracker.record_usage(
+            source="memory",
+            slot="kasumi",
+            model_slug="deepseek/deepseek-v4.1-flash",
+            prompt_tokens=1800,
+            completion_tokens=120,
+            cost_rub=0.055,
+        )
+        stats_now = self.tracker.get_stats()
+        self.assertAlmostEqual(stats_now["by_source_30d"]["akira"]["cost_rub"], 0.055, places=6)
+
+        fake_llm = SimpleNamespace(
+            set_model=lambda _m: None,
+            clear_history=lambda: None,
+            memory=SimpleNamespace(extract_facts_async=lambda *a, **kw: None),
+        )
+
+        def _fake_ask(prompt_text, source="compact"):
+            matched = next(c for c in EVAL_CASES if c.prompt == prompt_text)
+            self.tracker.record_from_response_payload(
+                {
+                    "usage": {
+                        "prompt_tokens": 800,
+                        "completion_tokens": 120,
+                        "cost": 0.07,
+                    }
+                },
+                source=source,
+                slot="kasumi",
+                model_slug="deepseek/deepseek-v4.1-flash",
+                trace_id=get_trace_id(),
+            )
+            return matched.sample_good_reply
+
+        fake_llm.ask = _fake_ask
+        with patch("tests.eval_persona.get_usage_tracker", return_value=self.tracker):
+            eval_results, eval_summary = run_live_evals(llm_instance=fake_llm)
+
+        expected_total = round(len(EVAL_CASES) * 0.07, 6)
+        self.assertAlmostEqual(eval_summary["cost_rub"], expected_total, places=4)
+        self.assertTrue(all(abs(r.cost_rub - 0.07) < 1e-6 for r in eval_results))
+
 
 if __name__ == "__main__":
     unittest.main()
