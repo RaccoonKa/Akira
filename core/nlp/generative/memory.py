@@ -468,10 +468,10 @@ class MemoryManager:
                 return True
         return False
 
-    def add_fact(self, fact: str, category: str | None = None, push_sync: bool = True):
+    def add_fact(self, fact: str, category: str | None = None, push_sync: bool = True) -> bool:
         norm = _normalize_item(fact)
         if not norm:
-            return
+            return False
         target_cat = category if category in MEMORY_CATEGORIES else _classify_fact_category(norm)
 
         changed = False
@@ -486,6 +486,63 @@ class MemoryManager:
 
         if changed and push_sync:
             _notify_telegram_memory_sync()
+        return changed
+
+    def set_portrait_summary(self, summary: str, push_sync: bool = True) -> str:
+        cleaned = str(summary or "").strip()[:800]
+        with self.lock:
+            self._portrait_summary = cleaned
+            self._save_portrait_unlocked()
+        if push_sync:
+            _notify_telegram_memory_sync()
+        return cleaned
+
+    def update_item(
+        self,
+        old_text: str,
+        new_text: str,
+        category: str | None = None,
+        new_category: str | None = None,
+        push_sync: bool = True,
+    ) -> bool:
+        norm_new = _normalize_item(new_text)
+        if not norm_new or len(norm_new) > 180:
+            return False
+        old_low = str(old_text or "").strip().strip(" .\"'«»*-•").lower()
+        if not old_low:
+            return False
+        updated = False
+        with self.lock:
+            source_cat = category if category in MEMORY_CATEGORIES else None
+            found_cat = None
+            found_idx = -1
+            search_cats = (source_cat,) if source_cat else MEMORY_CATEGORIES
+            for cat in search_cats:
+                for idx, item in enumerate(self._categories.get(cat, [])):
+                    if item.strip().strip(" .\"'«»*-•").lower() == old_low:
+                        found_cat = cat
+                        found_idx = idx
+                        break
+                if found_idx != -1:
+                    break
+            if found_idx == -1:
+                return False
+            target_cat = new_category if new_category in MEMORY_CATEGORIES else found_cat
+            if norm_new.lower() != old_low and self._item_exists_unlocked(norm_new):
+                return False
+            if target_cat == found_cat:
+                self._categories[found_cat][found_idx] = norm_new
+            else:
+                self._categories[found_cat].pop(found_idx)
+                self._categories[target_cat].append(norm_new)
+            self._enforce_limits_unlocked()
+            if not self._portrait_summary:
+                self._portrait_summary = self._build_fallback_summary_unlocked()
+            self._save_portrait_unlocked()
+            updated = True
+        if updated and push_sync:
+            _notify_telegram_memory_sync()
+        return updated
 
     def remove_item(self, item_text: str, category: str | None = None, push_sync: bool = True) -> bool:
         removed = False

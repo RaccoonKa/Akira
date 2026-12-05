@@ -493,30 +493,97 @@ class TestStage14StudioMediaScrollProactiveSync(unittest.TestCase):
                 frame = sf_mod.StudioFrame(main_window=_FakeMain())
                 try:
                     frame.resize(498, 556)
+                    self.assertIsNone(frame.drawer.graphicsEffect())
                     frame.open_drawer()
-                    self.assertEqual(frame.drawer_anim.duration(), 480)
-                    self.assertEqual(frame.drawer_anim.easingCurve().type(), QEasingCurve.Type.OutQuart)
+                    self.assertEqual(frame.drawer_anim.duration(), 520)
+                    self.assertEqual(frame.drawer_anim.easingCurve().type(), QEasingCurve.Type.InOutSine)
                     self.assertEqual(frame.drawer.width(), frame.DRAWER_TARGET_WIDTH)
+                    self.app.processEvents()
                     frame._on_drawer_step(0.5)
                     self.assertEqual(frame.drawer.width(), frame.DRAWER_TARGET_WIDTH)
                     self.assertGreater(frame.drawer.x(), -frame.DRAWER_TARGET_WIDTH)
                     self.assertLess(frame.drawer.x(), 8)
-                    self.assertGreater(frame.drawer_opacity.opacity(), 0.4)
 
                     frame._on_drawer_step(1.0)
                     frame._on_drawer_finished()
                     self.assertEqual(frame.drawer.x(), 8)
-                    self.assertAlmostEqual(frame.drawer_opacity.opacity(), 1.0, places=2)
 
                     frame.close_drawer()
-                    self.assertEqual(frame.drawer_anim.duration(), 420)
-                    self.assertEqual(frame.drawer_anim.easingCurve().type(), QEasingCurve.Type.InOutCubic)
+                    self.assertEqual(frame.drawer_anim.duration(), 460)
+                    self.assertEqual(frame.drawer_anim.easingCurve().type(), QEasingCurve.Type.InOutSine)
                     frame._on_drawer_step(0.0)
                     frame._on_drawer_finished()
                     self.assertTrue(frame.drawer.isHidden())
                 finally:
                     frame.anim_timer.stop()
                     frame.close()
+
+    def test_08_settings_portrait_summary_add_and_inline_fact_editing(self):
+        from PyQt6.QtWidgets import QLineEdit, QMainWindow, QPushButton
+        from core.nlp.generative.memory import MemoryManager
+        from gui.windows.settings_window import SettingsFrame
+
+        with tempfile.TemporaryDirectory(prefix="akira_settings_edit_") as tmp:
+            sync_calls = []
+            with patch("core.nlp.generative.memory.get_user_data_path", side_effect=lambda *p: str(Path(tmp).joinpath(*p))), \
+                    patch("core.nlp.generative.memory._notify_telegram_memory_sync", side_effect=lambda: sync_calls.append("sync")):
+                mm = MemoryManager()
+                mm.add_fact("Пишет на Python", category="tech_and_projects", push_sync=False)
+
+                host = QMainWindow()
+
+                class _LLM:
+                    memory = mm
+
+                class _Parser:
+                    llm = _LLM()
+
+                host.command_parser = _Parser()
+                panel = SettingsFrame(host)
+                try:
+                    panel.refresh_portrait_ui(reload_disk=True)
+
+                    panel._on_edit_portrait_summary_clicked()
+                    self.assertFalse(panel.portrait_summary_editor_box.isHidden())
+                    panel.edit_portrait_summary.setPlainText("Светозар разрабатывает Акиру и любит матчу.")
+                    panel._on_save_portrait_summary_clicked()
+                    self.assertTrue(panel.portrait_summary_editor_box.isHidden())
+                    self.assertEqual(panel.lbl_portrait_summary.text(), "Светозар разрабатывает Акиру и любит матчу.")
+                    self.assertEqual(mm.get_portrait_snapshot()["portrait_summary"], "Светозар разрабатывает Акиру и любит матчу.")
+
+                    panel.input_portrait_fact.setText("Обожает синтвейв")
+                    idx_pref = panel.combo_portrait_category.findData("preferences_and_style")
+                    self.assertNotEqual(idx_pref, -1)
+                    panel.combo_portrait_category.setCurrentIndex(idx_pref)
+                    panel._on_add_portrait_fact()
+                    self.assertEqual(panel.input_portrait_fact.text(), "")
+                    snap = mm.get_portrait_snapshot()
+                    self.assertIn("Обожает синтвейв", snap["categories"]["preferences_and_style"])
+
+                    edit_btns = panel.portrait_items_container.findChildren(QPushButton, "PortraitEditBtn")
+                    self.assertEqual(len(edit_btns), 2)
+                    edit_btns[0].click()
+                    inline_inputs = [
+                        inp for inp in panel.portrait_items_container.findChildren(QLineEdit)
+                        if not inp.isHidden()
+                    ]
+                    self.assertEqual(len(inline_inputs), 1)
+                    inline_inputs[0].setText("Пишет Акиру на Python и Qt6")
+                    save_btns = [
+                        btn for btn in panel.portrait_items_container.findChildren(QPushButton, "PortraitSaveBtn")
+                        if not btn.isHidden()
+                    ]
+                    self.assertEqual(len(save_btns), 1)
+                    save_btns[0].click()
+
+                    updated_snap = mm.get_portrait_snapshot()
+                    self.assertNotIn("Пишет на Python", updated_snap["categories"]["tech_and_projects"])
+                    self.assertIn("Пишет Акиру на Python и Qt6", updated_snap["categories"]["tech_and_projects"])
+                    self.assertEqual(len(sync_calls), 3)
+                finally:
+                    panel.deleteLater()
+                    host.deleteLater()
+                    self.app.processEvents()
 
 
 if __name__ == "__main__":
