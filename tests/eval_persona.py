@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from unittest.mock import patch
 
+from core.logger import trace_context
 from core.nlp.generative.llm_provider import LLMProvider
 from core.utils.config import DEFAULT_CONFIG
 from services.usage_tracker import get_usage_tracker
@@ -31,6 +32,7 @@ class EvalCaseResult:
     category: str
     passed: bool
     latency_ms: float
+    cost_rub: float = 0.0
     failures: list[str] = field(default_factory=list)
     answer_preview: str = ""
 
@@ -521,41 +523,50 @@ def run_offline_evals() -> tuple[list[EvalCaseResult], dict[str, Any]]:
     return results, summary
 
 
-def run_live_evals() -> tuple[list[EvalCaseResult], dict[str, Any]]:
+def run_live_evals(llm_instance: LLMProvider | None = None) -> tuple[list[EvalCaseResult], dict[str, Any]]:
     tracker = get_usage_tracker()
     cost_before = float(tracker.get_stats()["today"].get("cost_rub", 0.0) or 0.0)
 
-    llm = LLMProvider()
+    llm = llm_instance or LLMProvider()
     llm.set_model("kasumi")
 
     results: list[EvalCaseResult] = []
     total_latency_ms = 0.0
-    for case in EVAL_CASES:
-        llm.clear_history()
-        t0 = time.perf_counter()
-        try:
-            answer = llm.ask(case.prompt, source="compact")
-        except Exception as exc:
-            answer = ""
-            failures = [f"LLM call failed: {exc}"]
-        else:
-            failures = evaluate_response(case, answer)
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        total_latency_ms += elapsed_ms
-        preview = " ".join(str(answer or "").split())[:72]
-        results.append(
-            EvalCaseResult(
-                case_id=case.case_id,
-                category=case.category,
-                passed=(len(failures) == 0),
-                latency_ms=elapsed_ms,
-                failures=failures,
-                answer_preview=preview,
+    total_traced_cost_rub = 0.0
+
+    with patch.object(llm.memory, "extract_facts_async", lambda *a, **kw: None):
+        for case in EVAL_CASES:
+            llm.clear_history()
+            t0 = time.perf_counter()
+            with trace_context() as case_tid:
+                try:
+                    answer = llm.ask(case.prompt, source="compact")
+                except Exception as exc:
+                    answer = ""
+                    failures = [f"LLM call failed: {exc}"]
+                else:
+                    failures = evaluate_response(case, answer)
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            total_latency_ms += elapsed_ms
+            case_bucket = tracker.get_cost_by_trace_id(case_tid)
+            case_cost = float(case_bucket.get("cost_rub", 0.0) or 0.0)
+            total_traced_cost_rub += case_cost
+            preview = " ".join(str(answer or "").split())[:72]
+            results.append(
+                EvalCaseResult(
+                    case_id=case.case_id,
+                    category=case.category,
+                    passed=(len(failures) == 0),
+                    latency_ms=elapsed_ms,
+                    cost_rub=case_cost,
+                    failures=failures,
+                    answer_preview=preview,
+                )
             )
-        )
 
     cost_after = float(tracker.get_stats()["today"].get("cost_rub", 0.0) or 0.0)
-    spent_rub = max(0.0, cost_after - cost_before)
+    delta_cost = max(0.0, cost_after - cost_before)
+    spent_rub = total_traced_cost_rub if total_traced_cost_rub > 0.0 else delta_cost
     passed_count = sum(1 for r in results if r.passed)
     summary = {
         "mode": "live",
@@ -563,34 +574,34 @@ def run_live_evals() -> tuple[list[EvalCaseResult], dict[str, Any]]:
         "passed": passed_count,
         "pass_rate_pct": (passed_count / max(1, len(results))) * 100.0,
         "total_latency_ms": total_latency_ms,
-        "cost_rub": spent_rub,
+        "cost_rub": round(spent_rub, 6),
     }
     return results, summary
 
 
 def format_eval_report_table(results: list[EvalCaseResult], summary: dict[str, Any]) -> str:
     lines = [
-        "=" * 92,
+        "=" * 104,
         f"AKIRA PERSONA EVAL REPORT (mode={summary.get('mode', 'offline').upper()})",
-        "=" * 92,
-        f"{'ID':<5} | {'CATEGORY':<27} | {'STATUS':<6} | {'LATENCY':>9} | DETAILS",
-        "-" * 92,
+        "=" * 104,
+        f"{'ID':<5} | {'CATEGORY':<27} | {'STATUS':<6} | {'LATENCY':>9} | {'COST':>10} | DETAILS",
+        "-" * 104,
     ]
     for r in results:
         status = "PASS" if r.passed else "FAIL"
         detail = "OK" if r.passed else "; ".join(r.failures)
         lines.append(
-            f"{r.case_id:<5} | {r.category:<27} | {status:<6} | {r.latency_ms:7.1f}ms | {detail}"
+            f"{r.case_id:<5} | {r.category:<27} | {status:<6} | {r.latency_ms:7.1f}ms | {r.cost_rub:7.4f} ₽ | {detail}"
         )
     lines.extend(
         [
-            "-" * 92,
+            "-" * 104,
             (
                 f"TOTAL: {summary['passed']}/{summary['total']} passed "
                 f"({summary['pass_rate_pct']:.1f}%) | "
                 f"COST: {float(summary.get('cost_rub', 0.0)):.4f} RUB"
             ),
-            "=" * 92,
+            "=" * 104,
         ]
     )
     return "\n".join(lines)

@@ -769,14 +769,13 @@ class LLMProvider:
                 max_tokens=4000
             )
         try:
-            usage_obj = getattr(response, "usage", None)
-            if usage_obj is not None:
-                get_usage_tracker().record_from_usage_object(
-                    usage_obj,
-                    source=usage_source,
-                    slot=slot,
-                    model_slug=model_slug,
-                )
+            get_usage_tracker().record_from_response_payload(
+                response,
+                source=usage_source,
+                slot=slot,
+                model_slug=model_slug,
+                trace_id=get_trace_id(),
+            )
         except Exception:
             pass
 

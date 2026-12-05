@@ -473,6 +473,16 @@ class StudioTitleWorker(QThread):
                                 temperature=0.3,
                                 max_tokens=30
                             )
+                            try:
+                                from services.usage_tracker import get_usage_tracker
+                                get_usage_tracker().record_from_response_payload(
+                                    response,
+                                    source="studio",
+                                    slot="kasumi",
+                                    model_slug=cand,
+                                )
+                            except Exception:
+                                pass
                             if response and getattr(response, "choices", None):
                                 txt = getattr(response.choices[0].message, "content", "") or ""
                                 if txt.strip():

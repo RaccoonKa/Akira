@@ -1,0 +1,109 @@
+name: Akira CI
+
+on:
+  push:
+    branches:
+      - sources
+      - main
+      - "feat/**"
+  pull_request:
+    branches:
+      - sources
+      - main
+      - "feat/**"
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Code cleanliness audit (no # comments or TODO)
+        run: |
+          python - << 'EOF'
+          import os
+          import subprocess
+          import sys
+          import tokenize
+
+          enforced_files = [
+              "core/logger.py",
+              "core/secret_store.py",
+              "services/usage_tracker.py",
+              "services/ide_bridge_server.py",
+              "tests/eval_persona.py",
+              "tests/test_finops_context.py",
+              "tests/test_observability_security.py",
+          ]
+          for path in enforced_files:
+              if not os.path.isfile(path):
+                  continue
+              with tokenize.open(path) as fh:
+                  comments = [
+                      (tok.start[0], tok.string)
+                      for tok in tokenize.generate_tokens(fh.readline)
+                      if tok.type == tokenize.COMMENT
+                  ]
+              if comments:
+                  print(f"Forbidden # comments in {path}: {comments}")
+                  sys.exit(1)
+
+          base_ref = os.environ.get("GITHUB_BASE_REF", "").strip()
+          diff_args = (
+              ["git", "diff", "-U0", f"origin/{base_ref}...HEAD", "--", "*.py"]
+              if base_ref
+              else ["git", "diff", "-U0", "HEAD~1", "HEAD", "--", "*.py"]
+          )
+          try:
+              diff_out = subprocess.check_output(diff_args, text=True, stderr=subprocess.DEVNULL)
+          except Exception:
+              diff_out = ""
+
+          cur_file = ""
+          bad_lines = []
+          for line in diff_out.splitlines():
+              if line.startswith("+++ b/"):
+                  cur_file = line[6:]
+              elif line.startswith("+") and not line.startswith("+++"):
+                  stripped = line[1:].strip()
+                  if stripped.startswith("#") or "TO" "DO" in stripped:
+                      bad_lines.append((cur_file, line))
+                  if "//" in stripped and not any(
+                      ok in stripped for ok in ("http://", "https://", "file://", "conversation://", "/* */")
+                  ):
+                      bad_lines.append((cur_file, line))
+          if bad_lines:
+              print("Forbidden comments or placeholders in changed lines:", bad_lines)
+              sys.exit(1)
+          print("Tokenize & diff cleanliness audit passed.")
+          EOF
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build sterile CI Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile.ci
+          load: true
+          tags: akira-ci:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Run Akira persona evals (offline)
+        run: docker run --rm -e QT_QPA_PLATFORM=offscreen akira-ci:latest python -m tests.eval_persona
+
+      - name: Run full unit test suite (headless)
+        run: |
+          docker run --rm -e QT_QPA_PLATFORM=offscreen akira-ci:latest \
+            python -m unittest discover -s tests -p "test_*.py" -v
