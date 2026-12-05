@@ -747,6 +747,130 @@ class TestStage14StudioMediaScrollProactiveSync(unittest.TestCase):
             self.assertEqual(stopped_flag, ["stop"])
             self.assertFalse(fw.isRunning())
 
+    def test_11_studio_title_worker_and_media_provider_finops_guards(self):
+        import base64
+        from types import SimpleNamespace
+        from core.nlp.generative.media_provider import IMAGE_MODEL, MediaProvider
+        from gui.windows.studio_frame import StudioTitleWorker
+        from services.model_resolver import get_model_resolver
+        from services.usage_tracker import UsageTracker
+
+        with tempfile.TemporaryDirectory(prefix="akira_s14_finops_") as tmp:
+            UsageTracker.clear_instances()
+            tracker = UsageTracker(db_path=os.path.join(tmp, "usage_s14.db"))
+            cfg_allow = {"daily_budget_limit_rub": 50.0, "ide_session_limit_rub": 25.0}
+
+            seen_title_models = []
+
+            class _TitleCompletions:
+                def create(self, **kwargs):
+                    seen_title_models.append(kwargs.get("model"))
+                    return SimpleNamespace(
+                        choices=[SimpleNamespace(message=SimpleNamespace(content="Настройка логов бюджета"))],
+                        usage={"prompt_tokens": 80, "completion_tokens": 10, "cost": 0.02},
+                    )
+
+            fake_llm = SimpleNamespace(
+                _routerai_api_key="sk-test",
+                routerai_client=SimpleNamespace(chat=SimpleNamespace(completions=_TitleCompletions())),
+                _init_routerai=lambda: (True, ""),
+                _init_gigachat=lambda: (False, "no giga"),
+            )
+            fake_parser = SimpleNamespace(llm=fake_llm)
+
+            worker_ok = StudioTitleWorker(fake_parser, 1, "настроить логирование и бюджет токенов", "Готово!")
+            emitted_ok = []
+            worker_ok.title_ready.connect(lambda sid, t: emitted_ok.append((sid, t)))
+            with patch("services.usage_tracker.get_usage_tracker", return_value=tracker), \
+                    patch("services.usage_tracker.load_config", return_value=cfg_allow):
+                worker_ok.run()
+
+            expected_kasumi = get_model_resolver().get_model("kasumi")
+            self.assertEqual(seen_title_models, [expected_kasumi])
+            self.assertEqual(emitted_ok, [(1, "Настройка логов бюджета")])
+            self.assertAlmostEqual(tracker.get_stats()["today"]["cost_rub"], 0.02, places=5)
+
+            seen_title_models.clear()
+            tracker.record_usage(source="studio", slot="uchuu", model_slug="google/gemini-4-neon", cost_rub=55.0)
+            worker_blocked = StudioTitleWorker(fake_parser, 2, "настроить логирование и бюджет токенов", "Готово!")
+            emitted_blocked = []
+            worker_blocked.title_ready.connect(lambda sid, t: emitted_blocked.append((sid, t)))
+            with patch("services.usage_tracker.get_usage_tracker", return_value=tracker), \
+                    patch("services.usage_tracker.load_config", return_value=cfg_allow):
+                worker_blocked.run()
+
+            self.assertEqual(seen_title_models, [])
+            self.assertEqual(len(emitted_blocked), 1)
+            self.assertTrue(emitted_blocked[0][1])
+
+            UsageTracker.clear_instances()
+            media_tracker = UsageTracker(db_path=os.path.join(tmp, "usage_media.db"))
+            mp = MediaProvider()
+            tiny_png = base64.b64decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+            )
+            post_urls = []
+
+            def _post_text_refusal_200(url, headers=None, json=None, timeout=None):
+                post_urls.append(url)
+                resp = MagicMock(status_code=200)
+                resp.json.return_value = {
+                    "choices": [{"message": {"content": "Не могу сгенерировать это изображение"}}],
+                    "usage": {"prompt_tokens": 100, "completion_tokens": 12, "cost": 0.11},
+                }
+                return resp
+
+            with patch.object(mp, "_get_api_key", return_value="sk-test"), \
+                    patch("core.nlp.generative.media_provider.get_user_data_path", side_effect=lambda *p: os.path.join(tmp, *p)), \
+                    patch("core.nlp.generative.media_provider.get_usage_tracker", return_value=media_tracker), \
+                    patch("services.usage_tracker.load_config", return_value=cfg_allow), \
+                    patch("core.nlp.generative.media_provider.requests.post", side_effect=_post_text_refusal_200):
+                with self.assertRaises(RuntimeError) as err_ctx:
+                    mp.generate_image("тест отказа")
+                self.assertIn("Не могу сгенерировать", str(err_ctx.exception))
+            self.assertEqual(len(post_urls), 1)
+            self.assertAlmostEqual(media_tracker.get_stats()["today"]["cost_rub"], 0.11, places=5)
+
+            post_urls.clear()
+
+            def _post_404_then_images_200(url, headers=None, json=None, timeout=None):
+                post_urls.append(url)
+                if url.endswith("/chat/completions"):
+                    r404 = MagicMock(status_code=404, text="not found")
+                    r404.json.return_value = {"error": {"message": "not found"}}
+                    return r404
+                r200 = MagicMock(status_code=200)
+                r200.json.return_value = {
+                    "data": [{"b64_json": base64.b64encode(tiny_png).decode("ascii")}],
+                    "usage": {"prompt_tokens": 120, "completion_tokens": 50, "cost": 0.35},
+                }
+                return r200
+
+            with patch.object(mp, "_get_api_key", return_value="sk-test"), \
+                    patch("core.nlp.generative.media_provider.get_user_data_path", side_effect=lambda *p: os.path.join(tmp, *p)), \
+                    patch("core.nlp.generative.media_provider.get_usage_tracker", return_value=media_tracker), \
+                    patch("services.usage_tracker.load_config", return_value=cfg_allow), \
+                    patch("core.nlp.generative.media_provider.requests.post", side_effect=_post_404_then_images_200):
+                img_path = mp.generate_image("неон закат")
+                self.assertTrue(os.path.exists(img_path))
+            self.assertEqual(len(post_urls), 2)
+            self.assertAlmostEqual(media_tracker.get_stats()["today"]["cost_rub"], 0.46, places=5)
+
+            post_urls.clear()
+            media_tracker.record_usage(source="studio", slot="uchuu", model_slug=IMAGE_MODEL, cost_rub=60.0)
+            with patch.object(mp, "_get_api_key", return_value="sk-test"), \
+                    patch("core.nlp.generative.media_provider.get_usage_tracker", return_value=media_tracker), \
+                    patch("services.usage_tracker.load_config", return_value=cfg_allow), \
+                    patch("core.nlp.generative.media_provider.requests.post", side_effect=_post_text_refusal_200):
+                with self.assertRaises(RuntimeError) as err_img_budget:
+                    mp.generate_image("заблокированный арт")
+                self.assertIn("дневной лимит", str(err_img_budget.exception).lower())
+                with self.assertRaises(RuntimeError) as err_mus_budget:
+                    mp.generate_music("заблокированный трек")
+                self.assertIn("дневной лимит", str(err_mus_budget.exception).lower())
+            self.assertEqual(post_urls, [])
+            UsageTracker.clear_instances()
+
 
 if __name__ == "__main__":
     unittest.main()

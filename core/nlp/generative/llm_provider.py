@@ -914,7 +914,13 @@ class LLMProvider:
             return True
         return False
 
-    def _translate_draft_to_russian(self, effective_slot: str, user_text: str, draft_answer: str) -> str | None:
+    def _translate_draft_to_russian(
+        self,
+        effective_slot: str,
+        user_text: str,
+        draft_answer: str,
+        usage_source: str = "chat",
+    ) -> str | None:
         fix_messages = [
             {
                 "role": "system",
@@ -933,7 +939,11 @@ class LLMProvider:
             if effective_slot == "hikari" and self.giga_client:
                 fixed = self._ask_gigachat(fix_messages)
             elif self.routerai_client:
-                fixed, _ = self._ask_routerai_slot(effective_slot, fix_messages)
+                budget_ok, budget_reason = get_usage_tracker().check_budget(source=usage_source)
+                if not budget_ok:
+                    logger.info("Draft translation skipped due to budget limit: %s", budget_reason)
+                    return None
+                fixed, _ = self._ask_routerai_slot("kasumi", fix_messages, usage_source=usage_source)
             else:
                 return None
             fixed = str(fixed or "").strip()
@@ -948,7 +958,13 @@ class LLMProvider:
             logger.warning("LLM language retry warning: %s", sanitize_log_text(e))
             return None
 
-    def _finalize_model_answer(self, raw_answer: str, user_text: str, effective_slot: str) -> str:
+    def _finalize_model_answer(
+        self,
+        raw_answer: str,
+        user_text: str,
+        effective_slot: str,
+        usage_source: str = "chat",
+    ) -> str:
         ans = str(raw_answer or "").strip()
         if self._is_system_prompt_leak(ans):
             logger.warning("System prompt leak detected; returning safe Akira reply.")
@@ -956,7 +972,12 @@ class LLMProvider:
 
         if self._is_unexpected_english_reply(ans, user_text):
             logger.info("Model responded in English on slot %s; auto-translating to Russian.", effective_slot)
-            fixed = self._translate_draft_to_russian(effective_slot, user_text, ans)
+            fixed = self._translate_draft_to_russian(
+                effective_slot,
+                user_text,
+                ans,
+                usage_source=usage_source,
+            )
             if fixed:
                 return fixed
             return random.choice(self.WARM_ENGLISH_FALLBACK_REPLIES)
@@ -1164,7 +1185,7 @@ class LLMProvider:
             logger.error("LLM error on slot=%s: %s", effective_slot, sanitize_log_text(e))
             return self._format_friendly_error()
 
-        answer = self._finalize_model_answer(answer, query_for_rag, effective_slot)
+        answer = self._finalize_model_answer(answer, query_for_rag, effective_slot, usage_source=usage_source)
         recent_ctx = self._append_history_pair(user_text, answer)
         self._record_compact_turn(query_for_rag, answer, source=source)
 
@@ -1257,7 +1278,7 @@ class LLMProvider:
                 active_client = self.routerai_client
 
             context_lang_hint = user_text if user_text else "Изучи прикреплённые файлы"
-            answer = self._finalize_model_answer(answer, context_lang_hint, effective_slot)
+            answer = self._finalize_model_answer(answer, context_lang_hint, effective_slot, usage_source=usage_source)
             recent_ctx = self._append_history_pair(f"{history_prefix} {user_text}", answer)
             self._record_compact_turn(f"{history_prefix} {user_text}", answer, source=source)
             if active_client and str(user_text or "").strip():

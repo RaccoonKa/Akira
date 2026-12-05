@@ -20,7 +20,7 @@ from PyQt6.QtGui import (
     QGuiApplication
 )
 from PyQt6.QtSvg import QSvgRenderer
-from core.logger import generate_trace_id, get_logger, trace_context
+from core.logger import generate_trace_id, get_logger, get_trace_id, trace_context
 from core.utils.config import get_api_key, get_resource_path, load_config
 
 logger = get_logger("studio_frame")
@@ -458,6 +458,7 @@ class StudioTitleWorker(QThread):
         self.session_id = session_id
         self.user_text = user_text
         self.akira_text = akira_text
+        self.trace_id = generate_trace_id()
         self._stop_event = threading.Event()
 
     def stop(self):
@@ -470,84 +471,90 @@ class StudioTitleWorker(QThread):
     def run(self):
         if self._is_cancelled():
             return
-        prompt = (
-            "Сформулируй краткую суть темы диалога на русском языке для заголовка вкладки.\n"
-            "ТРЕБОВАНИЯ:\n"
-            "1. Длина строго от 2 до 4 слов.\n"
-            "2. Первая буква заглавная, без точки в конце, без кавычек и вводных слов.\n"
-            f"Вопрос пользователя: {self.user_text[:200]}\n"
-            f"Ответ: {self.akira_text[:200]}\n"
-            "Заголовок:"
-        )
+        with trace_context(self.trace_id):
+            prompt = (
+                "Сформулируй краткую суть темы диалога на русском языке для заголовка вкладки.\n"
+                "ТРЕБОВАНИЯ:\n"
+                "1. Длина строго от 2 до 4 слов.\n"
+                "2. Первая буква заглавная, без точки в конце, без кавычек и вводных слов.\n"
+                f"Вопрос пользователя: {self.user_text[:200]}\n"
+                f"Ответ: {self.akira_text[:200]}\n"
+                "Заголовок:"
+            )
 
-        title = ""
-        try:
-            llm = getattr(self.parser, 'llm', None)
-            if llm:
-                # 1. Приоритет — быстрые не-reasoning модели RouterAI (deepseek-chat, gpt-4o-mini, gemini-2.5-flash-lite)
-                if hasattr(llm, "_init_routerai") and llm._init_routerai()[0]:
-                    from services.model_resolver import get_model_resolver
-                    candidate_models = [
-                        get_model_resolver().get_model("kasumi"),
-                        "deepseek/deepseek-chat",
-                        "openai/gpt-4o-mini",
-                        "google/gemini-2.5-flash-lite"
-                    ]
-                    for cand in candidate_models:
-                        if self._is_cancelled():
-                            return
-                        try:
-                            response = llm.routerai_client.chat.completions.create(
-                                model=cand,
-                                messages=[{"role": "user", "content": prompt}],
-                                temperature=0.3,
-                                max_tokens=30
-                            )
-                            try:
-                                from services.usage_tracker import get_usage_tracker
-                                get_usage_tracker().record_from_response_payload(
-                                    response,
-                                    source="studio",
-                                    slot="kasumi",
-                                    model_slug=cand,
+            title = ""
+            try:
+                from services.usage_tracker import get_usage_tracker
+
+                tracker = get_usage_tracker()
+                budget_ok, budget_reason = tracker.check_budget(source="studio")
+                if not budget_ok:
+                    logger.info("Studio title LLM skipped due to budget limit: %s", budget_reason)
+                else:
+                    llm = getattr(self.parser, 'llm', None)
+                    if llm:
+                        if hasattr(llm, "_init_routerai") and llm._init_routerai()[0] and getattr(llm, "routerai_client", None):
+                            from services.model_resolver import get_model_resolver
+
+                            def _invoke_kasumi_title(model_id: str) -> str:
+                                response = llm.routerai_client.chat.completions.create(
+                                    model=model_id,
+                                    messages=[{"role": "user", "content": prompt}],
+                                    temperature=0.3,
+                                    max_tokens=30,
                                 )
+                                try:
+                                    tracker.record_from_response_payload(
+                                        response,
+                                        source="studio",
+                                        slot="kasumi",
+                                        model_slug=model_id,
+                                        trace_id=get_trace_id(),
+                                    )
+                                except Exception as e:
+                                    logger.debug("Studio title usage tracking skipped: %s", e)
+                                if response and getattr(response, "choices", None):
+                                    txt = getattr(response.choices[0].message, "content", "") or ""
+                                    if txt.strip():
+                                        return txt.strip()
+                                raise ValueError("Empty title completion from RouterAI")
+
+                            try:
+                                if not self._is_cancelled():
+                                    generated, _ = get_model_resolver().execute_sync_with_recovery(
+                                        "kasumi",
+                                        getattr(llm, "_routerai_api_key", ""),
+                                        _invoke_kasumi_title,
+                                    )
+                                    title = str(generated or "").strip()
                             except Exception as e:
-                                logger.debug("Studio title usage tracking skipped: %s", e)
-                            if response and getattr(response, "choices", None):
-                                txt = getattr(response.choices[0].message, "content", "") or ""
-                                if txt.strip():
-                                    title = txt.strip()
-                                    break
-                        except Exception as e:
-                            logger.debug("Studio title model %s attempt failed: %s", cand, e)
-                            continue
+                                logger.debug("Studio title kasumi generation failed: %s", e)
 
-                # 2. Если RouterAI недоступен или не вернул ответ, используем GigaChat
-                if not title and hasattr(llm, "_init_gigachat") and llm._init_gigachat()[0]:
-                    try:
-                        ans = llm._ask_gigachat([{"role": "user", "content": prompt}])
-                        if ans and isinstance(ans, str) and not ans.startswith("Ай, споткнулась"):
-                            title = ans.strip()
-                    except Exception as e:
-                        logger.debug("Studio title GigaChat fallback failed: %s", e)
-        except Exception as e:
-            logger.debug("Studio title generation failed: %s", e)
+                        if not title and hasattr(llm, "_init_gigachat") and llm._init_gigachat()[0]:
+                            try:
+                                ans = llm._ask_gigachat([{"role": "user", "content": prompt}])
+                                if ans and isinstance(ans, str) and not ans.startswith("Ай, споткнулась"):
+                                    title = ans.strip()
+                            except Exception as e:
+                                logger.debug("Studio title GigaChat fallback failed: %s", e)
+            except Exception as e:
+                logger.debug("Studio title generation failed: %s", e)
 
-        clean_title = title.replace('"', '').replace("'", '').replace("«", '').replace("»", '').replace("“", '').replace("”", '').strip()
-        clean_title = re.sub(r'^(?:заголовок|тема)\s*[:—\-]\s*', '', clean_title, flags=re.IGNORECASE).strip()
-        clean_title = clean_title.rstrip('.!? ')
+            clean_title = title.replace('"', '').replace("'", '').replace("«", '').replace("»", '').replace("“", '').replace("”", '').strip()
+            clean_title = re.sub(r'^(?:заголовок|тема)\s*[:—\-]\s*', '', clean_title, flags=re.IGNORECASE).strip()
+            clean_title = clean_title.rstrip('.!? ')
 
-        if not clean_title or len(clean_title) < 3:
-            words = [w for w in self.user_text.strip().split() if len(w) > 1][:4]
-            clean_title = " ".join(words).capitalize() if words else "Диалог"
-        else:
-            clean_title = clean_title[0].upper() + clean_title[1:]
+            if not clean_title or len(clean_title) < 3:
+                words = [w for w in self.user_text.strip().split() if len(w) > 1][:4]
+                clean_title = " ".join(words).capitalize() if words else "Диалог"
+            else:
+                clean_title = clean_title[0].upper() + clean_title[1:]
 
-        if len(clean_title) > 34:
-            clean_title = clean_title[:31] + "..."
+            if len(clean_title) > 34:
+                clean_title = clean_title[:31] + "..."
 
-        if not self._is_cancelled():
-            self.title_ready.emit(self.session_id, clean_title)
+            if not self._is_cancelled():
+                self.title_ready.emit(self.session_id, clean_title)
 
 
 class StudioMediaWorker(QThread):

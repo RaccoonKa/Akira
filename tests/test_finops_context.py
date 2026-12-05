@@ -604,6 +604,87 @@ class TestFinOpsAndContextEngineering(unittest.TestCase):
         finally:
             srv.stop()
 
+    def test_10_memory_extraction_and_translation_force_kasumi_and_respect_budget(self):
+        from core.nlp.generative.memory import MemoryManager
+        from services.model_resolver import get_model_resolver
+
+        resolver = get_model_resolver()
+        expected_kasumi = resolver.get_model("kasumi")
+
+        seen_models = []
+
+        class _Completions:
+            def create(self, **kwargs):
+                seen_models.append(kwargs.get("model"))
+                msg = SimpleNamespace(content='{"action": "NONE"}', reasoning="")
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(message=msg)],
+                    usage={"prompt_tokens": 250, "completion_tokens": 20, "cost": 0.03},
+                )
+
+        fake_client = SimpleNamespace(chat=SimpleNamespace(completions=_Completions()))
+        mem_dir = os.path.join(self.tmp_dir.name, "mem_kasumi")
+        os.makedirs(mem_dir, exist_ok=True)
+        with patch("core.nlp.generative.memory.get_user_data_path", side_effect=lambda *p: os.path.join(mem_dir, *p)), \
+                patch("services.usage_tracker.get_usage_tracker", return_value=self.tracker), \
+                patch("services.usage_tracker.load_config", return_value={"daily_budget_limit_rub": 50.0, "ide_session_limit_rub": 25.0}):
+            mm = MemoryManager()
+            mm._extract_worker_traced(
+                fake_client,
+                "google/gemini-4-neon",
+                "Я сегодня тестирую новый финопс модуль",
+                "Отлично!",
+            )
+
+        self.assertEqual(seen_models, [expected_kasumi])
+        stats = self.tracker.get_stats()
+        self.assertAlmostEqual(stats["today"]["cost_rub"], 0.03, places=5)
+
+        seen_models.clear()
+        self.tracker.record_usage(source="chat", slot="uchuu", model_slug="google/gemini-4-neon", cost_rub=60.0)
+        with patch("core.nlp.generative.memory.get_user_data_path", side_effect=lambda *p: os.path.join(mem_dir, *p)), \
+                patch("services.usage_tracker.get_usage_tracker", return_value=self.tracker), \
+                patch("services.usage_tracker.load_config", return_value={"daily_budget_limit_rub": 50.0, "ide_session_limit_rub": 25.0}):
+            mm._extract_worker_traced(
+                fake_client,
+                "google/gemini-4-neon",
+                "Я обновил свой рабочий ноутбук вчера вечером",
+                "Круто!",
+            )
+        self.assertEqual(seen_models, [])
+
+        self.tracker.clear_budget_bypass()
+        UsageTracker.clear_instances()
+        fresh_db = os.path.join(self.tmp_dir.name, "usage_tr.db")
+        fresh_tracker = UsageTracker(db_path=fresh_db)
+
+        llm = LLMProvider.__new__(LLMProvider)
+        llm.giga_client = None
+        llm.routerai_client = object()
+        llm.WARM_PROMPT_LEAK_REPLIES = ["нет"]
+        llm._is_system_prompt_leak = lambda _t: False
+        llm._is_unexpected_english_reply = lambda _t, _u: False
+        tr_slots = []
+
+        def _fake_tr_slot(slot, _msgs, usage_source="chat"):
+            tr_slots.append((slot, usage_source))
+            return "Привет, друг!", expected_kasumi
+
+        llm._ask_routerai_slot = _fake_tr_slot
+        with patch("core.nlp.generative.llm_provider.get_usage_tracker", return_value=fresh_tracker), \
+                patch("services.usage_tracker.load_config", return_value={"daily_budget_limit_rub": 50.0, "ide_session_limit_rub": 25.0}):
+            translated = llm._translate_draft_to_russian("uchuu", "hi", "Hello friend!", usage_source="studio")
+        self.assertEqual(translated, "Привет, друг!")
+        self.assertEqual(tr_slots, [("kasumi", "studio")])
+
+        fresh_tracker.record_usage(source="chat", slot="uchuu", model_slug="google/gemini-4-neon", cost_rub=60.0)
+        tr_slots.clear()
+        with patch("core.nlp.generative.llm_provider.get_usage_tracker", return_value=fresh_tracker), \
+                patch("services.usage_tracker.load_config", return_value={"daily_budget_limit_rub": 50.0, "ide_session_limit_rub": 25.0}):
+            blocked = llm._translate_draft_to_russian("uchuu", "hi", "Hello friend!", usage_source="studio")
+        self.assertIsNone(blocked)
+        self.assertEqual(tr_slots, [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1029,11 +1029,16 @@ class MemoryManager:
                     raw_content = getattr(res.choices[0].message, "content", "")
 
             elif hasattr(client, "chat") and hasattr(client.chat, "completions"):
-                if "/" in model_name or ":" in model_name:
-                    target_model = model_name
-                else:
-                    from services.model_resolver import get_model_resolver
-                    target_model = get_model_resolver().get_model("kasumi")
+                from services.model_resolver import get_model_resolver
+                from services.usage_tracker import get_usage_tracker
+
+                tracker = get_usage_tracker()
+                budget_ok, budget_reason = tracker.check_budget(source="memory")
+                if not budget_ok:
+                    logger.info("Memory extraction skipped due to budget limit: %s", budget_reason)
+                    return
+
+                target_model = get_model_resolver().get_model("kasumi")
                 response = client.chat.completions.create(
                     model=target_model,
                     messages=[{"role": "user", "content": extraction_prompt}],
@@ -1041,8 +1046,7 @@ class MemoryManager:
                     max_tokens=560,
                 )
                 try:
-                    from services.usage_tracker import get_usage_tracker
-                    get_usage_tracker().record_from_response_payload(
+                    tracker.record_from_response_payload(
                         response,
                         source="memory",
                         slot="kasumi",
