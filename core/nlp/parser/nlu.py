@@ -20,7 +20,12 @@ class JointNLU:
         self.tokenizer = load_fast_tokenizer(full_model_dir)
 
         onnx_model_path = os.path.join(full_model_dir, "model_quant.onnx")
-        self.session, _ = create_onnx_session(onnx_model_path, ort_module=ort, prefer_gpu=True)
+        self.session = None
+        if os.path.isfile(onnx_model_path) and os.path.getsize(onnx_model_path) > 1024:
+            try:
+                self.session, _ = create_onnx_session(onnx_model_path, ort_module=ort, prefer_gpu=True)
+            except Exception:
+                self.session = None
 
     def predict(self, text):
         if not text:
@@ -28,6 +33,9 @@ class JointNLU:
 
         text_low = text.lower()
         inputs = self.tokenizer(text_low, return_offsets_mapping=True, return_tensors="np")
+        if self.session is None:
+            fallback_intent = self.id2intent.get(0, "unknown")
+            return fallback_intent, 0.0, {}
         offset_mapping = inputs["offset_mapping"][0].tolist()
 
         ort_inputs = {
