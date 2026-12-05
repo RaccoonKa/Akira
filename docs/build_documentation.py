@@ -12,7 +12,7 @@ from docx.shared import Cm, Pt, RGBColor
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "docs" / "Akira_Documentation.md"
-OUTPUT = ROOT / "Akira_Documentation.docx"
+OUTPUT = ROOT / "documentation" / "Akira_Documentation.docx"
 
 INK = "111827"
 MUTED = "6B7280"
@@ -782,6 +782,7 @@ def main():
     add_cover(doc)
     add_toc(doc, chapters)
     render_blocks(doc, blocks)
+    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     doc.save(OUTPUT)
     print(f"Документация собрана: {OUTPUT}")
     print(f"Глав: {len(chapters)} • Абзацев и блоков: {len(blocks)}")

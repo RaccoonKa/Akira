@@ -93,8 +93,8 @@ sudo apt install -y ./akira_5.2.0_amd64.deb
 **Сборка из исходников.** Используется Nuitka:
 
 ```bash
-.venv/bin/python build_nuitka.py --platform linux --format deb
-.venv\Scripts\python.exe build_nuitka.py
+.venv/bin/python build_project/build_nuitka.py --platform linux --format deb
+.venv\Scripts\python.exe build_project\build_nuitka.py
 ```
 
 ## 2.3. Мастер первого запуска
@@ -926,7 +926,7 @@ sudo apt install -y ./akira_5.2.0_amd64.deb
 ## 15.3. Сборка Windows
 
 ```bash
-.venv\Scripts\python.exe build_nuitka.py
+.venv\Scripts\python.exe build_project\build_nuitka.py
 ```
 
 Скрипт собирает standalone-приложение, подготавливает ассеты, модели и создаёт MSI через WiX. Версия берётся из `updater.py`, поэтому менять её нужно в одном месте.
@@ -934,7 +934,7 @@ sudo apt install -y ./akira_5.2.0_amd64.deb
 ## 15.4. Сборка Linux
 
 ```bash
-.venv/bin/python build_nuitka.py --platform linux --format deb
+.venv/bin/python build_project/build_nuitka.py --platform linux --format deb
 ```
 
 Скрипт формирует `.deb`, добавляет desktop-файл, иконки и зависимости. Если пакет превышает лимит GitHub, он автоматически делится на части.
