@@ -2272,6 +2272,7 @@ class ThemeRevealOverlay(QWidget):
 class MainWindow(QWidget):
     _ny_preview_requested = pyqtSignal()
     _ny_stop_requested = pyqtSignal()
+    _budget_alert_requested = pyqtSignal(str)
 
     def __init__(self, config):
         super().__init__()
@@ -2396,6 +2397,14 @@ class MainWindow(QWidget):
 
         self._ny_preview_requested.connect(self._on_ny_preview_signal, Qt.ConnectionType.QueuedConnection)
         self._ny_stop_requested.connect(self._on_ny_stop_signal, Qt.ConnectionType.QueuedConnection)
+        self._budget_alert_requested.connect(self._on_budget_alert_signal, Qt.ConnectionType.QueuedConnection)
+        try:
+            from services.usage_tracker import get_usage_tracker
+            get_usage_tracker().register_budget_alert_callback(
+                lambda reason: self._budget_alert_requested.emit(str(reason or ""))
+            )
+        except Exception:
+            pass
         register_holiday_audio_hooks(
             is_playing_fn=self._is_holiday_song_active,
             stop_fn=self._stop_holiday_song_threadsafe,
@@ -2537,6 +2546,27 @@ class MainWindow(QWidget):
         if hasattr(self, 'studio_panel'):
             self.studio_panel.set_emotion("surprise")
         self.right_panel.set_emotion("surprise")
+
+    def _on_budget_alert_signal(self, reason: str):
+        clean_reason = str(reason or "").strip()
+        if not clean_reason:
+            return
+        try:
+            from PyQt6.QtWidgets import QSystemTrayIcon
+            tray = self.findChild(QSystemTrayIcon)
+            if tray is not None and QSystemTrayIcon.supportsMessages():
+                tray.showMessage(
+                    "Akira — Контроль бюджета",
+                    clean_reason,
+                    QSystemTrayIcon.MessageIcon.Warning,
+                    6000,
+                )
+        except Exception:
+            pass
+        if hasattr(self, "settings_panel") and hasattr(self.settings_panel, "refresh_finops_ui"):
+            self.settings_panel.refresh_finops_ui()
+        if "IDE Bridge" in clean_reason and hasattr(self, "chat_history"):
+            self.chat_history.append(f"Акира (FinOps): {clean_reason}\n")
 
     def _on_alarm_fired(self, task):
         msg = "Будильник! Пора просыпаться ⏰ (Скажи 'Стоп' или 'Отложи')"
