@@ -699,19 +699,28 @@ class MemoryManager:
             now = time.time()
             self._prune_open_loops_unlocked(now)
             blocks: list[str] = []
-            if self._portrait_summary:
+            if getattr(self, "_portrait_summary", ""):
                 blocks.append(f"Резюме: {self._portrait_summary}")
 
-            active_loops = [
-                loop["topic"] for loop in self._open_loops
-                if loop.get("status") == "open" and loop.get("expires_at", 0.0) > now
-            ][:3]
-            if active_loops:
-                blocks.append(f"Незакрытые дела: {'; '.join(active_loops)}")
+            active_loop_items: list[str] = []
+            for loop in getattr(self, "_open_loops", []):
+                if loop.get("status") != "open" or loop.get("expires_at", 0.0) <= now:
+                    continue
+                topic = str(loop.get("topic") or "").strip()
+                if not topic:
+                    continue
+                ctx = str(loop.get("context") or "").strip()
+                if ctx and ctx.lower() != topic.lower() and topic.lower() not in ctx.lower():
+                    short_ctx = ctx[:80].rstrip() + ("..." if len(ctx) > 80 else "")
+                    active_loop_items.append(f"{topic} ({short_ctx})")
+                else:
+                    active_loop_items.append(topic)
+            if active_loop_items:
+                blocks.append(f"Незакрытые дела: {'; '.join(active_loop_items[:MAX_OPEN_LOOPS])}")
 
             recent_days = [
                 f"{day['date']}: {'; '.join(day['entries'])}"
-                for day in self._chronicle[-3:]
+                for day in getattr(self, "_chronicle", [])[-3:]
                 if day.get("entries")
             ]
             if recent_days:
