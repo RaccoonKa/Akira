@@ -89,8 +89,28 @@ class LoreRAG:
                 logger.warning("Failed to initialize fastembed (%s); enabling BM25 fallback.", sanitize_log_text(e))
                 self._fastembed_failed = True
 
+    _RU_SUFFIXES = (
+        "иями", "ями", "ами", "иям", "иях", "ою", "ею",
+        "ому", "ему", "ого", "его", "ими", "ыми",
+        "ую", "юю", "ая", "яя", "ое", "ее", "ой", "ей", "ий", "ый",
+        "ам", "ям", "ах", "ях", "ов", "ев", "ом", "ем",
+        "ию", "ью", "ия", "ья", "ие", "ье",
+        "а", "я", "о", "е", "у", "ю", "ы", "и",
+    )
+
+    @classmethod
+    def _stem_token(cls, token: str) -> str:
+        low = str(token or "").lower().replace("ё", "е")
+        if len(low) <= 4:
+            return low
+        for suf in cls._RU_SUFFIXES:
+            if low.endswith(suf) and (len(low) - len(suf)) >= 4:
+                return low[:-len(suf)]
+        return low
+
     def _tokenize(self, text: str):
-        return re.findall(r'[a-zA-Zа-яА-ЯёЁ0-9]{3,}', text.lower())
+        raw = re.findall(r'[a-zA-Zа-яА-ЯёЁ0-9]{3,}', text.lower())
+        return [self._stem_token(w) for w in raw]
 
     def _build_bm25_index(self):
         self._tokenized_corpus = [self._tokenize(chunk) for chunk in self.chunks]
@@ -113,7 +133,8 @@ class LoreRAG:
         tf = Counter(doc)
         score = 0.0
 
-        for term in query_tokens:
+        for raw_term in query_tokens:
+            term = self._stem_token(raw_term)
             if term in tf:
                 term_idf = self._idf.get(term, 0.0)
                 term_tf = tf[term]
