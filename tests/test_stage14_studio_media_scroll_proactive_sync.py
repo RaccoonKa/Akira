@@ -1,0 +1,389 @@
+import asyncio
+import io
+import json
+import os
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import sys
+import tempfile
+import textwrap
+import threading
+import time
+import tokenize
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+
+class TestStage14StudioMediaScrollProactiveSync(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from PyQt6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication(sys.argv)
+
+    def test_01_no_hash_comments_in_new_and_edited_blocks(self):
+        test_src = Path(__file__).read_text(encoding="utf-8")
+        self.assertEqual(
+            [t for t in tokenize.generate_tokens(io.StringIO(test_src).readline) if t.type == tokenize.COMMENT],
+            [],
+        )
+        todo_marker = "TO" + "DO"
+        self.assertNotIn(todo_marker, test_src)
+
+        mem_src = (ROOT_DIR / "core" / "nlp" / "generative" / "memory.py").read_text(encoding="utf-8")
+        self.assertEqual(
+            [t for t in tokenize.generate_tokens(io.StringIO(mem_src).readline) if t.type == tokenize.COMMENT],
+            [],
+        )
+        self.assertNotIn(todo_marker, mem_src)
+
+        bot_src = (ROOT_DIR / "services" / "telegram" / "telegram_bot.py").read_text(encoding="utf-8")
+        s_bot = bot_src.index("def _parse_cloud_timestamp")
+        e_bot = bot_src.index("def _get_existing_parser")
+        self.assertEqual(
+            [t for t in tokenize.generate_tokens(io.StringIO(bot_src[s_bot:e_bot]).readline) if t.type == tokenize.COMMENT],
+            [],
+        )
+
+        mp_src = (ROOT_DIR / "core" / "nlp" / "generative" / "media_provider.py").read_text(encoding="utf-8")
+        s_mp = mp_src.index("_IMAGE_DIRECT_VERBS_RE")
+        self.assertEqual(
+            [t for t in tokenize.generate_tokens(io.StringIO(mp_src[s_mp:]).readline) if t.type == tokenize.COMMENT],
+            [],
+        )
+
+        sf_src = (ROOT_DIR / "gui" / "windows" / "studio_frame.py").read_text(encoding="utf-8")
+        s_sf = sf_src.index("class SmoothScrollArea")
+        e_sf = sf_src.index("class MessageRail")
+        self.assertEqual(
+            [t for t in tokenize.generate_tokens(io.StringIO(sf_src[s_sf:e_sf]).readline) if t.type == tokenize.COMMENT],
+            [],
+        )
+
+        cw_src = (ROOT_DIR / "gui" / "windows" / "chat_window.py").read_text(encoding="utf-8")
+        s_cw = cw_src.index("    def _build_rounded_window_region")
+        e_cw = cw_src.index("    def _prepare_linux_expand_window")
+        self.assertEqual(
+            [t for t in tokenize.generate_tokens(io.StringIO(textwrap.dedent(cw_src[s_cw:e_cw])).readline) if t.type == tokenize.COMMENT],
+            [],
+        )
+
+    def test_02_proactive_assistant_pull_ui_and_open_loops_snapshot(self):
+        from core.nlp.generative.llm_provider import LLMProvider
+        from core.nlp.generative.memory import MemoryManager
+        from services.telegram import telegram_bot as tg_mod
+
+        with tempfile.TemporaryDirectory(prefix="akira_proactive_") as tmp:
+            sync_file = Path(tmp) / "telegram_sync_state.json"
+            sync_file.write_text(json.dumps({"last_pulled_cloud_id": 20}), encoding="utf-8")
+
+            with patch("core.nlp.generative.memory.get_user_data_path", side_effect=lambda *p: str(Path(tmp).joinpath(*p))), \
+                    patch("core.nlp.generative.memory._notify_telegram_memory_sync"):
+                mem = MemoryManager()
+                mem.add_fact("Светозар разрабатывает десктопного ассистента Акиру", category="tech_and_projects", push_sync=False)
+                mem.add_open_loop("Задеплоить обновление akira_hub на VPS", context="Нужно проверить Docker-контейнер", push_sync=False)
+                mem.add_open_loop("Подготовить презентацию", push_sync=False)
+                closed_loop = mem.add_open_loop("Починить старый баг", push_sync=False)
+                mem.close_open_loop(closed_loop["id"], push_sync=False)
+
+            llm = LLMProvider.__new__(LLMProvider)
+            llm.max_history = 20
+            llm.history = []
+            llm.compact_history = []
+            llm.max_compact_history = 14
+            llm._history_lock = threading.RLock()
+            llm.memory = mem
+            llm.routerai_client = None
+            llm.giga_client = None
+            llm.giga_model_name = "GigaChat"
+            llm.get_key_status = lambda: (False, False)
+
+            class _Parser:
+                pass
+
+            parser = _Parser()
+            parser.llm = llm
+
+            ui_feed_entries = []
+
+            class _FakeChatHistory:
+                def append(self, text: str):
+                    ui_feed_entries.append(text)
+
+            class _FakeMainWindow:
+                chat_history = _FakeChatHistory()
+
+            sent = []
+
+            class _FakeWS:
+                closed = False
+
+                async def send(self, raw_msg: str):
+                    sent.append(json.loads(raw_msg))
+
+            loop = asyncio.new_event_loop()
+            bot = tg_mod.TelegramBotThread.__new__(tg_mod.TelegramBotThread)
+            bot.ws = _FakeWS()
+            bot.loop = loop
+
+            orig_mw = tg_mod.main_window_instance
+            orig_client = tg_mod.active_ws_client
+            orig_queue = tg_mod.outgoing_queue
+            tg_mod.main_window_instance = _FakeMainWindow()
+            tg_mod.active_ws_client = bot
+            tg_mod.outgoing_queue = asyncio.Queue()
+            tg_mod._initial_pull_completed = False
+            tg_mod._last_snapshot_push_ts = 0.0
+
+            async def _drain():
+                while not tg_mod.outgoing_queue.empty():
+                    sent.append(json.loads(tg_mod.outgoing_queue.get_nowait()))
+
+            try:
+                with patch.object(tg_mod, "SYNC_STATE_PATH", sync_file), \
+                        patch.object(tg_mod, "get_command_parser", return_value=parser), \
+                        patch.object(tg_mod, "_get_existing_parser", return_value=parser):
+                    loop.run_until_complete(bot._handle_server_message({
+                        "action": "cloud_history_pulled",
+                        "messages": [
+                            {"id": 22, "role": "assistant", "content": "Как продвигается деплой akira_hub на VPS?", "created_at": "2026-12-05T09:10:00"},
+                            {"id": 21, "role": "assistant", "content": "Доброе утро, Светозар!", "created_at": 1700000100.0},
+                        ],
+                    }))
+                    loop.run_until_complete(_drain())
+
+                    self.assertEqual([m["role"] for m in llm.compact_history], ["assistant", "assistant"])
+                    self.assertEqual([m["content"] for m in llm.compact_history], [
+                        "Доброе утро, Светозар!",
+                        "Как продвигается деплой akira_hub на VPS?",
+                    ])
+                    self.assertEqual(ui_feed_entries, [
+                        "Акира: Доброе утро, Светозар!",
+                        "Акира: Как продвигается деплой akira_hub на VPS?",
+                    ])
+                    self.assertEqual([m["action"] for m in sent], ["ack_cloud_history", "push_context_snapshot"])
+                    self.assertEqual(sent[0]["max_id"], 22)
+                    snapshot_summary = sent[1]["memory_summary"]
+                    self.assertLessEqual(len(snapshot_summary), 2000)
+                    self.assertIn("Незакрытые дела:", snapshot_summary)
+                    self.assertIn("Задеплоить обновление akira_hub на VPS", snapshot_summary)
+                    self.assertIn("Подготовить презентацию", snapshot_summary)
+                    self.assertNotIn("Починить старый баг", snapshot_summary)
+
+                    sent.clear()
+                    loop.run_until_complete(bot._handle_server_message({
+                        "action": "cloud_history_pulled",
+                        "messages": [
+                            {"id": 21, "role": "assistant", "content": "Доброе утро, Светозар!", "created_at": 1700000100.0},
+                            {"id": 22, "role": "assistant", "content": "Как продвигается деплой akira_hub на VPS?", "created_at": "2026-12-05T09:10:00"},
+                        ],
+                    }))
+                    loop.run_until_complete(_drain())
+                    self.assertEqual(len(llm.compact_history), 2)
+                    self.assertEqual(len(ui_feed_entries), 2)
+            finally:
+                tg_mod.main_window_instance = orig_mw
+                tg_mod.active_ws_client = orig_client
+                tg_mod.outgoing_queue = orig_queue
+                loop.close()
+
+    def test_03_studio_smooth_scroll_and_smart_autoscroll(self):
+        from PyQt6.QtCore import QPoint, QPointF, Qt
+        from PyQt6.QtGui import QWheelEvent
+        from PyQt6.QtWidgets import QLabel, QVBoxLayout, QWidget
+        from gui.windows.studio_frame import SmoothScrollArea, StudioFloatingDock
+
+        app = self.app
+        scroll = SmoothScrollArea()
+        scroll.resize(360, 260)
+        container = QWidget()
+        layout = QVBoxLayout(container)
+        for idx in range(40):
+            lbl = QLabel(f"Строка текста #{idx} для тестирования плавной прокрутки и умного автоскролла.")
+            lbl.setFixedHeight(28)
+            layout.addWidget(lbl)
+        scroll.setWidget(container)
+        scroll.show()
+        app.processEvents()
+
+        v_bar = scroll.verticalScrollBar()
+        self.assertGreater(v_bar.maximum(), 200)
+        scroll.smooth_scroll_to_bottom(force=True)
+        for _ in range(40):
+            scroll._on_smooth_step()
+        app.processEvents()
+        bottom_pos = v_bar.value()
+        self.assertGreater(bottom_pos, v_bar.maximum() - 5)
+        self.assertFalse(scroll.user_scrolled_up)
+
+        wheel_up = QWheelEvent(
+            QPointF(100, 100),
+            QPointF(100, 100),
+            QPoint(0, 0),
+            QPoint(0, 120),
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+            Qt.ScrollPhase.NoScrollPhase,
+            False,
+        )
+        scroll.wheelEvent(wheel_up)
+        self.assertTrue(scroll.user_scrolled_up)
+        self.assertLessEqual(abs(scroll._velocity), 18.0)
+
+        for _ in range(25):
+            scroll._on_smooth_step()
+        scrolled_pos = v_bar.value()
+        self.assertLess(scrolled_pos, bottom_pos - 20)
+        self.assertGreater(scrolled_pos, bottom_pos - 120)
+
+        v_bar.setMaximum(v_bar.maximum() + 180)
+        scroll.smooth_scroll_to_bottom()
+        self.assertEqual(v_bar.value(), scrolled_pos)
+        self.assertIsNone(scroll._auto_target)
+
+        scroll.reset_auto_scroll()
+        self.assertFalse(scroll.user_scrolled_up)
+        self.assertIsNotNone(scroll._auto_target)
+        scroll.close()
+
+        dock = StudioFloatingDock(font_family="Sans Serif")
+        self.assertFalse(hasattr(dock, "media_mode_btn"))
+        self.assertFalse(hasattr(dock, "media_popup"))
+        dock.close()
+
+    def test_04_smart_media_intent_detection_and_manifest_update(self):
+        from core.database import chat_db as cdb
+        from core.nlp.generative.media_provider import detect_media_generation_intent
+        from gui.windows import studio_frame as sf_mod
+
+        self.assertEqual(detect_media_generation_intent("Нарисуй киберпанк кота под дождём"), "image")
+        self.assertEqual(detect_media_generation_intent("Сгенерируй фото заката над океаном"), "image")
+        self.assertEqual(detect_media_generation_intent("Сделай логотип для космического проекта"), "image")
+        self.assertEqual(detect_media_generation_intent("Создай обои в стиле аниме"), "image")
+        self.assertEqual(detect_media_generation_intent("Нарисуй обложку для синтвейв трека"), "image")
+
+        self.assertEqual(detect_media_generation_intent("Сочини синтвейв трек в стиле 80-х"), "music")
+        self.assertEqual(detect_media_generation_intent("Сгенерируй музыку lofi для ночного кодинга"), "music")
+        self.assertEqual(detect_media_generation_intent("Напиши песню про звёздное небо"), "music")
+        self.assertEqual(detect_media_generation_intent("Сделай бит в стиле фонк"), "music")
+        self.assertEqual(detect_media_generation_intent("Сгенерируй аудио эмбиент"), "music")
+
+        self.assertIsNone(detect_media_generation_intent("Включи музыку в Яндекс Музыке"))
+        self.assertIsNone(detect_media_generation_intent("Поставь мой любимый трек"))
+        self.assertIsNone(detect_media_generation_intent("Что изображено на этой картинке?"))
+        self.assertIsNone(detect_media_generation_intent("Напиши код на python для генерации картинок"))
+        self.assertIsNone(detect_media_generation_intent("Нарисуй mermaid схему архитектуры"))
+        self.assertIsNone(detect_media_generation_intent("Напиши текст песни про осень"))
+        self.assertIsNone(detect_media_generation_intent("Привет, как у тебя дела?"))
+
+        manifest_text = (ROOT_DIR / "assets" / "akira_manifesto.md").read_text(encoding="utf-8")
+        self.assertNotIn("круглую кнопку режимов", manifest_text)
+        self.assertNotIn("иконка искр", manifest_text)
+
+        llm_text = (ROOT_DIR / "core" / "nlp" / "generative" / "llm_provider.py").read_text(encoding="utf-8")
+        self.assertNotIn("круглая кнопка режимов генерации", llm_text)
+
+        with tempfile.TemporaryDirectory(prefix="akira_studio_route_") as tmp, \
+                patch.object(cdb, "get_db_path", return_value=os.path.join(tmp, "studio_route.db")):
+            test_db = cdb.StudioChatDatabase()
+            created_workers = []
+
+            class _FakeMediaWorker:
+                def __init__(self, media_type, prompt, attached_file=None, parent=None):
+                    self.media_type = media_type
+                    self.prompt = prompt
+                    self.media_ready = MagicMock()
+                    self.media_failed = MagicMock()
+                    created_workers.append(("media", media_type, prompt))
+
+                def start(self):
+                    pass
+
+            class _FakeTextWorker:
+                def __init__(self, parser, text, attached_file=None, model=None, parent=None):
+                    self.result_ready = MagicMock()
+                    created_workers.append(("text", model, text))
+
+                def start(self):
+                    pass
+
+            class _FakeMain:
+                command_parser = MagicMock()
+
+            with patch("gui.windows.studio_frame.studio_db", test_db), \
+                    patch.object(sf_mod, "StudioMediaWorker", _FakeMediaWorker), \
+                    patch.object(sf_mod, "StudioWorker", _FakeTextWorker):
+                frame = sf_mod.StudioFrame(main_window=_FakeMain())
+                try:
+                    frame._on_user_submit("Нарисуй неон-лису", "", "kasumi")
+                    frame._on_user_submit("Сочини синтвейв трек", "", "kasumi")
+                    frame._on_user_submit("Объясни этот алгоритм", "", "kasumi")
+                finally:
+                    frame.anim_timer.stop()
+                    frame.close()
+
+            self.assertEqual(created_workers, [
+                ("media", "image", "Нарисуй неон-лису"),
+                ("media", "music", "Сочини синтвейв трек"),
+                ("text", "kasumi", "Объясни этот алгоритм"),
+            ])
+
+    def test_05_windows_rounded_corner_mask_and_dwm_attributes(self):
+        from PyQt6.QtCore import QPoint, Qt
+        from core.database import chat_db as cdb
+        from core.utils.config import DEFAULT_CONFIG
+        from gui.windows import chat_window as cw_mod
+
+        with tempfile.TemporaryDirectory(prefix="akira_win_corners_") as tmp, \
+                patch.object(cdb, "get_db_path", return_value=os.path.join(tmp, "win_corners.db")):
+            test_db = cdb.StudioChatDatabase()
+            dwm_calls = []
+
+            def _fake_dwm(hwnd, attr, ptr, size):
+                dwm_calls.append(int(attr))
+                return 0
+
+            with patch.object(cw_mod, "STTThread", return_value=MagicMock()), \
+                    patch.object(cw_mod, "TTSThread", return_value=MagicMock()), \
+                    patch.object(cw_mod, "VisionThread"), \
+                    patch.object(cw_mod, "UpdateCheckerThread"), \
+                    patch.object(cw_mod, "CommandParser", return_value=MagicMock()), \
+                    patch.object(cw_mod, "_DwmSetWindowAttribute", side_effect=_fake_dwm), \
+                    patch.object(cw_mod.sys, "platform", "win32"), \
+                    patch("gui.windows.studio_frame.studio_db", test_db), \
+                    patch("core.utils.config.get_user_data_path", side_effect=lambda *p: os.path.join(tmp, *p)):
+                mw = cw_mod.MainWindow(dict(DEFAULT_CONFIG))
+                try:
+                    self.assertTrue(mw.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground))
+                    self.assertFalse(mw.autoFillBackground())
+                    self.assertFalse(mw.studio_panel.autoFillBackground())
+                    self.assertIn(cw_mod.DWMWA_WINDOW_CORNER_PREFERENCE, dwm_calls)
+
+                    collapsed_mask = mw.mask()
+                    self.assertFalse(collapsed_mask.isEmpty())
+                    self.assertFalse(collapsed_mask.contains(QPoint(mw.EXTENDED_WIDTH - mw.NORMAL_WIDTH, 0)))
+                    self.assertFalse(collapsed_mask.contains(QPoint(mw.EXTENDED_WIDTH - 1, 0)))
+                    self.assertFalse(collapsed_mask.contains(QPoint(mw.EXTENDED_WIDTH - mw.NORMAL_WIDTH, mw.WINDOW_HEIGHT - 1)))
+                    self.assertFalse(collapsed_mask.contains(QPoint(mw.EXTENDED_WIDTH - 1, mw.WINDOW_HEIGHT - 1)))
+                    self.assertTrue(collapsed_mask.contains(QPoint(mw.EXTENDED_WIDTH - mw.NORMAL_WIDTH + 24, 24)))
+
+                    for w_step in (450, 620, 760):
+                        mw._on_expand_step(w_step)
+                        step_mask = mw.mask()
+                        x_left = mw.EXTENDED_WIDTH - w_step
+                        self.assertFalse(step_mask.isEmpty())
+                        self.assertFalse(step_mask.contains(QPoint(x_left, 0)))
+                        self.assertFalse(step_mask.contains(QPoint(x_left, mw.WINDOW_HEIGHT - 1)))
+                        self.assertTrue(step_mask.contains(QPoint(x_left + 24, 24)))
+                finally:
+                    mw.shutdown()
+                    mw.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

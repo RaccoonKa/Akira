@@ -272,6 +272,55 @@ def _save_sync_state(last_pulled_cloud_id: int):
         pass
 
 
+def _parse_cloud_timestamp(raw_ts) -> float:
+    if raw_ts is None:
+        return 0.0
+    if isinstance(raw_ts, (int, float)):
+        return float(raw_ts)
+    text = str(raw_ts).strip()
+    if not text:
+        return 0.0
+    try:
+        return float(text)
+    except (TypeError, ValueError):
+        pass
+    try:
+        from datetime import datetime
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return 0.0
+
+
+def _render_pulled_messages_to_ui(messages: list[dict]):
+    global main_window_instance
+    if main_window_instance is None:
+        return
+    chat_feed = getattr(main_window_instance, "chat_history", None)
+    if chat_feed is None or not hasattr(chat_feed, "append"):
+        return
+    ordered = []
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        role = msg.get("role")
+        content = str(msg.get("content") or "").strip()
+        if role not in ("user", "assistant") or not content:
+            continue
+        created_at = _parse_cloud_timestamp(msg.get("created_at"))
+        try:
+            mid = int(msg.get("id") or 0)
+        except (TypeError, ValueError):
+            mid = 0
+        ordered.append((created_at, mid, role, content))
+    ordered.sort(key=lambda item: (item[0], item[1]))
+    for _, _, role, content in ordered:
+        if role == "user":
+            prefix = "" if content.startswith("[Telegram]") else "[Telegram] "
+            chat_feed.append(f"Вы: {prefix}{content}")
+        else:
+            chat_feed.append(f"Акира: {content}")
+
+
 def _get_existing_parser():
     global command_parser_instance, main_window_instance
     if main_window_instance and getattr(main_window_instance, "command_parser", None):
@@ -648,6 +697,7 @@ class TelegramBotThread(QThread):
                 llm = getattr(parser, "llm", None) if parser is not None else None
                 if llm is not None and hasattr(llm, "merge_cloud_history"):
                     llm.merge_cloud_history(fresh)
+                _render_pulled_messages_to_ui(fresh)
                 _save_sync_state(max_id)
                 _last_acked_cloud_id = max_id
                 ack_msg = json.dumps({"action": "ack_cloud_history", "max_id": max_id})
