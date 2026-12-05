@@ -4,15 +4,16 @@ import os
 import sys
 import hashlib
 import tempfile
+from urllib.parse import urlparse
 from core.utils.platform_utils import get_default_user_data_dir
 from core.logger import get_logger
 from core.secret_store import (
     CONFIG_SECRET_MAPPING,
-    delete_api_key,
+    delete_api_key as delete_api_key,
     delete_secret,
-    get_api_key,
+    get_api_key as get_api_key,
     get_secret,
-    set_api_key,
+    set_api_key as set_api_key,
     set_secret,
 )
 
@@ -46,6 +47,9 @@ CREATOR_KEY_HASHES = {
 AKIRA_GIT_AUTHOR_NAME = "Akira"
 AKIRA_GIT_AUTHOR_EMAIL = "362359100+akira-mira@users.noreply.github.com"
 AKIRA_GIT_AUTHOR_STRING = f"{AKIRA_GIT_AUTHOR_NAME} <{AKIRA_GIT_AUTHOR_EMAIL}>"
+
+DEFAULT_HUB_URL = "http://REDACTED_HUB_IP:8000"
+HUB_BASE_URL = DEFAULT_HUB_URL
 
 
 def is_creator_key_valid() -> bool:
@@ -123,6 +127,7 @@ DEFAULT_CONFIG = {
     },
     "daily_budget_limit_rub": 50.0,
     "ide_session_limit_rub": 25.0,
+    "hub_url": DEFAULT_HUB_URL,
     "api_keys": {
         "gigachat": "",
         "routerai": "",
@@ -278,3 +283,24 @@ def load_config() -> dict:
 def save_config(config_data: dict):
     sanitized, _ = _strip_and_store_secrets(config_data, delete_empty=True)
     _write_raw_config_json(sanitized)
+
+
+def get_hub_base_url(cfg: dict | None = None) -> str:
+    env_url = os.environ.get("AKIRA_HUB_URL", "").strip()
+    raw = env_url
+    if not raw:
+        data = cfg if isinstance(cfg, dict) else load_config()
+        raw = str(data.get("hub_url", "") or "").strip()
+    if not raw:
+        raw = DEFAULT_HUB_URL
+    if "://" not in raw:
+        raw = f"http://{raw}"
+    return raw.rstrip("/")
+
+
+def get_hub_ws_url(device_id: str, cfg: dict | None = None) -> str:
+    base_url = get_hub_base_url(cfg)
+    parsed = urlparse(base_url)
+    ws_scheme = "wss" if parsed.scheme == "https" else "ws"
+    base_path = parsed.path.rstrip("/")
+    return f"{ws_scheme}://{parsed.netloc}{base_path}/ws/{device_id}"

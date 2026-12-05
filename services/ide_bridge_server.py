@@ -22,7 +22,7 @@ from core.utils.config import (
     get_api_key,
     load_config,
 )
-from services.model_resolver import get_model_resolver, is_model_unavailable_error
+from services.model_resolver import get_model_resolver
 from services.usage_tracker import get_usage_tracker
 
 logger = get_logger("ide_bridge")

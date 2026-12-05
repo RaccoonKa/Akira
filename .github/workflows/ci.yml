@@ -99,6 +99,9 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: Run ruff static analysis (in CI container)
+        run: docker run --rm akira-ci:latest ruff check --select E9,F63,F7,F82,F401,B006 .
+
       - name: Run Akira persona evals (offline)
         run: docker run --rm -e QT_QPA_PLATFORM=offscreen akira-ci:latest python -m tests.eval_persona
 

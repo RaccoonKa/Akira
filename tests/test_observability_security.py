@@ -1,9 +1,7 @@
 import json
 import logging
 import os
-import re
 import stat
-import subprocess
 import tempfile
 import tokenize
 import unittest
@@ -13,7 +11,6 @@ from unittest.mock import patch
 import keyring
 from keyring.errors import NoKeyringError
 
-import core.logger as logger_mod
 from core.logger import (
     configure_logging,
     generate_trace_id,

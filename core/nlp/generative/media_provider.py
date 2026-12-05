@@ -6,15 +6,12 @@ core/nlp/generative/media_provider.py
 """
 
 import os
-import sys
-import time
 import base64
-import json
 import re
 from datetime import datetime
 import requests
 
-from core.logger import get_logger, sanitize_log_text
+from core.logger import get_logger
 from core.utils.config import get_api_key, load_config, get_user_data_path
 from core.utils.attachments import parse_attached_files
 

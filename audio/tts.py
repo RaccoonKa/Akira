@@ -18,7 +18,6 @@ from core.utils.config import get_resource_path, load_config
 logger = get_logger("tts")
 from core.utils.onnx_runtime import (
     describe_execution_provider,
-    get_onnx_execution_providers,
     prepare_onnx_gpu_env,
 )
 from core.system.actions import ym_manager

@@ -24,7 +24,7 @@ class TelegramPairDialog(QDialog):
         super().__init__(parent)
         self.font_family = font_family
         self.drag_position = QPoint()
-        self.session_path = Path(get_user_data_path("pairing_session.json"))
+        self.session_path = Path(get_user_data_path("telegram", "pairing_session.json"))
 
         if theme:
             self.current_theme = theme
@@ -86,6 +86,12 @@ class TelegramPairDialog(QDialog):
 
     def _init_session_file(self):
         os.makedirs(self.session_path.parent, exist_ok=True)
+        legacy_path = Path(get_user_data_path("pairing_session.json"))
+        if legacy_path != self.session_path and legacy_path.exists():
+            try:
+                legacy_path.unlink()
+            except Exception:
+                pass
         session_data = {
             "token": self.token,
             "expires_at": self.expires_at,

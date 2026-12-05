@@ -1,7 +1,6 @@
 import os
 import sys
 import time
-import subprocess
 import webbrowser
 import datetime
 import psutil
@@ -30,7 +29,7 @@ weather_session.headers.update({
     "Accept": "application/json"
 })
 
-from core.utils.config import get_resource_path, load_config, save_config, get_user_data_path
+from core.utils.config import get_hub_base_url, get_resource_path, load_config, save_config, get_user_data_path
 from core.system.audio_control import (
     volume_up as _platform_volume_up,
     volume_down as _platform_volume_down,
@@ -1148,7 +1147,7 @@ class SystemActions:
         # 1. Попытка через основной сервис (порт 8000)
         try:
             res = weather_session.get(
-                f"http://REDACTED_HUB_IP:8000/api/weather?city={encoded_city}",
+                f"{get_hub_base_url()}/api/weather?city={encoded_city}",
                 timeout=3.5
             )
             if res.status_code == 200:
@@ -1254,7 +1253,7 @@ class SystemActions:
     @staticmethod
     def get_weather(text="", slots=None):
         import urllib.parse
-        from datetime import datetime, timedelta
+        from datetime import datetime
 
         cfg = load_config()
         default_city = cfg.get("city") or get_current_user_city()

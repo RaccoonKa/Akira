@@ -1,10 +1,8 @@
-import os
 import re
-from gui.ui_helpers import MONO_CSS_FAMILY, get_monospace_font, get_ui_fallback_font, save_file_dialog
+from gui.ui_helpers import MONO_CSS_FAMILY, get_monospace_font, save_file_dialog
 import html
 from PyQt6.QtWidgets import (
-    QFrame, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QTextEdit, QSizePolicy
+    QFrame, QVBoxLayout, QHBoxLayout, QLabel, QPushButton
 )
 from PyQt6.QtCore import Qt, QTimer, QRegularExpression, QByteArray
 from PyQt6.QtGui import (
