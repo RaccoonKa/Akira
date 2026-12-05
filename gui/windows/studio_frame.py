@@ -3014,6 +3014,7 @@ class StudioHistoryDrawer(QFrame):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.current_theme = "dark"
         self.card_widgets = {}
+        self._last_sessions_sig = None
         self.hide()
 
         layout = QVBoxLayout(self)
@@ -3139,42 +3140,56 @@ class StudioHistoryDrawer(QFrame):
         self.update_drawer_style()
 
     def refresh_sessions(self, sessions: list, active_id: int):
-        self.randomize_new_chat_text()
-        self.card_widgets.clear()
-        self.empty_label = None
-
-        while self.list_layout.count():
-            item = self.list_layout.takeAt(0)
-            w = item.widget()
-            if w:
-                w.setParent(None)
-                w.deleteLater()
-
-        if not sessions:
-            self.empty_label = QLabel("Нет сохранённых диалогов\nНачните общение в Студии")
-            self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.empty_label.setFont(QFont(self.font_family, 9))
-            empty_col = "rgba(17, 19, 24, 0.45)" if self.current_theme == "light" else "rgba(222, 215, 196, 0.45)"
-            self.empty_label.setStyleSheet(f"color: {empty_col}; padding-top: 30px; background: transparent; border: none;")
-            self.list_layout.addWidget(self.empty_label)
+        sig = [
+            (s.get("id"), s.get("title"), s.get("model"), s.get("updated_at"), s.get("msg_count"))
+            for s in (sessions or [])
+        ]
+        if sig == self._last_sessions_sig and ((not sessions) or len(self.card_widgets) == len(sessions)):
+            self.update_active_highlight(active_id)
             return
+        self._last_sessions_sig = sig
 
-        for s in sessions:
-            s_id = s["id"]
-            is_active = (s_id == active_id)
-            card = HistorySessionCard(
-                s,
-                font_family=self.font_family,
-                is_active=is_active,
-                theme=self.current_theme,
-                parent=self.list_container
-            )
-            card.clicked.connect(self.session_selected.emit)
-            card.delete_requested.connect(self.session_deleted.emit)
-            card.rename_requested.connect(self.session_renamed.emit)
-            self.list_layout.addWidget(card)
-            card.show()
-            self.card_widgets[s_id] = card
+        self.randomize_new_chat_text()
+        self.list_container.setUpdatesEnabled(False)
+        try:
+            self.card_widgets.clear()
+            self.empty_label = None
+
+            while self.list_layout.count():
+                item = self.list_layout.takeAt(0)
+                w = item.widget()
+                if w:
+                    w.setParent(None)
+                    w.deleteLater()
+
+            if not sessions:
+                self.empty_label = QLabel("Нет сохранённых диалогов\nНачните общение в Студии")
+                self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.empty_label.setFont(QFont(self.font_family, 9))
+                empty_col = "rgba(17, 19, 24, 0.45)" if self.current_theme == "light" else "rgba(222, 215, 196, 0.45)"
+                self.empty_label.setStyleSheet(f"color: {empty_col}; padding-top: 30px; background: transparent; border: none;")
+                self.list_layout.addWidget(self.empty_label)
+                return
+
+            for s in sessions:
+                s_id = s["id"]
+                is_active = (s_id == active_id)
+                card = HistorySessionCard(
+                    s,
+                    font_family=self.font_family,
+                    is_active=is_active,
+                    theme=self.current_theme,
+                    parent=self.list_container
+                )
+                card.clicked.connect(self.session_selected.emit)
+                card.delete_requested.connect(self.session_deleted.emit)
+                card.rename_requested.connect(self.session_renamed.emit)
+                self.list_layout.addWidget(card)
+                card.show()
+                self.card_widgets[s_id] = card
+        finally:
+            self.list_container.setUpdatesEnabled(True)
+            self.list_container.adjustSize()
 
     def update_active_highlight(self, active_id: int):
         for s_id, card in self.card_widgets.items():
@@ -3286,14 +3301,11 @@ class StudioFrame(QFrame):
         self.drawer.session_deleted.connect(self.delete_session)
         self.drawer.session_renamed.connect(self._on_session_renamed)
 
-        self.drawer_opacity = QGraphicsOpacityEffect(self.drawer)
-        self.drawer_opacity.setOpacity(0.0)
-        self.drawer.setGraphicsEffect(self.drawer_opacity)
-
         self._drawer_progress = 0.0
+        self._drawer_anim_seq = 0
         self.drawer_anim = QVariantAnimation(self)
-        self.drawer_anim.setDuration(480)
-        self.drawer_anim.setEasingCurve(QEasingCurve.Type.OutQuart)
+        self.drawer_anim.setDuration(520)
+        self.drawer_anim.setEasingCurve(QEasingCurve.Type.InOutSine)
         self.drawer_anim.valueChanged.connect(self._on_drawer_step)
         self.drawer_anim.finished.connect(self._on_drawer_finished)
         self._is_drawer_open = False
@@ -3465,6 +3477,8 @@ class StudioFrame(QFrame):
             self.open_drawer()
 
     def open_drawer(self):
+        self._drawer_anim_seq += 1
+        seq = self._drawer_anim_seq
         sessions = studio_db.get_sessions()
         self.drawer.refresh_sessions(sessions, self.current_session_id)
         self._is_drawer_open = True
@@ -3472,18 +3486,25 @@ class StudioFrame(QFrame):
         self._apply_drawer_layout(self._drawer_progress)
         self.drawer.show()
         self.drawer.raise_()
+        self.drawer.ensurePolished()
         self.drawer_anim.stop()
-        self.drawer_anim.setDuration(480)
-        self.drawer_anim.setEasingCurve(QEasingCurve.Type.OutQuart)
+        self.drawer_anim.setDuration(520)
+        self.drawer_anim.setEasingCurve(QEasingCurve.Type.InOutSine)
         self.drawer_anim.setStartValue(float(self._drawer_progress))
         self.drawer_anim.setEndValue(1.0)
-        self.drawer_anim.start()
+
+        def _start_open():
+            if seq == self._drawer_anim_seq and self._is_drawer_open:
+                self.drawer_anim.start()
+
+        QTimer.singleShot(0, _start_open)
 
     def close_drawer(self):
+        self._drawer_anim_seq += 1
         self._is_drawer_open = False
         self.drawer_anim.stop()
-        self.drawer_anim.setDuration(420)
-        self.drawer_anim.setEasingCurve(QEasingCurve.Type.InOutCubic)
+        self.drawer_anim.setDuration(460)
+        self.drawer_anim.setEasingCurve(QEasingCurve.Type.InOutSine)
         self.drawer_anim.setStartValue(float(self._drawer_progress))
         self.drawer_anim.setEndValue(0.0)
         self.drawer_anim.start()
@@ -3493,8 +3514,6 @@ class StudioFrame(QFrame):
         self._drawer_progress = p
         cur_x = int(round(-self.DRAWER_TARGET_WIDTH + (self.DRAWER_TARGET_WIDTH + 8) * p))
         self.drawer.setGeometry(cur_x, 8, self.DRAWER_TARGET_WIDTH, max(0, self.height() - 16))
-        if hasattr(self, "drawer_opacity") and self.drawer_opacity is not None:
-            self.drawer_opacity.setOpacity(min(1.0, p * 1.12))
 
     def _on_drawer_step(self, val):
         self._apply_drawer_layout(float(val))
