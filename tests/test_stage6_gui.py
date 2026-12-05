@@ -21,6 +21,8 @@ STAGE6_FILES = [
     "gui/ui_helpers.py",
     "gui/components/blur.py",
     "gui/components/tray.py",
+    "gui/controllers/tray_ipc_controller.py",
+    "gui/workers/chat_workers.py",
     "gui/styles.py",
     "gui/widgets/code_formatter.py",
     "gui/windows/mini_window.py",
@@ -894,6 +896,54 @@ class TestStage6GuiCrossplatform(unittest.TestCase):
                 content_parts = captured_payloads[0]["messages"][0]["content"]
                 img_parts = [c for c in content_parts if c.get("type") == "image_url"]
                 self.assertEqual(len(img_parts), 2)
+
+    def test_15_main_window_modular_workers_and_tray_ipc_decomposition(self):
+        import ast
+        from gui.controllers.tray_ipc_controller import TrayIpcController
+        from gui.windows import chat_window as cw_mod
+        from gui.workers import chat_workers as workers_mod
+
+        for cls_name in (
+            "AudioVisualizerWorker",
+            "CommandWorker",
+            "AmbientChatterWorker",
+            "TorrServerDownloadWorker",
+            "VlcInstallWorker",
+        ):
+            self.assertIs(getattr(cw_mod, cls_name), getattr(workers_mod, cls_name))
+            worker_cls = getattr(workers_mod, cls_name)
+            self.assertTrue(callable(getattr(worker_cls, "stop", None)))
+
+        cw_path = ROOT_DIR / "gui" / "windows" / "chat_window.py"
+        cw_text = cw_path.read_text(encoding="utf-8")
+        self.assertLess(len(cw_text.splitlines()), 5100)
+        cw_defined = {
+            node.name
+            for node in ast.parse(cw_text).body
+            if isinstance(node, ast.ClassDef)
+        }
+        self.assertNotIn("CommandWorker", cw_defined)
+        self.assertNotIn("AudioVisualizerWorker", cw_defined)
+
+        win = _TrayHostWindow()
+        self.assertFalse(win.isVisible())
+        ctrl = TrayIpcController(main_window=win, app=self.app)
+        ctrl.setup_tray(self.app)
+        self.assertIsNotNone(win.tray_icon)
+        ctrl.wake_window()
+        self.assertTrue(win.isVisible())
+
+        ipc_name = f"AkiraTestIpc_{os.getpid()}"
+        srv = ctrl.start_ipc_server(server_name=ipc_name)
+        self.assertIsNotNone(srv)
+        win.hide()
+        self.assertTrue(TrayIpcController.wake_existing_instance(server_name=ipc_name))
+        self.app.processEvents()
+        self.assertTrue(win.isVisible())
+        ctrl.shutdown()
+        self.assertIsNone(ctrl.ipc_server)
+        self.assertIsNone(win.tray_icon)
+        win.close()
 
 
 if __name__ == "__main__":

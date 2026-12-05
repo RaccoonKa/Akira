@@ -9,13 +9,20 @@ import re
 import datetime
 import ctypes
 import struct
-import threading
-import numpy as np
 import psutil
-from core.logger import generate_trace_id, get_logger, trace_context
+from core.logger import generate_trace_id, get_logger
 from services.telegram.telegram_bot import TelegramBotThread
 
 logger = get_logger("chat_window")
+from gui.controllers.tray_ipc_controller import TrayIpcController
+from gui.workers.chat_workers import (
+    AmbientChatterWorker,
+    AudioVisualizerWorker,
+    CommandWorker,
+    TorrServerDownloadWorker,
+    VlcInstallWorker,
+    stop_worker_cooperatively,
+)
 from services.ide_bridge_server import DEFAULT_IDE_BRIDGE_PORT, IdeBridgeServer
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
@@ -63,13 +70,6 @@ from core.utils.holidays import (
     register_holiday_audio_hooks,
 )
 from core.utils.updater import UpdateCheckerThread
-if sys.platform == "win32":
-    try:
-        from comtypes import CoInitialize, CoUninitialize
-    except ImportError:
-        CoInitialize = CoUninitialize = None
-else:
-    CoInitialize = CoUninitialize = None
 from core.system.volume_ducker import volume_ducker
 from core.system.activity_tracker import activity_tracker
 
@@ -385,300 +385,6 @@ class EmotionHoverButton(QPushButton):
 
         self.update_icon()
         super().leaveEvent(event)
-        
-
-class AudioVisualizerWorker(QThread):
-    audio_data_signal = pyqtSignal(float, float, bool)
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.running = True
-        self._stop_event = threading.Event()
-        self.peak_level = 0.02
-
-    def _should_stop(self) -> bool:
-        return (not self.running) or self._stop_event.is_set() or self.isInterruptionRequested()
-
-    def run(self):
-        if CoInitialize:
-            try:
-                CoInitialize()
-            except Exception as e:
-                logger.debug("AudioVisualizer CoInitialize skipped: %s", e)
-
-        try:
-            import soundcard as sc
-            if hasattr(sc, "SoundcardRuntimeWarning"):
-                warnings.filterwarnings("ignore", category=sc.SoundcardRuntimeWarning)
-        except Exception as e:
-            logger.warning("[Audio Visualizer Warning]: soundcard недоступен: %s", e)
-            return
-
-        last_err_ts = 0.0
-        while not self._should_stop():
-            try:
-                default_speaker = sc.default_speaker()
-                if not default_speaker:
-                    self._stop_event.wait(0.5)
-                    continue
-
-                mic = None
-                try:
-                    mic = sc.get_microphone(default_speaker.id, include_loopback=True)
-                except Exception as e:
-                    logger.debug("Soundcard get_microphone loopback fallback: %s", e)
-                    mic = None
-
-                if not mic:
-                    loopbacks = [m for m in sc.all_microphones(include_loopback=True) if m.isloopback]
-                    if loopbacks:
-                        matching = [m for m in loopbacks if default_speaker.name in m.name or default_speaker.id == m.id]
-                        mic = matching[0] if matching else loopbacks[0]
-
-                if not mic:
-                    self._stop_event.wait(0.5)
-                    continue
-
-                rate_candidates = [48000, 44100] if sys.platform != "win32" else [None, 44100]
-                last_open_err = None
-                opened = False
-                for sr in rate_candidates:
-                    try:
-                        with mic.recorder(samplerate=sr, blocksize=2048) as recorder:
-                            opened = True
-                            while not self._should_stop():
-                                data = recorder.record(numframes=2048)
-                                if self._should_stop():
-                                    break
-
-                                samples = data[:, 0] if data.ndim > 1 else data
-                                rms = float(np.sqrt(np.mean(samples ** 2)))
-
-                                if rms < 0.002:
-                                    self.audio_data_signal.emit(0.0, 45.0, False)
-                                    continue
-
-                                fft_vals = np.abs(np.fft.rfft(samples))
-                                bass = float(np.sum(fft_vals[1:15]))
-
-                                raw = rms * 2.2 + bass * 0.0045
-                                self.peak_level = max(raw, self.peak_level * 0.985, 0.02)
-
-                                normalized = min(1.0, (raw / self.peak_level) ** 1.35)
-                                self.audio_data_signal.emit(normalized, 45.0, True)
-                        break
-                    except Exception as open_err:
-                        logger.debug("AudioVisualizer loopback open failed (sr=%s): %s", sr, open_err)
-                        last_open_err = open_err
-                        if self._should_stop():
-                            break
-                if not opened and last_open_err is not None and not self._should_stop():
-                    raise last_open_err
-
-            except Exception as e:
-                now_ts = time.time()
-                if now_ts - last_err_ts >= 30.0:
-                    logger.warning("[Audio Visualizer Error]: %s", e)
-                    last_err_ts = now_ts
-                self._stop_event.wait(0.8)
-
-        if CoUninitialize:
-            try:
-                CoUninitialize()
-            except Exception as e:
-                logger.debug("AudioVisualizer CoUninitialize skipped: %s", e)
-
-    def stop(self):
-        self.running = False
-        self._stop_event.set()
-        self.requestInterruption()
-        if self.isRunning():
-            self.wait(1500)
-
-
-class CommandWorker(QThread):
-    result_ready = pyqtSignal(object)
-
-    def __init__(self, parser, text, audio_data=None, is_voice=False, attached_file=None, parent=None, trace_id=None):
-        super().__init__(parent)
-        self.parser = parser
-        self.text = text
-        self.audio_data = audio_data
-        self.is_voice = is_voice
-        self.attached_file = attached_file
-        self.trace_id = str(trace_id or "").strip() or generate_trace_id()
-        self._stop_event = threading.Event()
-
-    def stop(self):
-        self._stop_event.set()
-        self.requestInterruption()
-
-    def _is_cancelled(self) -> bool:
-        return self._stop_event.is_set() or self.isInterruptionRequested()
-
-    def run(self):
-        if self._is_cancelled():
-            return
-        with trace_context(self.trace_id):
-            response = self.parser.process_command(
-                self.text,
-                audio_data=self.audio_data,
-                is_voice=self.is_voice,
-                attached_file=self.attached_file
-            )
-        if not self._is_cancelled():
-            self.result_ready.emit(response)
-
-
-class AmbientChatterWorker(QThread):
-    phrase_ready = pyqtSignal(str, str)
-
-    def __init__(self, llm, recent_phrases=None, parent=None):
-        super().__init__(parent)
-        self.llm = llm
-        self.recent_phrases = list(recent_phrases or [])
-        self._stop_event = threading.Event()
-
-    def stop(self):
-        self._stop_event.set()
-        self.requestInterruption()
-
-    def _is_cancelled(self) -> bool:
-        return self._stop_event.is_set() or self.isInterruptionRequested()
-
-    def run(self):
-        try:
-            if self._is_cancelled():
-                return
-            from services.ambient_chatter import AmbientChatterGenerator
-            from core.system.activity_tracker import activity_tracker
-
-            summary = ""
-            try:
-                summary = activity_tracker.get_recent_summary_text()
-            except Exception as e:
-                logger.debug("AmbientChatter activity summary unavailable: %s", e)
-                summary = ""
-
-            res = AmbientChatterGenerator.generate_phrase(
-                self.llm,
-                activity_summary=summary,
-                recent_phrases=self.recent_phrases,
-            )
-            if res and res[0] and not self._is_cancelled():
-                self.phrase_ready.emit(res[0], res[1])
-        except Exception as e:
-            logger.warning("[AmbientChatter Warning]: %s", e)
-
-
-class TorrServerDownloadWorker(QThread):
-    """Фоновая загрузка движка TorrServer на Linux и последующий запуск фильма/сериала в VLC."""
-    playback_ready = pyqtSignal(str, str)
-    download_failed = pyqtSignal(str)
-
-    def __init__(self, movie_payload: dict, parent=None):
-        super().__init__(parent)
-        self.movie_payload = movie_payload or {}
-        self._stop_event = threading.Event()
-
-    def stop(self):
-        self._stop_event.set()
-        self.requestInterruption()
-
-    def _is_cancelled(self) -> bool:
-        return self._stop_event.is_set() or self.isInterruptionRequested()
-
-    def run(self):
-        if self._is_cancelled():
-            return
-        from services.torrent.torrserver_manager import torr_manager
-
-        title = self.movie_payload.get("title", "Видео")
-        magnet = self.movie_payload.get("magnet", "")
-        is_series = bool(self.movie_payload.get("is_series", False))
-
-        ok, info = torr_manager.download_linux_binary()
-        if self._is_cancelled():
-            return
-        if not ok:
-            self.download_failed.emit(f"Не удалось скачать TorrServer: {info}")
-            return
-
-        if not torr_manager.start_server():
-            if not self._is_cancelled():
-                self.download_failed.emit("TorrServer скачался, но не удалось запустить локальный сервер.")
-            return
-
-        stream_url = torr_manager.get_stream_url(magnet, is_series=is_series)
-        if self._is_cancelled():
-            return
-        if not stream_url:
-            self.download_failed.emit(f"В раздаче «{title}» не нашлось видеофайлов.")
-            return
-
-        self.playback_ready.emit(stream_url, title)
-
-
-class VlcInstallWorker(QThread):
-    """Фоновая установка VLC на Linux с последующим переходом к TorrServer или запуску фильма."""
-    playback_ready = pyqtSignal(str, str)
-    need_torrserver = pyqtSignal(object)
-    install_failed = pyqtSignal(str)
-
-    def __init__(self, movie_payload: dict, parent=None):
-        super().__init__(parent)
-        self.movie_payload = movie_payload or {}
-        self._stop_event = threading.Event()
-
-    def stop(self):
-        self._stop_event.set()
-        self.requestInterruption()
-
-    def _is_cancelled(self) -> bool:
-        return self._stop_event.is_set() or self.isInterruptionRequested()
-
-    def run(self):
-        if self._is_cancelled():
-            return
-        from core.system.actions import ym_manager
-        from services.torrent.torrserver_manager import torr_manager
-        from services.torrent.vlc_player import vlc_player
-
-        if not vlc_player.is_available():
-            if not vlc_player.install_silent():
-                if not self._is_cancelled():
-                    self.install_failed.emit("Не удалось установить VLC плеер автоматически. Открываю сайт.")
-                return
-        if self._is_cancelled():
-            return
-
-        try:
-            ym_manager.reinit_vlc()
-        except Exception as e:
-            logger.warning("VlcInstallWorker ym_manager.reinit_vlc failed: %s", e)
-
-        title = self.movie_payload.get("title", "Видео")
-        magnet = self.movie_payload.get("magnet", "")
-        is_series = bool(self.movie_payload.get("is_series", False))
-
-        if not torr_manager.is_binary_installed():
-            if not self._is_cancelled():
-                self.need_torrserver.emit(dict(self.movie_payload))
-            return
-
-        if not torr_manager.start_server():
-            if not self._is_cancelled():
-                self.install_failed.emit("VLC установлен, но не удалось запустить локальный сервер TorrServer.")
-            return
-
-        stream_url = torr_manager.get_stream_url(magnet, is_series=is_series)
-        if self._is_cancelled():
-            return
-        if not stream_url:
-            self.install_failed.emit(f"В раздаче «{title}» не нашлось видеофайлов.")
-            return
-
-        self.playback_ready.emit(stream_url, title)
 
 
 class AkiraMicWidget(QFrame):
@@ -2357,9 +2063,15 @@ class MainWindow(QWidget):
     _ny_stop_requested = pyqtSignal()
     _budget_alert_requested = pyqtSignal(str)
 
-    def __init__(self, config):
+    def __init__(self, config, tray_ipc_controller=None):
         super().__init__()
         self.config = config
+        self.tray_icon = None
+        if tray_ipc_controller is not None:
+            self.tray_ipc_controller = tray_ipc_controller
+            self.tray_ipc_controller.attach_window(self)
+        else:
+            self.tray_ipc_controller = TrayIpcController(main_window=self, parent=self)
         self.drag_position = QPoint()
         self.ui_revealed = False
         self.command_parser = CommandParser()
@@ -2634,18 +2346,9 @@ class MainWindow(QWidget):
         clean_reason = str(reason or "").strip()
         if not clean_reason:
             return
-        try:
-            from PyQt6.QtWidgets import QSystemTrayIcon
-            tray = self.findChild(QSystemTrayIcon)
-            if tray is not None and QSystemTrayIcon.supportsMessages():
-                tray.showMessage(
-                    "Akira — Контроль бюджета",
-                    clean_reason,
-                    QSystemTrayIcon.MessageIcon.Warning,
-                    6000,
-                )
-        except Exception as e:
-            logger.debug("FinOps tray notification skipped: %s", e)
+        ctrl = getattr(self, "tray_ipc_controller", None)
+        if ctrl is not None:
+            ctrl.show_tray_message("Akira — Контроль бюджета", clean_reason, timeout_ms=6000)
         if hasattr(self, "settings_panel") and hasattr(self.settings_panel, "refresh_finops_ui"):
             self.settings_panel.refresh_finops_ui()
         if "IDE Bridge" in clean_reason and hasattr(self, "chat_history"):
@@ -2840,36 +2543,21 @@ class MainWindow(QWidget):
                     self.show_animated(from_minimize=True)
         super().changeEvent(event)
 
-    def bring_to_front(self):
-        if getattr(self, "is_mini_mode", False) and hasattr(self, "mini_window") and self.mini_window is not None:
-            if not self.mini_window.isVisible() or self.mini_window.isMinimized():
-                self.show_animated()
-            self.mini_window.setWindowState(
-                (self.mini_window.windowState() & ~Qt.WindowState.WindowMinimized) | Qt.WindowState.WindowActive
-            )
-            self.mini_window.raise_()
-            self.mini_window.activateWindow()
-            if _user32:
-                try:
-                    hwnd = int(self.mini_window.winId())
-                    _user32.BringWindowToTop(hwnd)
-                    _user32.SetForegroundWindow(hwnd)
-                except Exception as e:
-                    logger.debug("Win32 mini_window bring_to_front skipped: %s", e)
-            return
+    def init_tray(self, app=None):
+        return self.tray_ipc_controller.setup_tray(app)
 
-        if not self.isVisible() or self.isMinimized() or (sys.platform != "win32" and self.windowOpacity() < 0.99):
-            self.setWindowState((self.windowState() & ~Qt.WindowState.WindowMinimized) | Qt.WindowState.WindowActive)
-            self.showNormal()
-        self.raise_()
-        self.activateWindow()
-        if _user32 and hasattr(self, "winId"):
-            try:
-                hwnd = int(self.winId())
-                _user32.BringWindowToTop(hwnd)
-                _user32.SetForegroundWindow(hwnd)
-            except Exception as e:
-                logger.debug("Win32 main window bring_to_front skipped: %s", e)
+    def start_ipc_server(self):
+        return self.tray_ipc_controller.start_ipc_server()
+
+    def register_hotkeys(self):
+        return self.tray_ipc_controller.register_hotkeys()
+
+    def bring_to_front(self):
+        ctrl = getattr(self, "tray_ipc_controller", None)
+        if ctrl is not None:
+            ctrl.wake_window()
+            return
+        TrayIpcController(main_window=self).wake_window()
 
     def nativeEvent(self, eventType, message):
         if sys.platform != "win32":
@@ -5063,60 +4751,23 @@ class MainWindow(QWidget):
             push_context_snapshot_to_server(force=True)
         except Exception as e:
             logger.debug("Close context snapshot push skipped: %s", e)
-        if not event.spontaneous():
-            if not getattr(self, "_is_shutting_down", False) and (
-                hasattr(self, "tts_thread")
-                or hasattr(self, "stt_thread")
-                or hasattr(self, "vision_thread")
-                or hasattr(self, "audio_worker")
-                or hasattr(self, "telegram_thread")
-            ):
-                self.shutdown()
-            event.accept()
-            return
-        if getattr(self, "_is_shutting_down", False):
-            event.accept()
-            return
-        event.ignore()
-        self.close_animated()
+        ctrl = getattr(self, "tray_ipc_controller", None)
+        if ctrl is not None:
+            ctrl.handle_close_event(event)
+        else:
+            TrayIpcController.handle_window_close_event(self, event)
 
     @staticmethod
     def _stop_worker_cooperatively(worker, stop_method: str = "stop", wait_ms: int = 800):
-        if worker is None:
-            return
-        stopper = getattr(worker, stop_method, None)
-        if callable(stopper):
-            try:
-                stopper()
-            except Exception as e:
-                logger.debug("Worker %s() raised during shutdown: %s", stop_method, e)
-        if hasattr(worker, "requestInterruption"):
-            try:
-                worker.requestInterruption()
-            except Exception as e:
-                logger.debug("Worker requestInterruption failed: %s", e)
-        if hasattr(worker, "isRunning") and worker.isRunning():
-            worker.wait(wait_ms)
-        if hasattr(worker, "isRunning") and worker.isRunning():
-            detached = globals().setdefault("_SHUTDOWN_DETACHED_WORKERS", [])
-            if worker not in detached:
-                detached.append(worker)
-                try:
-                    worker.finished.connect(
-                        lambda w=worker: detached.remove(w) if w in detached else None
-                    )
-                except Exception as e:
-                    logger.debug("Detached worker finished hook skipped: %s", e)
-                try:
-                    if hasattr(worker, "setParent"):
-                        worker.setParent(None)
-                except Exception as e:
-                    logger.debug("Detached worker setParent(None) skipped: %s", e)
+        stop_worker_cooperatively(worker, stop_method=stop_method, wait_ms=wait_ms)
 
     def shutdown(self):
         if getattr(self, '_is_shutting_down', False):
             return
         self._is_shutting_down = True
+        ctrl = getattr(self, 'tray_ipc_controller', None)
+        if ctrl is not None:
+            ctrl.shutdown()
         self._cancel_x11_handoff(restore_updates=False)
 
         for t in getattr(self, '_startup_timers', []):
