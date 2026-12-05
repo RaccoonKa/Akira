@@ -847,6 +847,8 @@ class TestStage8EndToEndVerification(unittest.TestCase):
         llm._routerai_api_key = "test-key"
 
         with patch.object(llm, "get_key_status", return_value=(False, True)), \
+                patch.object(llm, "_init_routerai", return_value=(True, "")), \
+                patch("core.nlp.generative.llm_provider.get_usage_tracker", return_value=MagicMock(check_budget=MagicMock(return_value=(True, "")))), \
                 patch.object(llm.memory, "extract_facts_async"):
             # 2a. English draft -> silent retry translates to Russian
             with patch.object(

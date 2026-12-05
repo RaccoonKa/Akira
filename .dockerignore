@@ -38,7 +38,15 @@ downloads/
 eggs/
 .eggs/
 *.egg-info/
-optimized_models/
+optimized_models/*
+!optimized_models/joint_nlu
+!optimized_models/text_emotions
+!optimized_models/slot_filler
+!optimized_models/face_landmarker
+!optimized_models/hand_landmaker
+optimized_models/**/*.onnx
+optimized_models/**/*.bin
+optimized_models/**/*.safetensors
 *.key
 *.pem
 *.pub
