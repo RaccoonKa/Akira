@@ -1787,6 +1787,100 @@ class SettingsFrame(QFrame):
         self.btn_ide_bridge_copy.clicked.connect(self._copy_ide_bridge_url)
         self.card_cloud.add_widget(_make_service_cell("IDE BRIDGE (VS CODE / IDE)", "ide_bridge", "ide_bridge", self.lbl_ide_bridge_status, self.btn_ide_bridge_copy))
 
+        finops_cell = QFrame(self.card_cloud.content_widget)
+        finops_cell.setObjectName("BentoCell")
+        finops_cell.setMinimumWidth(0)
+        finops_l = QVBoxLayout(finops_cell)
+        finops_l.setContentsMargins(10, 8, 10, 8)
+        finops_l.setSpacing(6)
+
+        finops_hdr_row = QHBoxLayout()
+        finops_hdr_row.setContentsMargins(0, 0, 0, 0)
+        finops_hdr_row.setSpacing(6)
+        lbl_finops_title = QLabel("КОНТРОЛЬ РАСХОДОВ И БЮДЖЕТА (FINOPS)")
+        lbl_finops_title.setObjectName("BentoTitle")
+        lbl_finops_title.setFont(QFont(self.font_family, 8))
+        finops_hdr_row.addWidget(lbl_finops_title, 1)
+        self.lbl_finops_session = QLabel("Сессия: 0.00 ₽")
+        self.lbl_finops_session.setObjectName("BentoStatusIdle")
+        self.lbl_finops_session.setFont(QFont(self.font_family, 8))
+        finops_hdr_row.addWidget(self.lbl_finops_session)
+        finops_l.addLayout(finops_hdr_row)
+
+        self.lbl_finops_alert = QLabel("")
+        self.lbl_finops_alert.setWordWrap(True)
+        self.lbl_finops_alert.setFont(QFont(self.font_family, 8))
+        self.lbl_finops_alert.setStyleSheet(
+            "color: #ff6b6b; background-color: rgba(255, 107, 107, 0.12);"
+            " border: 1px solid rgba(255, 107, 107, 0.35); border-radius: 6px; padding: 5px 8px;"
+        )
+        self.lbl_finops_alert.hide()
+        finops_l.addWidget(self.lbl_finops_alert)
+
+        self.lbl_finops_today = QLabel("Сегодня: 0.00 ₽ · 0.0 тыс. ток. (кэш 0.0%)")
+        self.lbl_finops_today.setObjectName("BentoStatusActive")
+        self.lbl_finops_today.setWordWrap(True)
+        self.lbl_finops_today.setFont(QFont(self.font_family, 9))
+        finops_l.addWidget(self.lbl_finops_today)
+
+        self.lbl_finops_month = QLabel("За 30 дней: 0.00 ₽ · IDE Bridge: 0.00 ₽ | Акира: 0.00 ₽")
+        self.lbl_finops_month.setObjectName("BentoStatusIdle")
+        self.lbl_finops_month.setWordWrap(True)
+        self.lbl_finops_month.setFont(QFont(self.font_family, 8))
+        finops_l.addWidget(self.lbl_finops_month)
+
+        finops_limits_row = QHBoxLayout()
+        finops_limits_row.setContentsMargins(0, 2, 0, 0)
+        finops_limits_row.setSpacing(6)
+        lbl_daily_lim = QLabel("Лимит/день (₽):")
+        lbl_daily_lim.setObjectName("ToggleLabel")
+        lbl_daily_lim.setFont(QFont(self.font_family, 8))
+        finops_limits_row.addWidget(lbl_daily_lim)
+        self.input_daily_budget = QLineEdit(finops_cell)
+        self.input_daily_budget.setObjectName("ModernInput")
+        self.input_daily_budget.setFixedWidth(64)
+        self.input_daily_budget.setPlaceholderText("50")
+        finops_limits_row.addWidget(self.input_daily_budget)
+
+        lbl_ide_lim = QLabel("IDE сессия (₽):")
+        lbl_ide_lim.setObjectName("ToggleLabel")
+        lbl_ide_lim.setFont(QFont(self.font_family, 8))
+        finops_limits_row.addWidget(lbl_ide_lim)
+        self.input_ide_budget = QLineEdit(finops_cell)
+        self.input_ide_budget.setObjectName("ModernInput")
+        self.input_ide_budget.setFixedWidth(64)
+        self.input_ide_budget.setPlaceholderText("25")
+        finops_limits_row.addWidget(self.input_ide_budget)
+        finops_limits_row.addStretch(1)
+        finops_l.addLayout(finops_limits_row)
+
+        finops_btn_row = QHBoxLayout()
+        finops_btn_row.setContentsMargins(0, 2, 0, 0)
+        finops_btn_row.setSpacing(6)
+        self.btn_finops_reset_session = QPushButton("СБРОСИТЬ СЕССИЮ", finops_cell)
+        self.btn_finops_reset_session.setObjectName("BentoSecondaryBtn")
+        self.btn_finops_reset_session.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_finops_reset_session.clicked.connect(self._on_finops_reset_session_clicked)
+        finops_btn_row.addWidget(self.btn_finops_reset_session)
+
+        self.btn_finops_continue = QPushButton("ПРОДОЛЖИТЬ СЕГОДНЯ", finops_cell)
+        self.btn_finops_continue.setObjectName("BentoActionBtn")
+        self.btn_finops_continue.setProperty("compact", "true")
+        self.btn_finops_continue.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_finops_continue.clicked.connect(self._on_finops_continue_today_clicked)
+        self.btn_finops_continue.hide()
+        finops_btn_row.addWidget(self.btn_finops_continue)
+
+        self.btn_finops_refresh = QPushButton("ОБНОВИТЬ", finops_cell)
+        self.btn_finops_refresh.setObjectName("BentoSecondaryBtn")
+        self.btn_finops_refresh.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_finops_refresh.clicked.connect(self.refresh_finops_ui)
+        finops_btn_row.addWidget(self.btn_finops_refresh)
+        finops_btn_row.addStretch(1)
+        finops_l.addLayout(finops_btn_row)
+
+        self.card_cloud.add_widget(finops_cell)
+
         self.lbl_ya_status = QLabel("НЕ ПРИВЯЗАН")
         self.lbl_ya_status.setObjectName("BentoStatusIdle")
         self.btn_ya_auth = QPushButton("ВОЙТИ")
@@ -1880,6 +1974,8 @@ class SettingsFrame(QFrame):
             self.timer.start(35)
         if hasattr(self, "refresh_portrait_ui"):
             self.refresh_portrait_ui(reload_disk=True)
+        if hasattr(self, "refresh_finops_ui"):
+            self.refresh_finops_ui()
 
     def hideEvent(self, event):
         super().hideEvent(event)
@@ -1897,6 +1993,10 @@ class SettingsFrame(QFrame):
         self.face_rec_toggle.toggled.connect(self.auto_save)
         self.eye_tracking_toggle.toggled.connect(self.auto_save)
         self.gestures_toggle.toggled.connect(self.auto_save)
+        if hasattr(self, "input_daily_budget"):
+            self.input_daily_budget.editingFinished.connect(self.auto_save)
+        if hasattr(self, "input_ide_budget"):
+            self.input_ide_budget.editingFinished.connect(self.auto_save)
 
     def auto_save(self):
         if getattr(self, "_is_loading", False):
@@ -2700,6 +2800,78 @@ class SettingsFrame(QFrame):
         self.btn_ide_bridge_copy.setText("СКОПИРОВАНО ✓")
         QTimer.singleShot(1800, lambda: self.btn_ide_bridge_copy.setText("КОПИРОВАТЬ"))
 
+    def refresh_finops_ui(self):
+        if not hasattr(self, "lbl_finops_today"):
+            return
+        try:
+            from services.usage_tracker import get_usage_tracker
+            stats = get_usage_tracker().get_stats()
+        except Exception:
+            return
+
+        today = stats.get("today", {})
+        month = stats.get("month_30d", {})
+        sess = stats.get("session", {})
+        ide_sess = stats.get("ide_session", {})
+        by_src_30d = stats.get("by_source_30d", {})
+
+        today_cost = float(today.get("cost_rub", 0.0) or 0.0)
+        today_k = float(today.get("total_tokens", 0) or 0) / 1000.0
+        today_cache = float(today.get("cache_hit_pct", 0.0) or 0.0)
+        self.lbl_finops_today.setText(
+            f"Сегодня: {today_cost:.2f} ₽ · {today_k:.1f} тыс. ток. (кэш {today_cache:.1f}%)"
+        )
+
+        month_cost = float(month.get("cost_rub", 0.0) or 0.0)
+        ide_src = by_src_30d.get("ide_bridge")
+        akira_src = by_src_30d.get("akira")
+        ide_month = float(ide_src.get("cost_rub", 0.0) if isinstance(ide_src, dict) else (ide_src or 0.0))
+        akira_month = float(akira_src.get("cost_rub", 0.0) if isinstance(akira_src, dict) else (akira_src or 0.0))
+        self.lbl_finops_month.setText(
+            f"За 30 дней: {month_cost:.2f} ₽ · IDE Bridge: {ide_month:.2f} ₽ | Акира: {akira_month:.2f} ₽"
+        )
+
+        sess_cost = float(sess.get("cost_rub", 0.0) or 0.0)
+        ide_sess_cost = float(ide_sess.get("cost_rub", 0.0) or 0.0)
+        bypass_tag = " · [разблокировано]" if stats.get("daily_bypass_active") else ""
+        self.lbl_finops_session.setText(
+            f"Сессия: {sess_cost:.2f} ₽ | IDE: {ide_sess_cost:.2f} ₽{bypass_tag}"
+        )
+
+        alert_text = str(stats.get("last_budget_alert") or "").strip()
+        if alert_text:
+            self.lbl_finops_alert.setText(alert_text)
+            self.lbl_finops_alert.show()
+            if hasattr(self, "btn_finops_continue"):
+                self.btn_finops_continue.show()
+        else:
+            self.lbl_finops_alert.hide()
+            if hasattr(self, "btn_finops_continue"):
+                self.btn_finops_continue.hide()
+
+        active_col, idle_col = self._get_status_colors()
+        self.lbl_finops_today.setStyleSheet(f"color: {active_col};")
+        self.lbl_finops_month.setStyleSheet(f"color: {idle_col};")
+        self.lbl_finops_session.setStyleSheet(f"color: {idle_col};")
+
+    def _on_finops_reset_session_clicked(self):
+        try:
+            from services.usage_tracker import get_usage_tracker
+            get_usage_tracker().reset_session_counters()
+        except Exception:
+            pass
+        self.refresh_finops_ui()
+
+    def _on_finops_continue_today_clicked(self):
+        try:
+            from services.usage_tracker import get_usage_tracker
+            tracker = get_usage_tracker()
+            tracker.allow_budget_bypass_today()
+            tracker.reset_session_counters()
+        except Exception:
+            pass
+        self.refresh_finops_ui()
+
     def _update_routerai_status_ui(self):
         active_col, idle_col = self._get_status_colors()
         if self.routerai_key:
@@ -2831,6 +3003,7 @@ class SettingsFrame(QFrame):
         self._update_spotify_status_ui()
         self._refresh_voiceprint_ui()
         self._update_update_status_ui()
+        self.refresh_finops_ui()
 
     def _apply_button_styles(self):
         if self.current_theme == "light":
@@ -2875,6 +3048,7 @@ class SettingsFrame(QFrame):
                 self.btn_routerai_auth, self.btn_gigachat_auth, self.btn_ide_bridge_copy,
                 self.btn_ya_auth, self.btn_ya_iot_auth, self.btn_spotify_auth,
                 self.btn_portrait_clear, self.btn_portrait_save_summary, self.btn_portrait_add_fact,
+                self.btn_finops_continue,
             ]
             for btn in action_buttons:
                 btn.setStyleSheet(action_css)
@@ -2883,6 +3057,7 @@ class SettingsFrame(QFrame):
                 self.btn_add_friend, self.btn_add_face, self.btn_preview_alarm,
                 self.btn_choose_custom_alarm, self.btn_portrait_refresh,
                 self.btn_portrait_edit_summary, self.btn_portrait_cancel_summary,
+                self.btn_finops_reset_session, self.btn_finops_refresh,
             ]
             for btn in secondary_buttons:
                 btn.setStyleSheet(secondary_css)
@@ -2932,6 +3107,7 @@ class SettingsFrame(QFrame):
                 self.btn_routerai_auth, self.btn_gigachat_auth, self.btn_ide_bridge_copy,
                 self.btn_ya_auth, self.btn_ya_iot_auth, self.btn_spotify_auth,
                 self.btn_portrait_clear, self.btn_portrait_save_summary, self.btn_portrait_add_fact,
+                self.btn_finops_continue,
             ]
             for btn in action_buttons:
                 btn.setStyleSheet(action_css)
@@ -2940,6 +3116,7 @@ class SettingsFrame(QFrame):
                 self.btn_add_friend, self.btn_add_face, self.btn_preview_alarm,
                 self.btn_choose_custom_alarm, self.btn_portrait_refresh,
                 self.btn_portrait_edit_summary, self.btn_portrait_cancel_summary,
+                self.btn_finops_reset_session, self.btn_finops_refresh,
             ]
             for btn in secondary_buttons:
                 btn.setStyleSheet(secondary_css)
@@ -3053,6 +3230,18 @@ class SettingsFrame(QFrame):
         self.update_ide_bridge_status_ui()
         self.refresh_portrait_ui(reload_disk=True)
 
+        if hasattr(self, "input_daily_budget"):
+            daily_val = cfg.get("daily_budget_limit_rub", 50.0)
+            self.input_daily_budget.blockSignals(True)
+            self.input_daily_budget.setText(f"{float(daily_val):g}" if daily_val is not None else "50")
+            self.input_daily_budget.blockSignals(False)
+        if hasattr(self, "input_ide_budget"):
+            ide_val = cfg.get("ide_session_limit_rub", 25.0)
+            self.input_ide_budget.blockSignals(True)
+            self.input_ide_budget.setText(f"{float(ide_val):g}" if ide_val is not None else "25")
+            self.input_ide_budget.blockSignals(False)
+        self.refresh_finops_ui()
+
         self.yandex_music_token = api_keys.get("yandex_music_token", "")
         self._update_yandex_status_ui()
 
@@ -3118,6 +3307,19 @@ class SettingsFrame(QFrame):
         config_data["work_apps"] = self.work_apps
         config_data["rest_apps"] = self.rest_apps
 
+        if hasattr(self, "input_daily_budget"):
+            raw_daily = self.input_daily_budget.text().replace(",", ".").strip()
+            try:
+                config_data["daily_budget_limit_rub"] = max(0.0, float(raw_daily)) if raw_daily else 0.0
+            except ValueError:
+                config_data["daily_budget_limit_rub"] = 50.0
+        if hasattr(self, "input_ide_budget"):
+            raw_ide = self.input_ide_budget.text().replace(",", ".").strip()
+            try:
+                config_data["ide_session_limit_rub"] = max(0.0, float(raw_ide)) if raw_ide else 0.0
+            except ValueError:
+                config_data["ide_session_limit_rub"] = 25.0
+
         config_data["api_keys"]["routerai"] = self.routerai_key
         if not self.routerai_key:
             config_data["api_keys"]["openrouter"] = ""
@@ -3146,6 +3348,7 @@ class SettingsFrame(QFrame):
         try:
             save_config(config_data)
             self._update_telegram_cloud_status_ui()
+            self.refresh_finops_ui()
             if config_data.get("api_keys", {}).get("telegram_admin_id"):
                 from services.telegram.telegram_bot import sync_cloud_profile_to_server
                 sync_cloud_profile_to_server(config_data)

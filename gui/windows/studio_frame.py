@@ -3140,6 +3140,7 @@ class StudioHistoryDrawer(QFrame):
         self.update_drawer_style()
 
     def refresh_sessions(self, sessions: list, active_id: int):
+        self.randomize_new_chat_text()
         sig = [
             (s.get("id"), s.get("title"), s.get("model"), s.get("updated_at"), s.get("msg_count"))
             for s in (sessions or [])
@@ -3149,7 +3150,6 @@ class StudioHistoryDrawer(QFrame):
             return
         self._last_sessions_sig = sig
 
-        self.randomize_new_chat_text()
         self.list_container.setUpdatesEnabled(False)
         try:
             self.card_widgets.clear()
