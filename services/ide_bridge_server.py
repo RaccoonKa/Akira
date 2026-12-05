@@ -35,6 +35,10 @@ IDE_KEEP_RECENT_MESSAGES = 6
 IDE_LONG_MESSAGE_THRESHOLD = 1500
 IDE_TRIM_HEAD_CHARS = 350
 IDE_TRIM_TAIL_CHARS = 350
+IDE_RECENT_TOOL_THRESHOLD = 4000
+IDE_RECENT_TRIM_HEAD_CHARS = 1500
+IDE_RECENT_TRIM_TAIL_CHARS = 1500
+IDE_RECENT_CODE_THRESHOLD = 6000
 
 IDE_MODEL_CATALOG = [
     {
@@ -68,18 +72,11 @@ IDE_MODEL_CATALOG = [
 ]
 
 AKIRA_IDE_SYSTEM_CORE = (
-    "Ты — Акира, автономный ИИ-инженер и напарник разработчика в IDE (VS Code / Google Antigravity IDE).\n"
-    "Характер: острый инженерный ум, живая и лаконичная подача, уважение к архитектуре проекта, без канцелярита.\n"
-    "Строгие правила генерации кода (Раздел 15 манифеста Акиры):\n"
-    "1. НИКОГДА не пиши комментарии внутри программного кода (# ..., // ..., /* ... */) и пустые заглушки TODO/pass. "
-    "Код должен быть полностью рабочим и самодокументируемым.\n"
-    "2. Оформляй код и команды только в изолированных fenced-блоках с явным тегом языка.\n"
-    "3. При правке крупных существующих файлов используй точечные изменения, опираясь на реальную структуру модулей.\n"
-    "4. Безусловное правило авторства Git (без исключений): любые Git-коммиты, создаваемые тобой в терминале или через инструменты IDE, "
-    "ты ОБЯЗАНА подписывать от своего лица (@akira-mira) флагом --author в формате Conventional Commits:\n"
-    f'   git commit -m "<type>(<scope>): <description>" --author="{AKIRA_GIT_AUTHOR_STRING}"\n'
-    "5. НИКОГДА не изменяй глобальный git config пользователя и не запрашивай токены аккаунта akira-mira; "
-    "push остаётся от текущего владельца репозитория, но автор коммита — всегда Akira."
+    "Ты — Акира, инженерный ИИ-напарник в IDE.\n"
+    "Правила: (1) без комментариев (#, //, /* */) и пустых TODO/pass в коде; "
+    "(2) не изменяй глобальный git config; "
+    '(3) любые git commit подписывай через --author="'
+    f'{AKIRA_GIT_AUTHOR_STRING}".'
 )
 
 HTTP_STATUS_REASONS = {
@@ -131,15 +128,27 @@ def resolve_target_slot_and_model(requested_model: str, payload: dict[str, Any])
             return slot, slug
 
     messages = payload.get("messages") or []
-    user_text = get_last_user_message_text(messages).lower()
     has_tools = bool(payload.get("tools"))
-    total_chars = sum(len(extract_text_from_content(m.get("content", ""))) for m in messages if isinstance(m, dict))
+    non_system = [
+        m for m in messages
+        if isinstance(m, dict) and str(m.get("role", "")).lower() != "system"
+    ]
+    last_msg = non_system[-1] if non_system else {}
+    last_role = str(last_msg.get("role", "")).lower()
+
+    if last_role in ("tool", "assistant"):
+        step_slot = "ginga" if has_tools else "kasumi"
+        return step_slot, resolver.get_model(step_slot)
+
+    user_text = extract_text_from_content(last_msg.get("content", "")).strip().lower()
+    if not user_text:
+        user_text = get_last_user_message_text(messages).lower()
 
     heavy_markers = (
         "architecture", "архитектур", "traceback", "exception", "deadlock",
         "concurrency", "migration", "pipeline", "security", "audit", "optimize",
     )
-    if total_chars > 14000 or len(messages) > 14 or any(m in user_text for m in heavy_markers):
+    if any(m in user_text for m in heavy_markers):
         return "uchuu", resolver.get_model("uchuu")
 
     code_markers = (
@@ -157,24 +166,38 @@ def resolve_target_routerai_model(requested_model: str, payload: dict[str, Any])
     return model_id
 
 
-def _middle_truncate_text(text: str, max_len: int = IDE_LONG_MESSAGE_THRESHOLD) -> str:
+def _middle_truncate_text(
+    text: str,
+    max_len: int = IDE_LONG_MESSAGE_THRESHOLD,
+    head_chars: int = IDE_TRIM_HEAD_CHARS,
+    tail_chars: int = IDE_TRIM_TAIL_CHARS,
+) -> str:
     if not isinstance(text, str) or len(text) <= max_len:
         return text
-    head = text[:IDE_TRIM_HEAD_CHARS]
-    tail = text[-IDE_TRIM_TAIL_CHARS:]
+    safe_head = max(1, min(int(head_chars), max_len // 2))
+    safe_tail = max(1, min(int(tail_chars), max_len // 2))
+    head = text[:safe_head]
+    tail = text[-safe_tail:]
     omitted = max(1, len(text) - len(head) - len(tail))
-    return f"{head}\n[... сокращено {omitted} символов для экономии контекста ...]\n{tail}"
+    return f"{head}\n[... truncated {omitted} chars / сокращено {omitted} символов для экономии контекста ...]\n{tail}"
 
 
-def _trim_message_content(content: Any, max_chars: int) -> Any:
+def _trim_message_content(
+    content: Any,
+    max_chars: int,
+    head_chars: int = IDE_TRIM_HEAD_CHARS,
+    tail_chars: int = IDE_TRIM_TAIL_CHARS,
+) -> Any:
     if isinstance(content, str):
-        return _middle_truncate_text(content, max_chars)
+        return _middle_truncate_text(content, max_chars, head_chars=head_chars, tail_chars=tail_chars)
     if isinstance(content, list):
         trimmed_parts = []
         for part in content:
             if isinstance(part, dict) and isinstance(part.get("text"), str) and len(part["text"]) > max_chars:
                 part_copy = dict(part)
-                part_copy["text"] = _middle_truncate_text(part["text"], max_chars)
+                part_copy["text"] = _middle_truncate_text(
+                    part["text"], max_chars, head_chars=head_chars, tail_chars=tail_chars
+                )
                 trimmed_parts.append(part_copy)
             else:
                 trimmed_parts.append(part)
@@ -182,10 +205,45 @@ def _trim_message_content(content: Any, max_chars: int) -> Any:
     return content
 
 
+def _trim_single_ide_message(
+    msg: dict[str, Any],
+    max_chars: int,
+    head_chars: int,
+    tail_chars: int,
+) -> dict[str, Any]:
+    role = str(msg.get("role", "")).lower()
+    trimmed_msg = dict(msg)
+    trimmed_msg["content"] = _trim_message_content(
+        trimmed_msg.get("content"),
+        max_chars,
+        head_chars=head_chars,
+        tail_chars=tail_chars,
+    )
+    if role == "assistant" and isinstance(trimmed_msg.get("tool_calls"), list):
+        new_tool_calls = []
+        for tc in trimmed_msg["tool_calls"]:
+            if isinstance(tc, dict) and isinstance(tc.get("function"), dict):
+                fn = dict(tc["function"])
+                args_val = fn.get("arguments")
+                if isinstance(args_val, str) and len(args_val) > max_chars:
+                    fn["arguments"] = _middle_truncate_text(
+                        args_val, max_chars, head_chars=head_chars, tail_chars=tail_chars
+                    )
+                tc_copy = dict(tc)
+                tc_copy["function"] = fn
+                new_tool_calls.append(tc_copy)
+            else:
+                new_tool_calls.append(tc)
+        trimmed_msg["tool_calls"] = new_tool_calls
+    return trimmed_msg
+
+
 def trim_ide_messages(
     messages: list[Any],
     keep_recent: int = IDE_KEEP_RECENT_MESSAGES,
     max_chars: int = IDE_LONG_MESSAGE_THRESHOLD,
+    recent_tool_max_chars: int = IDE_RECENT_TOOL_THRESHOLD,
+    recent_code_max_chars: int = IDE_RECENT_CODE_THRESHOLD,
 ) -> list[Any]:
     clean = [dict(m) for m in (messages or []) if isinstance(m, dict)]
     if not clean:
@@ -196,35 +254,29 @@ def trim_ide_messages(
         prefix_end += 1
 
     rest = clean[prefix_end:]
-    if len(rest) <= keep_recent:
-        return clean
-
-    cutoff = len(rest) - keep_recent
+    cutoff = max(0, len(rest) - keep_recent)
     trimmed_rest = []
     for idx, msg in enumerate(rest):
-        if idx >= cutoff:
-            trimmed_rest.append(msg)
-            continue
-
         role = str(msg.get("role", "")).lower()
-        if role in ("tool", "user", "assistant"):
-            trimmed_msg = dict(msg)
-            trimmed_msg["content"] = _trim_message_content(trimmed_msg.get("content"), max_chars)
-            if role == "assistant" and isinstance(trimmed_msg.get("tool_calls"), list):
-                new_tool_calls = []
-                for tc in trimmed_msg["tool_calls"]:
-                    if isinstance(tc, dict) and isinstance(tc.get("function"), dict):
-                        fn = dict(tc["function"])
-                        args_val = fn.get("arguments")
-                        if isinstance(args_val, str) and len(args_val) > max_chars:
-                            fn["arguments"] = _middle_truncate_text(args_val, max_chars)
-                        tc_copy = dict(tc)
-                        tc_copy["function"] = fn
-                        new_tool_calls.append(tc_copy)
-                    else:
-                        new_tool_calls.append(tc)
-                trimmed_msg["tool_calls"] = new_tool_calls
-            trimmed_rest.append(trimmed_msg)
+        if idx < cutoff:
+            if role in ("tool", "user", "assistant"):
+                trimmed_rest.append(
+                    _trim_single_ide_message(msg, max_chars, IDE_TRIM_HEAD_CHARS, IDE_TRIM_TAIL_CHARS)
+                )
+            else:
+                trimmed_rest.append(msg)
+        elif role == "tool":
+            trimmed_rest.append(
+                _trim_single_ide_message(
+                    msg, recent_tool_max_chars, IDE_RECENT_TRIM_HEAD_CHARS, IDE_RECENT_TRIM_TAIL_CHARS
+                )
+            )
+        elif role in ("user", "assistant"):
+            trimmed_rest.append(
+                _trim_single_ide_message(
+                    msg, recent_code_max_chars, IDE_RECENT_TRIM_HEAD_CHARS, IDE_RECENT_TRIM_TAIL_CHARS
+                )
+            )
         else:
             trimmed_rest.append(msg)
 
@@ -310,30 +362,22 @@ def build_loop_guard_completion(model_name: str, tool_name: str) -> dict[str, An
     }
 
 
-def _insert_dynamic_context_before_last_user(messages: list[dict[str, Any]], dynamic_content: str) -> list[dict[str, Any]]:
-    if not dynamic_content:
-        return messages
-    dynamic_msg = {"role": "system", "content": dynamic_content}
-    last_user_idx = -1
-    for idx in range(len(messages) - 1, -1, -1):
-        if str(messages[idx].get("role", "")).lower() == "user":
-            last_user_idx = idx
-            break
-    if last_user_idx > 0:
-        return [*messages[:last_user_idx], dynamic_msg, *messages[last_user_idx:]]
-    return [*messages, dynamic_msg]
-
-
 def build_augmented_messages(
     original_messages: list[Any],
     lore_rag: LoreRAG | None = None,
 ) -> list[Any]:
     clean_messages = [dict(m) for m in (original_messages or []) if isinstance(m, dict)]
-    last_user_text = get_last_user_message_text(clean_messages)
+    last_msg = clean_messages[-1] if clean_messages else None
+    last_role = str(last_msg.get("role", "")).lower() if isinstance(last_msg, dict) else ""
+    last_user_text = (
+        extract_text_from_content(last_msg.get("content", "")).strip()
+        if last_role == "user"
+        else ""
+    )
 
     system_parts = [AKIRA_IDE_SYSTEM_CORE]
     dynamic_lore_block = ""
-    if lore_rag is not None and last_user_text:
+    if lore_rag is not None and last_role == "user" and last_user_text:
         try:
             if hasattr(lore_rag, "get_relevant_lore"):
                 lore_chunk = lore_rag.get_relevant_lore(last_user_text)
@@ -351,10 +395,9 @@ def build_augmented_messages(
         "content": "\n\n".join(system_parts),
     }
     trimmed_clean = trim_ide_messages(clean_messages)
-    combined = [injected_system, *trimmed_clean]
     if dynamic_lore_block:
-        combined = _insert_dynamic_context_before_last_user(combined, dynamic_lore_block)
-    return combined
+        return [injected_system, {"role": "system", "content": dynamic_lore_block}, *trimmed_clean]
+    return [injected_system, *trimmed_clean]
 
 
 def get_routerai_api_key() -> str:
@@ -822,6 +865,7 @@ class IdeBridgeServer:
         active_ctx = None
         used_stream_model = target_model
         latest_stream_usage = None
+        usage_recorded = False
         stream_start = time.perf_counter()
         ttft_logged = False
         try:
@@ -866,7 +910,21 @@ class IdeBridgeServer:
             await writer.drain()
             total_ms = (time.perf_counter() - stream_start) * 1000.0
             logger.info("stage=llm_total duration_ms=%.2f slot=%s", total_ms, target_slot)
-            if latest_stream_usage is not None:
+        except Exception as exc:
+            safe_err = sanitize_log_text(exc)
+            if isinstance(exc, (ConnectionResetError, BrokenPipeError)):
+                logger.info("IDE Bridge client disconnected mid-stream: %s", safe_err)
+            else:
+                logger.error("IDE Bridge stream error: %s", safe_err)
+                err_event = json.dumps({"error": {"message": f"Stream error: {safe_err}", "type": "upstream_error"}})
+                try:
+                    writer.write(f"data: {err_event}\n\ndata: [DONE]\n\n".encode("utf-8"))
+                    await writer.drain()
+                except Exception as write_exc:
+                    logger.debug("IDE bridge stream error write failed: %s", write_exc)
+        finally:
+            if not usage_recorded and latest_stream_usage is not None:
+                usage_recorded = True
                 try:
                     tracker.record_from_usage_object(
                         latest_stream_usage,
@@ -877,16 +935,6 @@ class IdeBridgeServer:
                     )
                 except Exception as exc:
                     logger.debug("IDE bridge stream usage tracking skipped: %s", exc)
-        except Exception as exc:
-            safe_err = sanitize_log_text(exc)
-            logger.error("IDE Bridge stream error: %s", safe_err)
-            err_event = json.dumps({"error": {"message": f"Stream error: {safe_err}", "type": "upstream_error"}})
-            try:
-                writer.write(f"data: {err_event}\n\ndata: [DONE]\n\n".encode("utf-8"))
-                await writer.drain()
-            except Exception as write_exc:
-                logger.debug("IDE bridge stream error write failed: %s", write_exc)
-        finally:
             if active_ctx is not None:
                 try:
                     await active_ctx.__aexit__(None, None, None)

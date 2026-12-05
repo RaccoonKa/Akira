@@ -534,6 +534,76 @@ class TestFinOpsAndContextEngineering(unittest.TestCase):
             self.assertEqual(llm.history[idx]["role"], "user")
             self.assertEqual(llm.history[idx + 1]["role"], "assistant")
 
+    def test_09_ide_recent_giant_tool_trim_and_aborted_stream_usage(self):
+        import json
+
+        giant_recent_tool = "HEAD_LOG_" + ("A" * 12000) + "_TAIL_LOG"
+        msgs = [
+            {"role": "system", "content": AKIRA_IDE_SYSTEM_CORE},
+            {"role": "user", "content": "check logs"},
+            {"role": "tool", "tool_call_id": "t_giant", "content": giant_recent_tool},
+            {"role": "assistant", "content": "done"},
+        ]
+        trimmed = trim_ide_messages(msgs, keep_recent=6)
+        self.assertIn("HEAD_LOG_", trimmed[2]["content"])
+        self.assertIn("_TAIL_LOG", trimmed[2]["content"])
+        self.assertIn("truncated", trimmed[2]["content"])
+        self.assertLess(len(trimmed[2]["content"]), 4500)
+
+        class _AbortedStreamCtx:
+            status_code = 200
+            headers = {"content-type": "text/event-stream"}
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            async def aiter_lines(self):
+                chunk = json.dumps(
+                    {
+                        "id": "cmpl-abort-1",
+                        "object": "chat.completion.chunk",
+                        "choices": [{"index": 0, "delta": {"content": "part"}, "finish_reason": None}],
+                        "usage": {
+                            "prompt_tokens": 900,
+                            "completion_tokens": 150,
+                            "prompt_tokens_details": {"cached_tokens": 300},
+                            "cost": 0.19,
+                        },
+                    }
+                )
+                yield f"data: {chunk}"
+                yield ""
+                raise ConnectionResetError("client closed socket mid-stream")
+
+        srv = IdeBridgeServer(preferred_port=11985, lore_rag=None)
+        try:
+            srv.start(timeout=2.0)
+            with patch("services.ide_bridge_server.get_routerai_api_key", return_value="sk-test"), \
+                    patch("services.ide_bridge_server.get_usage_tracker", return_value=self.tracker), \
+                    patch("services.usage_tracker.load_config", return_value={"daily_budget_limit_rub": 50.0, "ide_session_limit_rub": 25.0}), \
+                    patch.object(srv._http_client, "stream", return_value=_AbortedStreamCtx()):
+                try:
+                    with httpx.stream(
+                        "POST",
+                        f"{srv.base_url}/chat/completions",
+                        json={"model": "akira-ginga", "stream": True, "messages": [{"role": "user", "content": "stream test"}]},
+                        timeout=5.0,
+                    ) as resp:
+                        _ = resp.read()
+                except Exception:
+                    pass
+
+            stats = self.tracker.get_stats()
+            self.assertEqual(stats["today"]["prompt_tokens"], 900)
+            self.assertEqual(stats["today"]["completion_tokens"], 150)
+            self.assertEqual(stats["today"]["cached_tokens"], 300)
+            self.assertAlmostEqual(stats["ide_session"]["cost_rub"], 0.19, places=4)
+        finally:
+            srv.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

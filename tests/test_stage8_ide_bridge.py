@@ -265,6 +265,67 @@ class TestStage8IdeBridge(unittest.TestCase):
         host_win.deleteLater()
         app.processEvents()
 
+    def test_06_no_sticky_uchuu_on_long_tool_chain_and_lore_prefix_cache(self):
+        from services.ide_bridge_server import (
+            AKIRA_IDE_SYSTEM_CORE,
+            build_augmented_messages,
+            resolve_target_routerai_model,
+        )
+
+        long_tool_chain = [
+            {"role": "user", "content": "analyze deadlock architecture and fix bug"},
+        ]
+        for idx in range(16):
+            long_tool_chain.append(
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {"id": f"call_{idx}", "type": "function", "function": {"name": "run", "arguments": "{}"}}
+                    ],
+                }
+            )
+            long_tool_chain.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": f"call_{idx}",
+                    "content": ("X" * 1600) + f" step {idx}",
+                }
+            )
+
+        selected = resolve_target_routerai_model(
+            "akira-auto",
+            {"messages": long_tool_chain, "tools": [{"type": "function"}]},
+        )
+        self.assertEqual(selected, "deepseek/deepseek-v4-pro-0813")
+        self.assertNotEqual(selected, "google/gemini-4-neon")
+
+        class _SpyLore:
+            def __init__(self):
+                self.calls = []
+
+            def get_relevant_lore(self, query: str) -> str:
+                self.calls.append(query)
+                return "Манифест: код без комментариев"
+
+        spy_lore = _SpyLore()
+        aug_tool = build_augmented_messages(long_tool_chain, lore_rag=spy_lore)
+        self.assertEqual(len(spy_lore.calls), 0)
+        self.assertEqual(aug_tool[0]["content"], AKIRA_IDE_SYSTEM_CORE)
+
+        aug_user = build_augmented_messages(
+            [
+                {"role": "system", "content": "IDE ROOT"},
+                {"role": "user", "content": "проверь правило кода"},
+            ],
+            lore_rag=spy_lore,
+        )
+        self.assertEqual(len(spy_lore.calls), 1)
+        self.assertEqual(aug_user[0]["content"], AKIRA_IDE_SYSTEM_CORE)
+        self.assertEqual(aug_user[1]["role"], "system")
+        self.assertIn("Манифест", aug_user[1]["content"])
+        self.assertEqual(aug_user[-1]["role"], "user")
+
 
 if __name__ == "__main__":
     unittest.main()
