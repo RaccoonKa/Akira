@@ -195,16 +195,16 @@
 
 ```bash
 # Windows (Nuitka + WiX .msi)
-.venv\Scripts\python.exe build_nuitka.py
+.venv\Scripts\python.exe build_project\build_nuitka.py
 
 # Linux Mint / Ubuntu (Nuitka + .deb, auto-splits >1.81 GiB assets for GitHub Releases)
-.venv/bin/python build_nuitka.py --platform linux --format deb
+.venv/bin/python build_project/build_nuitka.py --platform linux --format deb
 ```
 
 </details>
 
 > [!NOTE]
-> **Full Documentation (Edition 6.0 / v5.2.0):** Read [`Akira_Documentation.pdf`](Akira_Documentation.pdf) or edit [`Akira_Documentation.docx`](Akira_Documentation.docx) (complete manual covering architecture, Memory v3, IDE Bridge, ModelResolver, Ambient Chatter, Telegram Cloud Sync, Linux/Windows setup, and troubleshooting; Markdown source in [`docs/Akira_Documentation.md`](docs/Akira_Documentation.md)).
+> **Full Documentation (Edition 6.0 / v5.2.0):** Read [`documentation/Akira_Documentation.pdf`](documentation/Akira_Documentation.pdf) or edit [`documentation/Akira_Documentation.docx`](documentation/Akira_Documentation.docx) (complete manual covering architecture, Memory v3, IDE Bridge, ModelResolver, Ambient Chatter, Telegram Cloud Sync, Linux/Windows setup, and troubleshooting; Markdown source in [`docs/Akira_Documentation.md`](docs/Akira_Documentation.md)).
 
 ---
 
