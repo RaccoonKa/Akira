@@ -585,6 +585,95 @@ class TestStage14StudioMediaScrollProactiveSync(unittest.TestCase):
                     host.deleteLater()
                     self.app.processEvents()
 
+    def test_09_drawer_first_open_action_buttons_and_precise_high_fps_timers(self):
+        from PyQt6.QtCore import Qt
+        import core.database.chat_db as cdb
+        import gui.windows.studio_frame as sf_mod
+        from gui.windows.chat_window import ChatFrame, BackgroundFrame, AkiraMicWidget
+        from gui.windows.mini_window import AkiraMiniMicWidget
+        from gui.windows.settings_window import SettingsFrame, SmoothScrollArea as SettingsScroll
+
+        with tempfile.TemporaryDirectory(prefix="akira_drawer_btn_") as tmp, \
+                patch.object(cdb, "get_db_path", return_value=os.path.join(tmp, "drawer.db")):
+            test_db = cdb.StudioChatDatabase()
+            s1 = test_db.create_session("История Обновлений Приложения Длинная Строка", "hikari")
+            s2 = test_db.create_session("Совместная разработка проектов", "hikari")
+            s3 = test_db.create_session("Чат", "kasumi")
+
+            class _FakeMain:
+                command_parser = None
+
+            with patch("gui.windows.studio_frame.studio_db", test_db):
+                frame = sf_mod.StudioFrame(main_window=_FakeMain())
+                media = sf_mod.ImageMediaCard(state="loading", max_width=400)
+                audio = sf_mod.AudioMediaCard(state="loading", max_width=400)
+                mic = AkiraMicWidget()
+                bg = BackgroundFrame()
+                chat_panel = ChatFrame()
+                settings_scroll = SettingsScroll()
+                settings_panel = SettingsFrame()
+                mini_mic = AkiraMiniMicWidget()
+                try:
+                    frame.resize(900, 680)
+                    frame.show()
+                    chat_panel.show()
+                    settings_panel.show()
+                    self.app.processEvents()
+
+                    frame.open_drawer()
+                    self.app.processEvents()
+
+                    vp_w = frame.drawer.scroll.viewport().width()
+                    self.assertGreater(vp_w, 200)
+                    self.assertLessEqual(frame.drawer.list_container.width(), vp_w)
+
+                    for sid in (s1, s2, s3):
+                        card = frame.drawer.card_widgets[sid]
+                        self.assertLessEqual(card.width(), vp_w)
+                        eb = card.edit_btn.geometry()
+                        db = card.del_btn.geometry()
+                        self.assertTrue(card.edit_btn.isVisible())
+                        self.assertTrue(card.del_btn.isVisible())
+                        self.assertLess(eb.right(), db.left())
+                        self.assertLessEqual(db.right(), card.width() - 1)
+
+                    timers = [
+                        frame.anim_timer,
+                        frame.drawer.scroll._timer,
+                        frame.thinking_status._shimmer_timer,
+                        media._anim_timer,
+                        audio._anim_timer,
+                        mic.timer,
+                        bg.timer,
+                        chat_panel.timer,
+                        chat_panel.thinking_label._shimmer_timer,
+                        settings_panel.timer,
+                        settings_scroll._timer,
+                        mini_mic.timer,
+                    ]
+                    for t in timers:
+                        self.assertEqual(t.timerType(), Qt.TimerType.PreciseTimer)
+                        self.assertLessEqual(t.interval(), 9)
+                finally:
+                    media._anim_timer.stop()
+                    audio._anim_timer.stop()
+                    frame.anim_timer.stop()
+                    mic.timer.stop()
+                    bg.timer.stop()
+                    chat_panel.timer.stop()
+                    settings_panel.timer.stop()
+                    mini_mic.timer.stop()
+                    frame.close()
+                    media.close()
+                    audio.close()
+                    mic.close()
+                    bg.close()
+                    chat_panel.close()
+                    settings_panel.close()
+                    settings_scroll.close()
+                    mini_mic.close()
+                    self.app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

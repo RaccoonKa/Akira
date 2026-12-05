@@ -209,13 +209,14 @@ class SmoothScrollArea(QScrollArea):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._current_pos = 0.0
         self._velocity = 0.0
-        self._friction = 0.90
+        self._friction = 0.94
         self._auto_target = None
         self.user_scrolled_up = False
         self._internal_scroll = False
 
         self._timer = QTimer(self)
-        self._timer.setInterval(12)
+        self._timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._timer.setInterval(7)
         self._timer.timeout.connect(self._on_smooth_step)
 
         v_bar = self.verticalScrollBar()
@@ -289,10 +290,10 @@ class SmoothScrollArea(QScrollArea):
         a_delta = event.angleDelta().y()
 
         if p_delta != 0:
-            impulse = -p_delta * 0.22
+            impulse = -p_delta * 0.13
             scrolling_up = p_delta > 0
         elif a_delta != 0:
-            impulse = -(a_delta / 120.0) * 4.5
+            impulse = -(a_delta / 120.0) * 2.65
             scrolling_up = a_delta > 0
         else:
             super().wheelEvent(event)
@@ -310,7 +311,7 @@ class SmoothScrollArea(QScrollArea):
             self._velocity = 0.0
 
         self._velocity += impulse
-        self._velocity = max(-18.0, min(18.0, self._velocity))
+        self._velocity = max(-12.0, min(12.0, self._velocity))
 
         if not self._timer.isActive():
             self._timer.start()
@@ -339,7 +340,7 @@ class SmoothScrollArea(QScrollArea):
                 self._auto_target = None
                 self._timer.stop()
                 return
-            self._current_pos += diff * 0.18
+            self._current_pos += diff * 0.16
             self._internal_scroll = True
             try:
                 v_bar.setValue(int(round(self._current_pos)))
@@ -369,7 +370,7 @@ class SmoothScrollArea(QScrollArea):
         elif vel_before < 0 and max_val > 0 and (max_val - self._current_pos) > self.BOTTOM_STICK_THRESHOLD:
             self.user_scrolled_up = True
 
-        if abs(self._velocity) < 0.2:
+        if abs(self._velocity) < 0.12:
             self._velocity = 0.0
             self._timer.stop()
             if max_val > 0 and self.is_near_bottom():
@@ -697,15 +698,16 @@ class ImageMediaCard(QFrame):
             })
 
         self._anim_timer = QTimer(self)
-        self._anim_timer.setInterval(16)
+        self._anim_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._anim_timer.setInterval(8)
         self._anim_timer.timeout.connect(self._on_loading_tick)
         self._anim_timer.start()
 
     def _on_loading_tick(self):
         for p in self._particles:
-            p["x"] = (p["x"] + p["vx"]) % 1.0
-            p["y"] = (p["y"] + p["vy"]) % 1.0
-        self._shimmer_phase = (self._shimmer_phase + 0.016) % 2.5
+            p["x"] = (p["x"] + p["vx"] * 0.5) % 1.0
+            p["y"] = (p["y"] + p["vy"] * 0.5) % 1.0
+        self._shimmer_phase = (self._shimmer_phase + 0.008) % 2.5
         self.update()
 
     def reveal_image(self, file_path: str):
@@ -1047,12 +1049,13 @@ class AudioMediaCard(QFrame):
         self.time_lbl.hide()
 
         self._anim_timer = QTimer(self)
-        self._anim_timer.setInterval(16)
+        self._anim_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._anim_timer.setInterval(8)
         self._anim_timer.timeout.connect(self._on_eq_tick)
         self._anim_timer.start()
 
     def _on_eq_tick(self):
-        self._eq_phase += 0.09
+        self._eq_phase += 0.045
         self.update()
 
     def _init_ready(self):
@@ -1797,12 +1800,13 @@ class StudioThinkingLabel(QWidget):
         # Непрерывный переливающийся бегающий шиммер букв
         self._shimmer_phase = 0.0
         self._shimmer_timer = QTimer(self)
-        self._shimmer_timer.setInterval(24)
+        self._shimmer_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._shimmer_timer.setInterval(7)
         self._shimmer_timer.timeout.connect(self._on_shimmer_tick)
         self.hide()
 
     def _on_shimmer_tick(self):
-        self._shimmer_phase = (self._shimmer_phase + 0.013) % 1.0
+        self._shimmer_phase = (self._shimmer_phase + 0.004) % 1.0
         if self.isVisible():
             self.update()
 
@@ -2713,7 +2717,8 @@ class ElidedLabel(QLabel):
         super().__init__(text, parent)
         self._full_text = text
         self._text_color = None
-        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
         self.setToolTip(text)
 
     def setText(self, text: str):
@@ -2733,7 +2738,7 @@ class ElidedLabel(QLabel):
         return QSize(m.horizontalAdvance(self._full_text), m.height())
 
     def minimumSizeHint(self) -> QSize:
-        return QSize(20, QFontMetrics(self.font()).height())
+        return QSize(16, QFontMetrics(self.font()).height())
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -2770,6 +2775,7 @@ class HistorySessionCard(QFrame):
         self._raw_title = session_data.get("title", "Новый диалог")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(58)
+        self.setMinimumWidth(0)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(10, 6, 8, 6)
@@ -2780,7 +2786,12 @@ class HistorySessionCard(QFrame):
         self.indicator.setFixedHeight(34)
         layout.addWidget(self.indicator)
 
-        text_col = QVBoxLayout()
+        text_container = QWidget()
+        text_container.setMinimumWidth(0)
+        text_container.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        text_container.setStyleSheet("background: transparent; border: none;")
+
+        text_col = QVBoxLayout(text_container)
         text_col.setContentsMargins(0, 0, 0, 0)
         text_col.setSpacing(2)
 
@@ -2802,6 +2813,8 @@ class HistorySessionCard(QFrame):
         self.title_edit.setFont(QFont(self.font_family, 11))
         self.title_edit.setFrame(False)
         self.title_edit.setMaxLength(60)
+        self.title_edit.setMinimumWidth(0)
+        self.title_edit.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.title_edit.hide()
         self.title_edit.returnPressed.connect(self._commit_editing)
         self.title_edit.installEventFilter(self)
@@ -2818,9 +2831,10 @@ class HistorySessionCard(QFrame):
 
         self.sub_lbl = QLabel(f"{time_display} • {model_name}")
         self.sub_lbl.setFont(QFont(self.font_family, 9))
+        self.sub_lbl.setMinimumWidth(0)
         text_col.addWidget(self.sub_lbl)
 
-        layout.addLayout(text_col, 1)
+        layout.addWidget(text_container, 1)
 
         self.del_btn = QPushButton("✕")
         self.del_btn.setFixedSize(26, 26)
@@ -3063,6 +3077,7 @@ class StudioHistoryDrawer(QFrame):
         self.scroll.setStyleSheet("background: transparent; border: none;")
 
         self.list_container = QWidget()
+        self.list_container.setMinimumWidth(0)
         self.list_container.setStyleSheet("background: transparent;")
         self.list_layout = QVBoxLayout(self.list_container)
         self.list_layout.setContentsMargins(0, 4, 4, 4)
@@ -3198,7 +3213,11 @@ class StudioHistoryDrawer(QFrame):
                 self.card_widgets[s_id] = card
         finally:
             self.list_container.setUpdatesEnabled(True)
-            self.list_container.adjustSize()
+            vp_w = self.scroll.viewport().width() if self.scroll.viewport() else 0
+            if vp_w > 40:
+                self.list_container.setMaximumWidth(vp_w)
+            self.list_layout.activate()
+            self.list_container.updateGeometry()
 
     def update_active_highlight(self, active_id: int):
         for s_id, card in self.card_widgets.items():
@@ -3247,10 +3266,11 @@ class StudioFrame(QFrame):
         self.cur_h, self.cur_s, self.cur_v = self.palette["neutral"]
         self.target_h, self.target_s, self.target_v = self.palette["neutral"]
 
-        self.aura_speed_mult = 1.0
+        self.aura_speed_mult = 60.0 / 144.0
         self.anim_timer = QTimer(self)
+        self.anim_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.anim_timer.timeout.connect(self._animate_aura)
-        self.anim_timer.start(16)
+        self.anim_timer.start(7)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 8, 14, 10)
@@ -3432,8 +3452,9 @@ class StudioFrame(QFrame):
             return "СВЯТ"
 
     def set_framerate(self, fps: int):
-     self.aura_speed_mult = 60.0 / max(1, fps)
-     self.anim_timer.setInterval(max(1, int(1000 / fps)))
+        safe_fps = max(1, int(fps))
+        self.aura_speed_mult = 60.0 / safe_fps
+        self.anim_timer.setInterval(max(1, round(1000.0 / safe_fps)))
 
     def _animate_aura(self):
         rate = min(1.0, 0.045 * self.aura_speed_mult)
@@ -3488,11 +3509,14 @@ class StudioFrame(QFrame):
     def open_drawer(self):
         self._drawer_anim_seq += 1
         seq = self._drawer_anim_seq
+        self._is_drawer_open = True
+        target_h = max(120, self.height() - 16)
+        self.drawer.setFixedSize(self.DRAWER_TARGET_WIDTH, target_h)
+        if self.drawer.layout() is not None:
+            self.drawer.layout().activate()
+        self._apply_drawer_layout(self._drawer_progress)
         sessions = studio_db.get_sessions()
         self.drawer.refresh_sessions(sessions, self.current_session_id)
-        self._is_drawer_open = True
-        self.drawer.setFixedWidth(self.DRAWER_TARGET_WIDTH)
-        self._apply_drawer_layout(self._drawer_progress)
         self.drawer.show()
         self.drawer.raise_()
         self.drawer.ensurePolished()
@@ -3522,7 +3546,10 @@ class StudioFrame(QFrame):
         p = max(0.0, min(1.0, float(progress)))
         self._drawer_progress = p
         cur_x = int(round(-self.DRAWER_TARGET_WIDTH + (self.DRAWER_TARGET_WIDTH + 8) * p))
-        self.drawer.setGeometry(cur_x, 8, self.DRAWER_TARGET_WIDTH, max(0, self.height() - 16))
+        target_h = max(0, self.height() - 16)
+        if self.drawer.width() != self.DRAWER_TARGET_WIDTH or self.drawer.height() != target_h:
+            self.drawer.setFixedSize(self.DRAWER_TARGET_WIDTH, target_h)
+        self.drawer.move(cur_x, 8)
 
     def _on_drawer_step(self, val):
         self._apply_drawer_layout(float(val))

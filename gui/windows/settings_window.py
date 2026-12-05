@@ -925,9 +925,11 @@ class SmoothScrollArea(QScrollArea):
         self._target_pos = None
         self._current_pos = 0.0
         self._velocity = 0.0
-        self._friction = 0.80
+        self._friction = 0.875
+        self._lock_content_width = False
         self._timer = QTimer(self)
-        self._timer.setInterval(12)
+        self._timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._timer.setInterval(7)
         self._timer.timeout.connect(self._on_smooth_step)
 
         v_bar = self.verticalScrollBar()
@@ -956,15 +958,15 @@ class SmoothScrollArea(QScrollArea):
         a_delta = event.angleDelta().y()
 
         if a_delta != 0:
-            impulse = -(a_delta / 120.0) * 6.5
+            impulse = -(a_delta / 120.0) * 3.8
         elif p_delta != 0:
-            impulse = -p_delta * 0.10
+            impulse = -p_delta * 0.06
         else:
             super().wheelEvent(event)
             return
 
         self._velocity += impulse
-        self._velocity = max(-18.0, min(18.0, self._velocity))
+        self._velocity = max(-12.0, min(12.0, self._velocity))
 
         if not self._timer.isActive():
             self._timer.start()
@@ -988,12 +990,14 @@ class SmoothScrollArea(QScrollArea):
 
         v_bar.setValue(int(round(self._current_pos)))
 
-        if abs(self._velocity) < 0.15:
+        if abs(self._velocity) < 0.09:
             self._velocity = 0.0
             self._timer.stop()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        if getattr(self, "_lock_content_width", False):
+            return
         w = self.widget()
         if w is not None and self.viewport() is not None:
             vp_w = self.viewport().width()
@@ -1121,7 +1125,11 @@ class SettingsFrame(QFrame):
         self.custom_font = QFont(self.font_family, 11)
         self.setFont(self.custom_font)
 
+        self.target_fps = 144
+        self.speed_mult = 60.0 / 144.0
         self.timer = QTimer(self)
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.timer.setInterval(7)
         self.timer.timeout.connect(self.animate_border)
 
         self.init_ui()
@@ -2000,11 +2008,18 @@ class SettingsFrame(QFrame):
     def showEvent(self, event):
         super().showEvent(event)
         if hasattr(self, "timer") and not self.timer.isActive():
-            self.timer.start(35)
+            safe_fps = max(1, int(getattr(self, "target_fps", 144)))
+            self.timer.start(max(1, round(1000.0 / safe_fps)))
         if hasattr(self, "refresh_portrait_ui"):
             self.refresh_portrait_ui(reload_disk=True)
         if hasattr(self, "refresh_finops_ui"):
             self.refresh_finops_ui()
+
+    def set_framerate(self, fps: int):
+        safe_fps = max(1, int(fps))
+        self.target_fps = safe_fps
+        self.speed_mult = 60.0 / safe_fps
+        self.timer.setInterval(max(1, round(1000.0 / safe_fps)))
 
     def hideEvent(self, event):
         super().hideEvent(event)
@@ -3426,7 +3441,7 @@ class SettingsFrame(QFrame):
         if self.border_opacity > 0.001:
             if hasattr(self, "cards") and any(c.anim.state() == QVariantAnimation.State.Running for c in self.cards):
                 return
-            self.border_phase += 0.015
+            self.border_phase += 0.015 * getattr(self, "speed_mult", 1.0)
             self.update()
 
     def _refresh_voiceprint_ui(self):
