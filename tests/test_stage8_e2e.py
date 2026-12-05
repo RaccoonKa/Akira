@@ -56,10 +56,10 @@ class TestStage8EndToEndVerification(unittest.TestCase):
             "services.torrent.vlc_player",
             "services.vpn.vpn_manager",
             "services.zapret.zapret",
-            "build_common",
-            "build_linux",
-            "build_win",
-            "build_nuitka",
+            "build_project.build_common",
+            "build_project.build_linux",
+            "build_project.build_win",
+            "build_project.build_nuitka",
         ]
         for mod_name in linux_safe_modules:
             imported = importlib.import_module(mod_name)
@@ -314,7 +314,7 @@ class TestStage8EndToEndVerification(unittest.TestCase):
             "services/vpn/adapters/core_adapter_win.py": {"CoreAdapter"},
             "services/vpn/adapters/gui_adapter_win.py": {"GuiAdapter"},
             "services/zapret/zapret_win.py": {"ZapretManager"},
-            "build_win.py": {"build_nuitka_command_win", "copy_runtime_assets_win", "build_msi", "run_build_win"},
+            "build_project/build_win.py": {"build_nuitka_command_win", "copy_runtime_assets_win", "build_msi", "run_build_win"},
         }
         for rel, required in win_modules_required_symbols.items():
             path = ROOT_DIR / rel

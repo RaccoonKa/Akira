@@ -4,24 +4,44 @@ import os
 import sys
 import time
 
-from build_common import (
-    BASE_DIR,
-    DIST_DIR,
-    MAIN_SCRIPT,
-    OUTPUT_APP_DIR,
-    apply_runtime_patches,
-    clean_distribution,
-    copy_project_resources,
-    copy_site_packages,
-    copy_unittest_stdlib,
-    get_app_version,
-    get_common_nuitka_flags,
-    prepare_dist_folder,
-    resolve_python,
-    run_cmd,
-    step,
-    sync_nuitka_dist_to_output,
-)
+try:
+    from build_project.build_common import (
+        BASE_DIR,
+        DIST_DIR,
+        MAIN_SCRIPT,
+        OUTPUT_APP_DIR,
+        apply_runtime_patches,
+        clean_distribution,
+        copy_project_resources,
+        copy_site_packages,
+        copy_unittest_stdlib,
+        get_app_version,
+        get_common_nuitka_flags,
+        prepare_dist_folder,
+        resolve_python,
+        run_cmd,
+        step,
+        sync_nuitka_dist_to_output,
+    )
+except ImportError:
+    from build_common import (
+        BASE_DIR,
+        DIST_DIR,
+        MAIN_SCRIPT,
+        OUTPUT_APP_DIR,
+        apply_runtime_patches,
+        clean_distribution,
+        copy_project_resources,
+        copy_site_packages,
+        copy_unittest_stdlib,
+        get_app_version,
+        get_common_nuitka_flags,
+        prepare_dist_folder,
+        resolve_python,
+        run_cmd,
+        step,
+        sync_nuitka_dist_to_output,
+    )
 
 ICON_PATH = os.path.join(BASE_DIR, "assets", "icon", "ico", "akira_icon.ico")
 

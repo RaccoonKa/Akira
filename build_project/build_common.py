@@ -7,7 +7,7 @@ import subprocess
 import sys
 import sysconfig
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DIST_DIR = os.path.join(BASE_DIR, "dist")
 OUTPUT_APP_DIR = os.path.join(DIST_DIR, "Akira")
 MAIN_SCRIPT = os.path.join(BASE_DIR, "main.py")
