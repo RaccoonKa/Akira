@@ -11,9 +11,10 @@ import re
 from datetime import datetime
 import requests
 
-from core.logger import get_logger
+from core.logger import get_logger, get_trace_id
 from core.utils.config import get_api_key, load_config, get_user_data_path
 from core.utils.attachments import parse_attached_files
+from services.usage_tracker import get_usage_tracker
 
 logger = get_logger("media_provider")
 
@@ -42,6 +43,37 @@ class MediaProvider:
         os.makedirs(img_dir, exist_ok=True)
         os.makedirs(aud_dir, exist_ok=True)
         return img_dir, aud_dir
+
+    @staticmethod
+    def _check_media_budget(source: str = "studio") -> None:
+        tracker = get_usage_tracker()
+        budget_ok, budget_msg = tracker.check_budget(source=source)
+        if not budget_ok:
+            tracker.notify_budget_alert(budget_msg)
+            raise RuntimeError(budget_msg)
+
+    @staticmethod
+    def _record_media_usage(data: dict, model_slug: str, source: str = "studio") -> None:
+        try:
+            get_usage_tracker().record_from_response_payload(
+                data,
+                source=source,
+                slot="uchuu",
+                model_slug=model_slug,
+                trace_id=get_trace_id(),
+            )
+        except Exception as exc:
+            logger.debug("[MediaProvider] Usage tracking skipped: %s", exc)
+
+    @staticmethod
+    def _extract_http_error_message(resp) -> str:
+        err_msg = resp.text
+        try:
+            err_json = resp.json()
+            err_msg = err_json.get("error", {}).get("message", err_msg)
+        except Exception as parse_err:
+            logger.debug("[MediaProvider] Error JSON decode skipped: %s", parse_err)
+        return str(err_msg)
 
     def _encode_image_file(self, file_path: str) -> str:
         """Кодирует файл изображения в Data URI: data:image/...;base64,..."""
@@ -77,6 +109,8 @@ class MediaProvider:
         if not clean_prompt and not ref_image_path:
             raise ValueError("Опиши, что нарисовать.")
 
+        self._check_media_budget(source="studio")
+
         img_dir, _ = self._get_storage_dirs()
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         target_filename = f"img_{timestamp}.png"
@@ -89,7 +123,6 @@ class MediaProvider:
             "X-Title": "Akira Desktop Studio"
         }
 
-        # 1. Попытка через мультимодальный /chat/completions (нативный для моделей Gemini Nano Banana)
         messages_content = []
         if clean_prompt:
             messages_content.append({"type": "text", "text": clean_prompt})
@@ -107,17 +140,28 @@ class MediaProvider:
         }
 
         chat_url = f"{self.base_url}/chat/completions"
-        try:
-            resp = requests.post(chat_url, headers=headers, json=chat_payload, timeout=90)
-            if resp.status_code == 200:
-                data = resp.json()
-                saved = self._extract_and_save_image(data, target_path)
-                if saved:
-                    return target_path
-        except Exception as e:
-            logger.warning("[MediaProvider Chat Endpoint Warn]: %s, пробую эндпоинт /images...", e)
+        resp = requests.post(chat_url, headers=headers, json=chat_payload, timeout=90)
+        if resp.status_code == 200:
+            data = resp.json()
+            self._record_media_usage(data, IMAGE_MODEL, source="studio")
+            if self._extract_and_save_image(data, target_path):
+                return target_path
+            choices = data.get("choices", []) if isinstance(data, dict) else []
+            refusal_text = ""
+            if choices and isinstance(choices[0], dict):
+                refusal_text = str(choices[0].get("message", {}).get("content", "") or "").strip()
+            if refusal_text:
+                raise RuntimeError(f"Модель не вернула изображение: {refusal_text[:200]}")
+            raise RuntimeError("API вернуло ответ без изображения (возможно, сработал фильтр безопасности).")
 
-        # 2. Фолбек через эндпоинт /images (стандарт OpenAI Images)
+        if resp.status_code not in (400, 404, 405, 501):
+            err_msg = self._extract_http_error_message(resp)
+            raise RuntimeError(f"Ошибка генерации изображения ({resp.status_code}): {err_msg}")
+
+        logger.warning(
+            "[MediaProvider] Chat endpoint returned HTTP %s, falling back to /images.",
+            resp.status_code,
+        )
         images_url = f"{self.base_url}/images"
         images_payload = {
             "model": IMAGE_MODEL,
@@ -127,15 +171,11 @@ class MediaProvider:
         }
         resp = requests.post(images_url, headers=headers, json=images_payload, timeout=90)
         if resp.status_code != 200:
-            err_msg = resp.text
-            try:
-                err_json = resp.json()
-                err_msg = err_json.get("error", {}).get("message", err_msg)
-            except Exception as parse_err:
-                logger.debug("[MediaProvider] Image error JSON decode skipped: %s", parse_err)
+            err_msg = self._extract_http_error_message(resp)
             raise RuntimeError(f"Ошибка генерации изображения ({resp.status_code}): {err_msg}")
 
         data = resp.json()
+        self._record_media_usage(data, IMAGE_MODEL, source="studio")
         saved = self._extract_and_save_image(data, target_path)
         if not saved:
             raise RuntimeError("API не вернуло данных изображения.")
@@ -207,6 +247,8 @@ class MediaProvider:
         if not clean_prompt and not ref_image_path:
             raise ValueError("Опиши стиль, жанр или настроение трека.")
 
+        self._check_media_budget(source="studio")
+
         _, aud_dir = self._get_storage_dirs()
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         target_filename = f"track_{timestamp}.mp3"
@@ -238,15 +280,11 @@ class MediaProvider:
         url = f"{self.base_url}/chat/completions"
         resp = requests.post(url, headers=headers, json=payload, timeout=140)
         if resp.status_code != 200:
-            err_msg = resp.text
-            try:
-                err_json = resp.json()
-                err_msg = err_json.get("error", {}).get("message", err_msg)
-            except Exception as parse_err:
-                logger.debug("[MediaProvider] Music error JSON decode skipped: %s", parse_err)
+            err_msg = self._extract_http_error_message(resp)
             raise RuntimeError(f"Ошибка генерации музыки ({resp.status_code}): {err_msg}")
 
         data = resp.json()
+        self._record_media_usage(data, MUSIC_MODEL, source="studio")
         saved = self._extract_and_save_audio(data, target_path)
         if not saved:
             raise RuntimeError("API не вернуло аудиоданных для трека.")
