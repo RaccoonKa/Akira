@@ -125,7 +125,7 @@
   <g font-family="Inter, Segoe UI, system-ui, -apple-system, sans-serif">
     <rect x="370" y="54" width="388" height="30" rx="15" fill="#facc15" fill-opacity="0.1" stroke="#facc15" stroke-opacity="0.5" stroke-width="1"/>
     <circle cx="390" cy="69" r="4.5" fill="#facc15"/>
-    <text x="406" y="74" fill="#fef08a" font-size="13" font-weight="700" letter-spacing="1.8">AUTONOMOUS DESKTOP AI • v5.2.0</text>
+    <text x="406" y="74" fill="#fef08a" font-size="13" font-weight="700" letter-spacing="1.8">AUTONOMOUS DESKTOP AI • v6.0.0</text>
 
     <text x="368" y="156" fill="url(#titleGrad)" font-size="82" font-weight="900" letter-spacing="10">AKIRA</text>
 

@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/RaccoonKa/Akira/releases"><img src="https://img.shields.io/badge/RELEASE-v5.2.0-facc15?style=for-the-badge&logo=github&logoColor=090b12&labelColor=181c29" alt="Release v5.2.0"/></a>
+  <a href="https://github.com/RaccoonKa/Akira/releases"><img src="https://img.shields.io/badge/RELEASE-v6.0.0-facc15?style=for-the-badge&logo=github&logoColor=090b12&labelColor=181c29" alt="Release v6.0.0"/></a>
   <img src="https://img.shields.io/badge/PYTHON-3.11%20%7C%203.12-fb923c?style=for-the-badge&logo=python&logoColor=white&labelColor=181c29" alt="Python"/>
   <img src="https://img.shields.io/badge/GUI-PyQt6%20Studio-facc15?style=for-the-badge&logo=qt&logoColor=white&labelColor=181c29" alt="PyQt6"/>
   <img src="https://img.shields.io/badge/ONNX-CUDA%20%2B%20DirectML-67e8f9?style=for-the-badge&logo=onnx&logoColor=white&labelColor=181c29" alt="ONNX Runtime"/>
@@ -67,9 +67,9 @@
       <h3>💻 Local IDE Bridge (VS Code &amp; Antigravity IDE)</h3>
       <ul>
         <li><b>OpenAI-Compatible Local Server:</b> Runs on <code>http://127.0.0.1:11435/v1</code> (auto-scans free ports, one-click URL copy in Settings) for <b>Cline</b>, <b>Roo Code</b>, <b>Continue</b>, and <b>Google Antigravity IDE</b>.</li>
-        <li><b>Smart Routing &amp; SSE Streaming:</b> Exposes <code>akira-auto</code> (dynamic router), <code>akira-kasumi</code>, <code>akira-ginga</code>, and <code>akira-uchuu</code> with live streaming and <code>ModelResolver</code> auto-healing.</li>
-        <li><b>Lore-Aware Engineering Persona:</b> Injects Akira's clean-code standards and relevant Lore RAG context directly into IDE agent sessions.</li>
-        <li><b>Explicit Akira Git Authorship:</b> Signs agent-created commits via <code>--author</code> as <b>Akira (@akira-mira)</b> in Conventional Commits format without touching the user's global <code>git config</code>.</li>
+        <li><b>Smart Routing, Caching &amp; Context Trimming:</b> Exposes <code>akira-auto</code> (dynamic router), <code>akira-kasumi</code>, <code>akira-ginga</code>, and <code>akira-uchuu</code> with SSE streaming, <code>ModelResolver</code> auto-healing, prefix-cache-friendly Lore injection, and middle-truncation of older turns.</li>
+        <li><b>Agent Loop Guard &amp; FinOps Budget Guard:</b> Breaks 3-step identical tool-call loops before spending tokens and enforces configurable daily &amp; IDE session budget limits in Settings.</li>
+        <li><b>Lore-Aware Engineering Persona &amp; Git Authorship:</b> Injects Akira's clean-code standards into IDE sessions and signs agent commits as <b>Akira (@akira-mira)</b> via <code>--author</code> without modifying your global <code>git config</code>.</li>
       </ul>
     </td>
   </tr>
@@ -108,6 +108,24 @@
         <li><b>Digital Bible (22 Sections) &amp; Lore RAG:</b> Vector-indexed personality manifesto keeps Akira's tastes, humor, and sovereign identity consistent without hallucinating her backstory.</li>
         <li><b>Interactive Voice Games:</b> Play <i>Cities</i>, <i>Believe or Not</i> trivia, and detective <i>Danetki</i> with LLM refereeing.</li>
         <li><b>Digital Dreams &amp; Holiday Rituals:</b> Generates dreams from real PC activity, celebrates Friday <i>Astral Chill</i> and her birthday (Aug 9), and runs a <b>3-Act New Year Easter Egg</b> (Dec 31 midnight or Jan 1–7) with snowfall, fireworks, chimes, personalized speech, and holiday music fade-in.</li>
+      </ul>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🛡️ FinOps, Security &amp; Observability</h3>
+      <ul>
+        <li><b>Token Cost Tracker &amp; Circuit Breakers:</b> SQLite WAL ledger (<code>usage_stats.db</code>) tracks prompt, cache-hit, completion, and reasoning tokens per source (Chat, Studio, Voice, IDE Bridge, Memory) with a Settings FinOps dashboard and daily/session spending caps.</li>
+        <li><b>OS Keyring Secret Store:</b> Automatically migrates plaintext API keys out of JSON configs into Windows Credential Manager / Linux Secret Service with strict <code>0600</code> local fallback.</li>
+        <li><b>Trace-ID Logging &amp; Redaction:</b> End-to-end <code>trace_id</code> correlation across STT, LLM slots, workers, and IDE Bridge into rotating <code>logs/akira.log</code> files with automatic secret masking.</li>
+      </ul>
+    </td>
+    <td width="50%" valign="top">
+      <h3>🐳 Docker Cloud Hub, Architecture &amp; CI</h3>
+      <ul>
+        <li><b>Dockerized Cloud Hub (<code>akira-hub</code>):</b> Self-hosted Telegram relay &amp; offline cloud chat stack packaged with Docker Compose and persistent SQLite volume storage (<code>/app/data/hub.db</code>).</li>
+        <li><b>Thread-Safe Core &amp; Modular GUI:</b> <code>RLock</code>-protected conversation history, cooperative <code>QThread</code> shutdown without <code>terminate()</code>, and decoupled <code>gui/workers</code> + <code>TrayIpcController</code> layers.</li>
+        <li><b>Sterile Docker CI &amp; Persona Evals:</b> Automated GitHub Actions pipeline with headless <code>Dockerfile.ci</code> test execution, Ruff lint checks, and offline persona/lore regression evaluations.</li>
       </ul>
     </td>
   </tr>
@@ -151,6 +169,7 @@
 | **👁️ Vision &amp; Biometrics** | Face ID (Dlib), MediaPipe Hand Gestures, Eye Fatigue &amp; Blink Tracker, Voiceprint Speaker Verification |
 | **🌐 Network &amp; IoT** | Browsec, Happ GUI, Sota Connect, WireGuard, V2Ray / Xray, Zapret (`winws`), Yandex Smart Home IoT |
 | **💻 IDE, Remote &amp; Storage** | Local OpenAI-Compatible IDE Bridge (`127.0.0.1:11435`), Telegram Hub + Offline Cloud Chat, Dynamic QR Pairing, Structured User Portrait v3 + Open Loops + Chronicle, SQLite Studio DB with FTS5 |
+| **🛡️ FinOps, Security &amp; Ops** | SQLite Token Cost Tracker (`usage_stats.db`), IDE Loop Guard &amp; Context Trimming, OS Keyring Secret Store, Trace-ID Sanitizing Logger, Dockerized `akira-hub`, GitHub Actions Sterile CI (`Dockerfile.ci`) &amp; Ruff |
 
 <p align="center">
   <img src="docs/readme/divider.svg" alt="divider" width="100%"/>
@@ -166,10 +185,10 @@
 <details open>
 <summary><b>🪟 Windows Installation (<code>.msi</code>)</b></summary>
 
-1. Download `Akira-Setup-v5.2.0.msi` from [**GitHub Releases**](https://github.com/RaccoonKa/Akira/releases).
+1. Download `Akira-Setup-v6.0.0.msi` from [**GitHub Releases**](https://github.com/RaccoonKa/Akira/releases).
    - *If the release uses split parts (`.msi.part01`, `.msi.part02`, ...), download all parts into one folder, open `cmd` there, and combine them:*
      ```bat
-     copy /b Akira-Setup-v5.2.0.msi.part* Akira-Setup-v5.2.0.msi
+     copy /b Akira-Setup-v6.0.0.msi.part* Akira-Setup-v6.0.0.msi
      ```
 2. Open the `.msi` file and follow the installer wizard.
 
@@ -178,10 +197,10 @@
 <details open>
 <summary><b>🐧 Linux Mint / Ubuntu / Debian Installation (<code>.deb</code>)</b></summary>
 
-1. Download all `.deb.part*` files (`akira_5.2.0_amd64.deb.part01`, `akira_5.2.0_amd64.deb.part02`, ...) from [**GitHub Releases**](https://github.com/RaccoonKa/Akira/releases) into the same folder.
+1. Download all `.deb.part*` files (`akira_6.0.0_amd64.deb.part01`, `akira_6.0.0_amd64.deb.part02`, ...) from [**GitHub Releases**](https://github.com/RaccoonKa/Akira/releases) into the same folder.
 2. Open a terminal in that folder, merge the parts, and install:
    ```bash
-   cat akira_5.2.0_amd64.deb.part* > akira_5.2.0_amd64.deb && sudo apt install -y ./akira_5.2.0_amd64.deb
+   cat akira_6.0.0_amd64.deb.part* > akira_6.0.0_amd64.deb && sudo apt install -y ./akira_6.0.0_amd64.deb
    ```
 3. To uninstall later (your personal configs and chats in `~/.local/share/Akira` stay intact):
    ```bash
@@ -204,7 +223,7 @@
 </details>
 
 > [!NOTE]
-> **Full Documentation (Edition 6.0 / v5.2.0):** Read [`documentation/Akira_Documentation.pdf`](documentation/Akira_Documentation.pdf) or edit [`documentation/Akira_Documentation.docx`](documentation/Akira_Documentation.docx) (complete manual covering architecture, Memory v3, IDE Bridge, ModelResolver, Ambient Chatter, Telegram Cloud Sync, Linux/Windows setup, and troubleshooting; Markdown source in [`docs/Akira_Documentation.md`](docs/Akira_Documentation.md)).
+> **Full Documentation (Edition 6.0 / v6.0.0):** Read [`documentation/Akira_Documentation.pdf`](documentation/Akira_Documentation.pdf) or edit [`documentation/Akira_Documentation.docx`](documentation/Akira_Documentation.docx) (complete manual covering architecture, Memory v3, IDE Bridge, ModelResolver, Ambient Chatter, Telegram Cloud Sync, Linux/Windows setup, and troubleshooting; Markdown source in [`docs/Akira_Documentation.md`](docs/Akira_Documentation.md)).
 
 ---
 

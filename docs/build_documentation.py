@@ -428,7 +428,7 @@ def configure_document():
     properties.subject = "Архитектура, возможности и настройка цифрового компаньона Akira"
     properties.author = "Akira (актуализация), Светозар (RaccoonKa)"
     properties.keywords = "Akira, AI companion, IDE Bridge, память, Telegram, голосовой ассистент"
-    properties.comments = "Редакция 6.0 для Akira 5.2.0"
+    properties.comments = "Редакция 6.0 для Akira 6.0.0"
     properties.created = datetime(2026, 11, 30, 12, 0, 0)
     properties.modified = datetime(2026, 11, 30, 12, 0, 0)
     return doc
@@ -539,7 +539,7 @@ def add_cover(doc):
 
     paragraph = cell.add_paragraph()
     paragraph.paragraph_format.space_after = Pt(0)
-    run = paragraph.add_run("Редакция 6.0 • Akira v5.2.0 • 30 ноября 2026")
+    run = paragraph.add_run("Редакция 6.0 • Akira v6.0.0 • 30 ноября 2026")
     set_run_fonts(run, size=9.5, color="CBD5E1")
 
     add_table_spacer(doc, 12)
@@ -564,7 +564,7 @@ def add_cover(doc):
     paragraph = doc.add_paragraph()
     paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
     paragraph.paragraph_format.space_after = Pt(0)
-    run = paragraph.add_run("30 ноября 2026 • Akira 5.2.0 • Windows и Linux")
+    run = paragraph.add_run("30 ноября 2026 • Akira 6.0.0 • Windows и Linux")
     set_run_fonts(run, size=8.5, color=MUTED)
     doc.add_page_break()
 
@@ -582,7 +582,7 @@ def add_toc(doc, chapters):
     add_inline_runs(
         paragraph,
         "Руководство описывает архитектуру, функциональные блоки, порядок настройки и полный справочник "
-        "возможностей цифрового компаньона Акира. Материал обновлён под Akira 5.2.0 и редакцию 6.0.",
+        "возможностей цифрового компаньона Акира. Материал обновлён под Akira 6.0.0 и редакцию 6.0.",
         size=9.5,
         color="4B5563",
     )

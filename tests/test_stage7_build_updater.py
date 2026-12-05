@@ -177,7 +177,7 @@ class TestStage7BuildAndUpdater(unittest.TestCase):
             os.chmod(bin_path, 0o755)
 
             # Build real .deb package and inspect with dpkg-deb
-            deb_path = build_linux.build_deb(str(app_dir), str(dist_dir), version_str="5.2.0")
+            deb_path = build_linux.build_deb(str(app_dir), str(dist_dir), version_str="6.0.0")
             self.assertIsNotNone(deb_path)
             self.assertTrue(Path(deb_path).is_file())
 
@@ -198,7 +198,7 @@ class TestStage7BuildAndUpdater(unittest.TestCase):
                 self.assertIn("Icon=/usr/share/icons/hicolor/256x256/apps/akira.png", deb_desktop.read_text(encoding="utf-8"))
 
             # Build portable .tar.gz
-            tar_path = build_linux.build_tarball(str(app_dir), str(dist_dir), version_str="5.2.0")
+            tar_path = build_linux.build_tarball(str(app_dir), str(dist_dir), version_str="6.0.0")
             self.assertTrue(Path(tar_path).is_file())
             with tarfile.open(tar_path, "r:gz") as tf:
                 names = tf.getnames()
@@ -217,17 +217,17 @@ class TestStage7BuildAndUpdater(unittest.TestCase):
             self.assertTrue((appdir_root / "opt" / "Akira" / "Akira").is_file())
 
             with patch("build_project.build_linux.shutil.which", return_value=None):
-                self.assertIsNone(build_linux.build_appimage(str(app_dir), str(dist_dir), "5.2.0"))
+                self.assertIsNone(build_linux.build_appimage(str(app_dir), str(dist_dir), "6.0.0"))
 
     def test_06_updater_crossplatform_selection_and_apply(self):
         from core.utils import updater
 
         assets = [
-            {"name": "Akira-Setup-v5.2.0.msi", "browser_download_url": "https://example.com/Akira-Setup-v5.2.0.msi"},
-            {"name": "Akira-v5.2.0.exe", "browser_download_url": "https://example.com/Akira-v5.2.0.exe"},
-            {"name": "akira_5.2.0_amd64.deb", "browser_download_url": "https://example.com/akira_5.2.0_amd64.deb"},
-            {"name": "Akira-x86_64-v5.2.0.AppImage", "browser_download_url": "https://example.com/Akira-x86_64-v5.2.0.AppImage"},
-            {"name": "Akira-Linux-x86_64-v5.2.0.tar.gz", "browser_download_url": "https://example.com/Akira-Linux-x86_64-v5.2.0.tar.gz"},
+            {"name": "Akira-Setup-v6.0.0.msi", "browser_download_url": "https://example.com/Akira-Setup-v6.0.0.msi"},
+            {"name": "Akira-v6.0.0.exe", "browser_download_url": "https://example.com/Akira-v6.0.0.exe"},
+            {"name": "akira_6.0.0_amd64.deb", "browser_download_url": "https://example.com/akira_6.0.0_amd64.deb"},
+            {"name": "Akira-x86_64-v6.0.0.AppImage", "browser_download_url": "https://example.com/Akira-x86_64-v6.0.0.AppImage"},
+            {"name": "Akira-Linux-x86_64-v6.0.0.tar.gz", "browser_download_url": "https://example.com/Akira-Linux-x86_64-v6.0.0.tar.gz"},
         ]
 
         url_win, name_win = updater.select_release_asset(assets, target_platform="win32")
@@ -315,24 +315,24 @@ class TestStage7BuildAndUpdater(unittest.TestCase):
         from core.utils import updater
 
         with tempfile.TemporaryDirectory(prefix="akira_s7_split_") as tmp:
-            src_file = Path(tmp) / "akira_5.2.0_amd64.deb"
+            src_file = Path(tmp) / "akira_6.0.0_amd64.deb"
             payload = b"ABCD1234" * 100 + b"TAIL"
             src_file.write_bytes(payload)
 
             parts = build_linux.split_file_for_github_release(str(src_file), max_bytes=300)
             self.assertEqual(len(parts), 3)
             self.assertTrue(all(Path(p).is_file() for p in parts))
-            self.assertEqual(Path(parts[0]).name, "akira_5.2.0_amd64.deb.part01")
-            self.assertEqual(Path(parts[2]).name, "akira_5.2.0_amd64.deb.part03")
+            self.assertEqual(Path(parts[0]).name, "akira_6.0.0_amd64.deb.part01")
+            self.assertEqual(Path(parts[2]).name, "akira_6.0.0_amd64.deb.part03")
 
             # Deliberately out-of-order assets from GitHub API
             assets = [
-                {"name": "akira_5.2.0_amd64.deb.part03", "browser_download_url": "https://example.com/p3"},
-                {"name": "akira_5.2.0_amd64.deb.part01", "browser_download_url": "https://example.com/p1"},
-                {"name": "akira_5.2.0_amd64.deb.part02", "browser_download_url": "https://example.com/p2"},
+                {"name": "akira_6.0.0_amd64.deb.part03", "browser_download_url": "https://example.com/p3"},
+                {"name": "akira_6.0.0_amd64.deb.part01", "browser_download_url": "https://example.com/p1"},
+                {"name": "akira_6.0.0_amd64.deb.part02", "browser_download_url": "https://example.com/p2"},
             ]
             joined_url, base_name = updater.select_release_asset(assets, target_platform="linux", in_appimage=False)
-            self.assertEqual(base_name, "akira_5.2.0_amd64.deb")
+            self.assertEqual(base_name, "akira_6.0.0_amd64.deb")
             self.assertEqual(
                 joined_url.splitlines(),
                 ["https://example.com/p1", "https://example.com/p2", "https://example.com/p3"],
