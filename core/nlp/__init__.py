@@ -41,3 +41,12 @@ from core.nlp.speech.asr_corrector import ASRCorrector
 from core.nlp.generative.llm_provider import OpenRouterProvider, GigaChatProvider
 from core.nlp.generative.lore_rag import LoreRAG
 from core.nlp.generative.memory import MemoryManager
+
+__all__ = [
+    "CommandParser",
+    "ASRCorrector",
+    "OpenRouterProvider",
+    "GigaChatProvider",
+    "LoreRAG",
+    "MemoryManager",
+]

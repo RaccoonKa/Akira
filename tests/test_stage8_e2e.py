@@ -414,7 +414,6 @@ class TestStage8EndToEndVerification(unittest.TestCase):
     def test_10_all_gui_dialogs_and_real_main_startup_shutdown(self):
         import json
         from PyQt6.QtWidgets import QApplication
-        from core.database import chat_db as cdb
         from core.utils import config as cfg_mod
         from gui.dialogs.face_manager_dialog import FaceManagerDialog
         from gui.dialogs.gigachat_auth_dialog import GigaChatAuthDialog
