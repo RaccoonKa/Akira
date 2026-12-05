@@ -1,5 +1,6 @@
 from datetime import datetime
 from decimal import Decimal
+import copy
 import os
 import re
 import sqlite3
@@ -15,6 +16,7 @@ logger = get_logger("usage_tracker")
 
 DEFAULT_DAILY_BUDGET_LIMIT_RUB = 50.0
 DEFAULT_IDE_SESSION_LIMIT_RUB = 25.0
+STATS_CACHE_TTL_SECONDS = 3.0
 
 MODEL_FALLBACK_RATES_RUB_PER_1M: tuple[tuple[str, tuple[float, float, float, float]], ...] = (
     ("deepseek-v4.1-flash", (25.0, 6.25, 100.0, 100.0)),
@@ -265,8 +267,25 @@ class UsageTracker:
         self._daily_bypass_date = ""
         self._last_budget_alert_reason = ""
         self._alert_callbacks: list[Callable[[str], None]] = []
+        self._cache_ttl_sec = STATS_CACHE_TTL_SECONDS
+        self._stats_cache_value: dict[str, Any] | None = None
+        self._stats_cache_expires_at = 0.0
+        self._stats_cache_date = ""
+        self._limits_cache_value: tuple[float, float] | None = None
+        self._limits_cache_expires_at = 0.0
         self._init_db()
         self._initialized = True
+
+    def _invalidate_cache_locked(self) -> None:
+        self._stats_cache_value = None
+        self._stats_cache_expires_at = 0.0
+        self._stats_cache_date = ""
+        self._limits_cache_value = None
+        self._limits_cache_expires_at = 0.0
+
+    def invalidate_cache(self) -> None:
+        with self.lock:
+            self._invalidate_cache_locked()
 
     @classmethod
     def clear_instances(cls):
@@ -356,6 +375,7 @@ class UsageTracker:
                     (ts, clean_source, clean_slot, clean_model, p_tok, c_tok, comp_tok, r_tok, cost, clean_trace),
                 )
                 conn.commit()
+                self._invalidate_cache_locked()
                 return int(cursor.lastrowid or 0)
             finally:
                 conn.close()
@@ -470,12 +490,23 @@ class UsageTracker:
         return dt.strftime("%Y-%m-%d")
 
     def get_stats(self, now_ts: float | None = None) -> dict[str, Any]:
+        use_cache = now_ts is None
         now = float(time.time() if now_ts is None else now_ts)
+        today_date = self._local_date_str(now)
         today_start = self._local_midnight_timestamp(now)
         month_start = now - (30.0 * 86400.0)
         akira_sources = ("chat", "studio", "voice", "telegram", "compact", "memory")
 
         with self.lock:
+            now_mono = time.monotonic()
+            if (
+                use_cache
+                and self._stats_cache_value is not None
+                and now_mono < self._stats_cache_expires_at
+                and self._stats_cache_date == today_date
+            ):
+                return copy.deepcopy(self._stats_cache_value)
+
             conn = self._get_connection()
             try:
                 session_bucket = self._query_aggregate_locked(conn, self._session_started_at)
@@ -492,7 +523,7 @@ class UsageTracker:
             finally:
                 conn.close()
 
-            return {
+            stats_result = {
                 "session": session_bucket,
                 "ide_session": ide_session_bucket,
                 "today": today_bucket,
@@ -505,9 +536,14 @@ class UsageTracker:
                     "ide_bridge": month_ide,
                     "akira": month_akira,
                 },
-                "daily_bypass_active": self._daily_bypass_date == self._local_date_str(now),
+                "daily_bypass_active": self._daily_bypass_date == today_date,
                 "last_budget_alert": self._last_budget_alert_reason,
             }
+            if use_cache:
+                self._stats_cache_value = copy.deepcopy(stats_result)
+                self._stats_cache_expires_at = time.monotonic() + float(self._cache_ttl_sec)
+                self._stats_cache_date = today_date
+            return stats_result
 
     def reset_session_counters(self):
         now = time.time()
@@ -515,15 +551,18 @@ class UsageTracker:
             self._session_started_at = now
             self._ide_session_started_at = now
             self._last_budget_alert_reason = ""
+            self._invalidate_cache_locked()
 
     def allow_budget_bypass_today(self):
         with self.lock:
             self._daily_bypass_date = self._local_date_str()
             self._last_budget_alert_reason = ""
+            self._invalidate_cache_locked()
 
     def clear_budget_bypass(self):
         with self.lock:
             self._daily_bypass_date = ""
+            self._invalidate_cache_locked()
 
     def register_budget_alert_callback(self, callback: Callable[[str], None]):
         with self.lock:
@@ -557,13 +596,25 @@ class UsageTracker:
             ide_limit = DEFAULT_IDE_SESSION_LIMIT_RUB
         return max(0.0, daily_limit), max(0.0, ide_limit)
 
+    def _get_cached_budget_limits(self, cfg: dict | None = None) -> tuple[float, float]:
+        if cfg is not None:
+            return self.get_budget_limits(cfg)
+        with self.lock:
+            now_mono = time.monotonic()
+            if self._limits_cache_value is not None and now_mono < self._limits_cache_expires_at:
+                return self._limits_cache_value
+            limits = self.get_budget_limits(None)
+            self._limits_cache_value = limits
+            self._limits_cache_expires_at = time.monotonic() + float(self._cache_ttl_sec)
+            return limits
+
     def check_budget(
         self,
         source: str = "chat",
         cfg: dict | None = None,
         now_ts: float | None = None,
     ) -> tuple[bool, str]:
-        daily_limit, ide_limit = self.get_budget_limits(cfg)
+        daily_limit, ide_limit = self._get_cached_budget_limits(cfg)
         stats = self.get_stats(now_ts=now_ts)
         today_cost = float(stats["today"]["cost_rub"])
         ide_session_cost = float(stats["ide_session"]["cost_rub"])

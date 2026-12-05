@@ -685,6 +685,52 @@ class TestFinOpsAndContextEngineering(unittest.TestCase):
         self.assertIsNone(blocked)
         self.assertEqual(tr_slots, [])
 
+    def test_11_usage_tracker_ttl_cache_and_invalidation_on_record(self):
+        self.tracker.record_usage(
+            source="chat",
+            slot="kasumi",
+            model_slug="deepseek/deepseek-v4.1-flash",
+            prompt_tokens=400,
+            completion_tokens=100,
+            cost_rub=1.25,
+        )
+
+        cfg_loads = {"n": 0}
+
+        def _counting_load():
+            cfg_loads["n"] += 1
+            return {"daily_budget_limit_rub": 50.0, "ide_session_limit_rub": 25.0}
+
+        with patch("services.usage_tracker.load_config", side_effect=_counting_load):
+            ok_first, _ = self.tracker.check_budget(source="chat")
+            self.assertTrue(ok_first)
+            self.assertEqual(cfg_loads["n"], 1)
+
+            with patch.object(
+                self.tracker,
+                "_get_connection",
+                side_effect=AssertionError("DB queried unexpectedly inside TTL window"),
+            ):
+                cached_stats = self.tracker.get_stats()
+                self.assertAlmostEqual(cached_stats["today"]["cost_rub"], 1.25, places=5)
+                ok_cached, _ = self.tracker.check_budget(source="chat")
+                self.assertTrue(ok_cached)
+            self.assertEqual(cfg_loads["n"], 1)
+
+            self.tracker.record_usage(
+                source="chat",
+                slot="kasumi",
+                model_slug="deepseek/deepseek-v4.1-flash",
+                prompt_tokens=200,
+                completion_tokens=50,
+                cost_rub=0.75,
+            )
+            fresh_stats = self.tracker.get_stats()
+            self.assertAlmostEqual(fresh_stats["today"]["cost_rub"], 2.00, places=5)
+            self.tracker._stats_cache_expires_at = time.monotonic() - 1.0
+            expired_stats = self.tracker.get_stats()
+            self.assertAlmostEqual(expired_stats["today"]["cost_rub"], 2.00, places=5)
+
 
 if __name__ == "__main__":
     unittest.main()

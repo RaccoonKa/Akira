@@ -23,6 +23,7 @@ STAGE6_FILES = [
     "gui/components/tray.py",
     "gui/controllers/tray_ipc_controller.py",
     "gui/workers/chat_workers.py",
+    "gui/widgets/chat_widgets.py",
     "gui/styles.py",
     "gui/widgets/code_formatter.py",
     "gui/windows/mini_window.py",
@@ -944,6 +945,64 @@ class TestStage6GuiCrossplatform(unittest.TestCase):
         self.assertIsNone(ctrl.ipc_server)
         self.assertIsNone(win.tray_icon)
         win.close()
+
+    def test_16_no_os_exit_and_chat_widgets_reexported(self):
+        import ast
+        from gui.widgets import chat_widgets as widgets_mod
+        from gui.windows import chat_window as cw_mod
+
+        for cls_name in (
+            "AkiraMicWidget",
+            "AkiraMiniMicWidget",
+            "BackgroundFrame",
+            "ChatFrame",
+            "ChatHistoryFeed",
+            "EmotionHoverButton",
+            "ThinkingLabel",
+        ):
+            self.assertIs(getattr(cw_mod, cls_name), getattr(widgets_mod, cls_name))
+
+        cw_path = ROOT_DIR / "gui" / "windows" / "chat_window.py"
+        cw_text = cw_path.read_text(encoding="utf-8")
+        self.assertLess(len(cw_text.splitlines()), 3500)
+        tree = ast.parse(cw_text)
+        os_exits = [
+            node.lineno
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "_exit"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "os"
+        ]
+        self.assertEqual(os_exits, [])
+
+        class _ExitProbe(cw_mod.MainWindow):
+            def __init__(self):
+                QWidget.__init__(self)
+                self._is_shutting_down = False
+                self.shutdown_called = 0
+
+            def _save_exit_timestamp(self):
+                return None
+
+            def shutdown(self):
+                self._is_shutting_down = True
+                self.shutdown_called += 1
+
+            def stop_new_year_song(self, fade_sec: float = 0.0):
+                return False
+
+        probe = _ExitProbe()
+        with patch.object(self.app, "quit") as m_quit, \
+                patch.object(self.app, "closeAllWindows") as m_close_all, \
+                patch.object(cw_mod.volume_ducker, "force_restore"), \
+                patch.object(cw_mod.activity_tracker, "stop"):
+            probe.exit_app()
+        self.assertEqual(probe.shutdown_called, 1)
+        m_close_all.assert_called_once()
+        m_quit.assert_called_once()
+        probe.close()
 
 
 if __name__ == "__main__":
