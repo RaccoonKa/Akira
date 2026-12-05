@@ -473,6 +473,67 @@ class TestFinOpsAndContextEngineering(unittest.TestCase):
         self.assertAlmostEqual(eval_summary["cost_rub"], expected_total, places=4)
         self.assertTrue(all(abs(r.cost_rub - 0.07) < 1e-6 for r in eval_results))
 
+    def test_08_concurrent_llm_history_access_is_thread_safe(self):
+        import threading
+
+        llm = LLMProvider(max_history=8)
+        llm.active_model = "kasumi"
+        llm.lore_rag = SimpleNamespace(get_relevant_lore=lambda _q: "")
+        llm.memory = SimpleNamespace(
+            get_memory_context=lambda: "",
+            extract_facts_async=lambda *a, **kw: None,
+        )
+        llm.routerai_client = object()
+        llm._routerai_api_key = "sk-concurrent"
+        llm.get_key_status = lambda: (False, True)
+        llm._init_routerai = lambda: (True, "")
+
+        def _fake_slot(_slot, messages, usage_source="chat"):
+            self.assertIsInstance(messages, list)
+            time.sleep(0.01)
+            last_user = next(
+                (m["content"] for m in reversed(messages) if m.get("role") == "user"),
+                "",
+            )
+            return f"Ответ Акиры на: {last_user[:24]}", "deepseek/deepseek-v4.1-flash"
+
+        llm._ask_routerai_slot = _fake_slot
+
+        errors = []
+        barrier = threading.Barrier(6)
+
+        def _worker(idx: int):
+            try:
+                barrier.wait(timeout=3.0)
+                if idx % 3 == 0:
+                    llm.ask(f"Вопрос номер {idx}")
+                elif idx % 3 == 1:
+                    llm.ask_with_context(f"Файл {idx}", "содержимое", file_names=["f.txt"])
+                else:
+                    llm.merge_cloud_history(
+                        [
+                            {"id": idx * 10 + 1, "role": "user", "content": f"Облако {idx}", "created_at": idx * 10 + 1},
+                            {"id": idx * 10 + 2, "role": "assistant", "content": f"Облако-ответ {idx}", "created_at": idx * 10 + 2},
+                        ]
+                    )
+            except Exception as exc:
+                errors.append(exc)
+
+        with patch("core.nlp.generative.llm_provider.get_usage_tracker", return_value=self.tracker):
+            threads = [threading.Thread(target=_worker, args=(i,)) for i in range(6)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=5.0)
+
+        self.assertEqual(errors, [])
+        self.assertLessEqual(len(llm.history), llm.max_history)
+        self.assertGreater(len(llm.history), 0)
+        self.assertEqual(len(llm.history) % 2, 0)
+        for idx in range(0, len(llm.history), 2):
+            self.assertEqual(llm.history[idx]["role"], "user")
+            self.assertEqual(llm.history[idx + 1]["role"], "assistant")
+
 
 if __name__ == "__main__":
     unittest.main()

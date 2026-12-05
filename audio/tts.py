@@ -670,6 +670,7 @@ class TTSThread(QThread):
 
     def stop(self):
         self._stopped = True
+        self.requestInterruption()
         if self._audio_queue:
             try:
                 while not self._audio_queue.empty():

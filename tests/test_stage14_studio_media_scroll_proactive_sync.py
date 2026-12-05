@@ -673,6 +673,80 @@ class TestStage14StudioMediaScrollProactiveSync(unittest.TestCase):
                     mini_mic.close()
                     self.app.processEvents()
 
+    def test_10_cooperative_worker_cancellation_and_safe_shutdown_without_terminate(self):
+        import ast
+        from PyQt6.QtCore import QThread
+        from core.vision.vision_provider import VisionThread
+        from core.utils.updater import DownloaderThread
+        from gui.windows.chat_window import CommandWorker, MainWindow
+        from gui.windows.studio_frame import StudioWorker
+
+        for rel in (
+            "core/vision/vision_provider.py",
+            "services/telegram/telegram_bot.py",
+            "audio/stt.py",
+            "audio/tts.py",
+            "core/utils/updater.py",
+            "gui/windows/chat_window.py",
+            "gui/windows/studio_frame.py",
+        ):
+            tree = ast.parse((ROOT_DIR / rel).read_text(encoding="utf-8"), filename=rel)
+            term_calls = [
+                n.lineno for n in ast.walk(tree)
+                if isinstance(n, ast.Attribute) and n.attr == "terminate"
+            ]
+            self.assertEqual(term_calls, [], f"Forbidden QThread.terminate in {rel}: {term_calls}")
+
+        emitted = []
+
+        class _SlowParser:
+            def process_command(self, text, **_kw):
+                self.called = text
+                return {"chat": "ok"}
+
+        cmd_worker = CommandWorker(_SlowParser(), "привет")
+        cmd_worker.result_ready.connect(lambda res: emitted.append(res))
+        cmd_worker.stop()
+        cmd_worker.run()
+        self.assertEqual(emitted, [])
+
+        studio_worker = StudioWorker(_SlowParser(), "привет")
+        studio_worker.result_ready.connect(lambda res: emitted.append(res))
+        studio_worker.stop()
+        studio_worker.run()
+        self.assertEqual(emitted, [])
+
+        vt = VisionThread()
+        vt.stop()
+        self.assertTrue(vt._stop_event.is_set())
+        self.assertTrue(vt._should_stop())
+
+        dl = DownloaderThread("https://example.invalid/a.bin")
+        dl.stop()
+        self.assertTrue(dl._stop_event.is_set())
+
+        with patch.object(QThread, "terminate", side_effect=AssertionError("terminate must not be called")):
+            stopped_flag = []
+
+            class _FakeWorker(QThread):
+                def __init__(self):
+                    super().__init__()
+                    self._evt = threading.Event()
+
+                def stop(self):
+                    stopped_flag.append("stop")
+                    self._evt.set()
+                    self.requestInterruption()
+
+                def run(self):
+                    self._evt.wait(2.0)
+
+            fw = _FakeWorker()
+            fw.start()
+            MainWindow._stop_worker_cooperatively(fw, stop_method="stop", wait_ms=1000)
+            self.assertEqual(stopped_flag, ["stop"])
+            self.assertFalse(fw.isRunning())
+
 
 if __name__ == "__main__":
     unittest.main()

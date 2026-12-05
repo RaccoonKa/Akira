@@ -2,6 +2,7 @@ import os
 import re
 import math
 import random
+import threading
 from datetime import datetime
 from PyQt6.QtWidgets import (
     QFrame, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
@@ -413,6 +414,14 @@ class StudioWorker(QThread):
         self.attached_file = attached_file
         self.model = model
         self.trace_id = str(trace_id or "").strip() or generate_trace_id()
+        self._stop_event = threading.Event()
+
+    def stop(self):
+        self._stop_event.set()
+        self.requestInterruption()
+
+    def _is_cancelled(self) -> bool:
+        return self._stop_event.is_set() or self.isInterruptionRequested()
 
     def run(self):
         with trace_context(self.trace_id):
@@ -422,13 +431,17 @@ class StudioWorker(QThread):
                 except Exception:
                     pass
 
+            if self._is_cancelled():
+                return
+
             response = self.parser.process_command(
                 self.text,
                 is_voice=False,
                 attached_file=self.attached_file,
                 source="studio"
             )
-            self.result_ready.emit(response)
+            if not self._is_cancelled():
+                self.result_ready.emit(response)
 
 
 class StudioTitleWorker(QThread):
@@ -441,8 +454,18 @@ class StudioTitleWorker(QThread):
         self.session_id = session_id
         self.user_text = user_text
         self.akira_text = akira_text
+        self._stop_event = threading.Event()
+
+    def stop(self):
+        self._stop_event.set()
+        self.requestInterruption()
+
+    def _is_cancelled(self) -> bool:
+        return self._stop_event.is_set() or self.isInterruptionRequested()
 
     def run(self):
+        if self._is_cancelled():
+            return
         prompt = (
             "Сформулируй краткую суть темы диалога на русском языке для заголовка вкладки.\n"
             "ТРЕБОВАНИЯ:\n"
@@ -467,6 +490,8 @@ class StudioTitleWorker(QThread):
                         "google/gemini-2.5-flash-lite"
                     ]
                     for cand in candidate_models:
+                        if self._is_cancelled():
+                            return
                         try:
                             response = llm.routerai_client.chat.completions.create(
                                 model=cand,
@@ -516,7 +541,8 @@ class StudioTitleWorker(QThread):
         if len(clean_title) > 34:
             clean_title = clean_title[:31] + "..."
 
-        self.title_ready.emit(self.session_id, clean_title)
+        if not self._is_cancelled():
+            self.title_ready.emit(self.session_id, clean_title)
 
 
 class StudioMediaWorker(QThread):
@@ -529,19 +555,33 @@ class StudioMediaWorker(QThread):
         self.media_type = media_type
         self.prompt = prompt
         self.attached_file = attached_file
+        self._stop_event = threading.Event()
+
+    def stop(self):
+        self._stop_event.set()
+        self.requestInterruption()
+
+    def _is_cancelled(self) -> bool:
+        return self._stop_event.is_set() or self.isInterruptionRequested()
 
     def run(self):
         try:
+            if self._is_cancelled():
+                return
             if self.media_type == "image":
                 path = media_provider.generate_image(self.prompt, ref_image_path=self.attached_file)
-                self.media_ready.emit("image", path, self.prompt)
+                if not self._is_cancelled():
+                    self.media_ready.emit("image", path, self.prompt)
             elif self.media_type == "music":
                 path = media_provider.generate_music(self.prompt, ref_image_path=self.attached_file)
-                self.media_ready.emit("music", path, self.prompt)
+                if not self._is_cancelled():
+                    self.media_ready.emit("music", path, self.prompt)
             else:
-                self.media_failed.emit(self.media_type, f"Неизвестный тип медиа: {self.media_type}")
+                if not self._is_cancelled():
+                    self.media_failed.emit(self.media_type, f"Неизвестный тип медиа: {self.media_type}")
         except Exception as e:
-            self.media_failed.emit(self.media_type, str(e))
+            if not self._is_cancelled():
+                self.media_failed.emit(self.media_type, str(e))
 
 
 class AudioTrackBar(QWidget):

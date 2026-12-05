@@ -1,3 +1,4 @@
+import threading
 import time
 import cv2
 import numpy as np
@@ -17,6 +18,7 @@ class VisionThread(QThread):
         super().__init__(parent)
         self.camera_index = camera_index
         self.is_running = True
+        self._stop_event = threading.Event()
         self.current_frame = None
 
         self.gesture_detector = None
@@ -44,12 +46,18 @@ class VisionThread(QThread):
         except Exception:
             pass
 
+    def _should_stop(self) -> bool:
+        return (not self.is_running) or self._stop_event.is_set() or self.isInterruptionRequested()
+
+    def _sleep_interruptible(self, seconds: float):
+        self._stop_event.wait(seconds)
+
     def run(self):
         cv2.setNumThreads(2)
         self._update_modules_config()
         cap = None
 
-        while self.is_running:
+        while not self._should_stop():
             if self.frame_counter % 30 == 0:
                 self._update_modules_config()
 
@@ -62,7 +70,7 @@ class VisionThread(QThread):
             if is_akira_busy:
                 if cap is not None and cap.isOpened():
                     cap.read()
-                self.msleep(100)
+                self._sleep_interruptible(0.1)
                 continue
 
             face_rec_enabled = self.cached_modules.get("face_recognition", self.cached_modules.get("vision", False))
@@ -84,7 +92,7 @@ class VisionThread(QThread):
                         self.gesture_detector.detector.close()
                     self.gesture_detector = None
 
-                self.msleep(500)
+                self._sleep_interruptible(0.5)
                 continue
 
             if eye_enabled and self.eye_detector is None:
@@ -116,18 +124,18 @@ class VisionThread(QThread):
                     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
                     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
                 else:
-                    self.msleep(1000)
+                    self._sleep_interruptible(1.0)
                     continue
 
             ret, frame = cap.read()
             if not ret or frame is None or frame.size == 0:
-                self.msleep(60)
+                self._sleep_interruptible(0.06)
                 continue
 
             if self.current_frame is not None and np.array_equal(frame, self.current_frame):
                 self.last_face_found = False
                 self.last_is_owner = False
-                self.msleep(60)
+                self._sleep_interruptible(0.06)
                 continue
 
             self.current_frame = frame.copy()
@@ -199,16 +207,20 @@ class VisionThread(QThread):
                     elif not gesture:
                         self.last_gesture = None
 
-            self.msleep(100)
+            if self._should_stop():
+                break
+
+            self._sleep_interruptible(0.1)
 
         if cap is not None and cap.isOpened():
             cap.release()
 
     def stop(self):
         self.is_running = False
-        if not self.wait(800):
-            self.terminate()
-            self.wait(200)
+        self._stop_event.set()
+        self.requestInterruption()
+        if self.isRunning():
+            self.wait(1500)
 
         if getattr(self, 'gesture_detector', None) is not None:
             if hasattr(self.gesture_detector, 'detector'):
