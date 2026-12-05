@@ -30,7 +30,8 @@ try:
     import soundcard as sc
     if hasattr(sc, "SoundcardRuntimeWarning"):
         _warnings.filterwarnings("ignore", category=sc.SoundcardRuntimeWarning)
-except Exception:
+except Exception as e:
+    logger.debug("soundcard unavailable for STT microphone detection: %s", e)
     sc = None
 
 FAST_PASS_WORDS = {
@@ -150,7 +151,8 @@ class STTThread(QThread):
             up = int(dst_rate) // common
             down = int(src_rate) // common
             return resample_poly(samples, up, down).astype(np.float32)
-        except Exception:
+        except Exception as e:
+            logger.debug("scipy resample fallback to numpy interp: %s", e)
             target_len = max(1, int(round(len(samples) * (dst_rate / float(src_rate)))))
             x_old = np.linspace(0.0, 1.0, num=len(samples), endpoint=False)
             x_new = np.linspace(0.0, 1.0, num=target_len, endpoint=False)
@@ -243,21 +245,21 @@ class STTThread(QThread):
 
         words = clean.split()
         if len(words) <= 8:
-            print(f"[STT Фаст-пас]: Короткая фраза ({len(words)} сл.) -> без задержки", flush=True)
+            logger.debug("[STT Фаст-пас]: Короткая фраза (%s сл.) -> без задержки", len(words))
             return clean
 
         word_set = set(re.findall(r'\w+', clean))
         if word_set & FAST_PASS_WORDS:
-            print(f"[STT Фаст-пас]: Найдено триггер-слово -> без задержки", flush=True)
+            logger.debug("[STT Фаст-пас]: Найдено триггер-слово -> без задержки")
             return clean
 
         if self.corrector is None:
             self.corrector = ASRCorrector()
 
         t0 = time.perf_counter()
-        print(f"[STT]: Запуск корректора на CPU для: '{raw_text}'", flush=True)
+        logger.debug("[STT]: Запуск корректора на CPU для: '%s'", raw_text)
         corrected = self.corrector.correct(raw_text)
-        print(f"[STT]: Корректор отработал за {time.perf_counter() - t0:.2f}с -> '{corrected}'", flush=True)
+        logger.debug("[STT]: Корректор отработал за %.2fс -> '%s'", time.perf_counter() - t0, corrected)
         return corrected
 
     def _get_default_mic_info(self):
@@ -267,14 +269,14 @@ class STTThread(QThread):
                 mic = sc.default_microphone()
                 if mic:
                     return getattr(mic, 'id', None), getattr(mic, 'name', 'Default Microphone')
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("soundcard default microphone probe failed: %s", e)
         try:
             dev = sd.query_devices(kind='input')
             if dev:
                 return f"sd:{dev.get('index', 0)}", dev.get('name', 'Default Microphone')
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("sounddevice default input probe failed: %s", e)
         return None, None
 
     def _is_tts_active(self) -> bool:
@@ -297,8 +299,8 @@ class STTThread(QThread):
                     rate_candidates.append(def_sr)
                 if int(dev.get("max_input_channels") or 1) >= 2:
                     channel_candidates.append(2)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("sounddevice input capabilities query failed: %s", e)
 
         for fallback_sr in (48000, 44100, 32000, 22050):
             if fallback_sr not in rate_candidates:
@@ -320,47 +322,50 @@ class STTThread(QThread):
                     self._stream_channels = ch
                     self._last_stream_error = None
                     if sr != self.samplerate or ch != 1:
-                        print(
-                            f"[STT]: Поток микрофона открыт на {sr} Гц (каналов: {ch}), "
-                            f"ресемплинг -> {self.samplerate} Гц",
-                            flush=True,
+                        logger.info(
+                            "[STT]: Поток микрофона открыт на %s Гц (каналов: %s), ресемплинг -> %s Гц",
+                            sr,
+                            ch,
+                            self.samplerate,
                         )
                     return stream
                 except Exception as e:
+                    logger.debug("STT stream open candidate ch=%s sr=%s failed: %s", ch, sr, e)
                     last_error = e
 
         err_str = str(last_error) if last_error else "неизвестная ошибка"
         if err_str != getattr(self, "_last_stream_error", None):
             self._last_stream_error = err_str
-            print(f"[STT Stream Error]: Не удалось открыть поток микрофона: {err_str}", flush=True)
+            logger.error("[STT Stream Error]: Не удалось открыть поток микрофона: %s", err_str)
         return None
 
     def run(self):
         if _HAS_COM:
             try:
                 CoInitialize()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("STT CoInitialize skipped: %s", e)
 
         try:
             vosk.SetLogLevel(-1)
             model = vosk.Model(self.model_path)
             recognizer = vosk.KaldiRecognizer(model, self.samplerate)
         except Exception as e:
+            logger.error("STT Vosk model load error: %s", e)
             self.error_occurred.emit(f"Ошибка загрузки модели Vosk: {e}")
             if _HAS_COM:
                 try:
                     CoUninitialize()
-                except Exception:
-                    pass
+                except Exception as uninit_err:
+                    logger.debug("STT CoUninitialize skipped after Vosk error: %s", uninit_err)
             return
 
         if not self._running:
             if _HAS_COM:
                 try:
                     CoUninitialize()
-                except Exception:
-                    pass
+                except Exception as uninit_err:
+                    logger.debug("STT CoUninitialize skipped on stop: %s", uninit_err)
             return
 
         current_mic_id, current_mic_name = self._get_default_mic_info()
@@ -399,15 +404,15 @@ class STTThread(QThread):
                             try:
                                 stream.stop()
                                 stream.close()
-                            except Exception:
-                                pass
+                            except Exception as e:
+                                logger.debug("STT stream close during reconnect failed: %s", e)
                             stream = None
 
                         try:
                             sd._terminate()
                             sd._initialize()
-                        except Exception:
-                            pass
+                        except Exception as e:
+                            logger.debug("sounddevice reinit failed: %s", e)
 
                         with self.audio_queue.mutex:
                             self.audio_queue.queue.clear()
@@ -559,13 +564,13 @@ class STTThread(QThread):
                 try:
                     stream.stop()
                     stream.close()
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug("STT stream close in finally skipped: %s", e)
             if _HAS_COM:
                 try:
                     CoUninitialize()
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug("STT CoUninitialize in finally skipped: %s", e)
 
     def stop_thread(self):
         self._running = False
@@ -574,7 +579,7 @@ class STTThread(QThread):
         ym_manager.unduck()
         try:
             self.audio_queue.put_nowait(b"")
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("STT wakeup sentinel skipped: %s", e)
         if self.isRunning():
             self.wait(2000)

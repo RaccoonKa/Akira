@@ -7,8 +7,11 @@ import onnxruntime as ort
 import mediapipe as mp
 from mediapipe.tasks import python
 from mediapipe.tasks.python import vision
+from core.logger import get_logger
 from core.utils.config import get_resource_path
 from core.utils.onnx_runtime import create_onnx_session
+
+logger = get_logger("eye_detector")
 
 
 class EyeDetector:
@@ -48,8 +51,8 @@ class EyeDetector:
                     prefer_gpu=True,
                 )
                 self.input_name = self.session.get_inputs()[0].name
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("EyeDetector ONNX init error: %s", e)
 
         self.history = deque([False] * 5, maxlen=5)
 
@@ -83,8 +86,8 @@ class EyeDetector:
                 min_tracking_confidence=0.5
             )
             self.face_landmarker = vision.FaceLandmarker.create_from_options(options)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("EyeDetector FaceLandmarker init error: %s", e)
 
     def is_ready(self):
         return self.session is not None and self.face_landmarker is not None
@@ -111,7 +114,8 @@ class EyeDetector:
             else:
                 val = float(raw_out[0])
                 return 1.0 - val if val <= 1.0 else 0.0
-        except Exception:
+        except Exception as e:
+            logger.debug("EyeDetector probability inference skipped: %s", e)
             return None
 
     def extract_eye_crop(self, frame_gray, landmarks, indices, w, h):
@@ -146,7 +150,8 @@ class EyeDetector:
 
         try:
             results = self.face_landmarker.detect(mp_image)
-        except Exception:
+        except Exception as e:
+            logger.debug("EyeDetector frame detection failed: %s", e)
             return False, None, 0.0
 
         if not results.face_landmarks:

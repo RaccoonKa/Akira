@@ -4,8 +4,11 @@ import shutil
 import sqlite3
 import threading
 from datetime import datetime
+from core.logger import get_logger
 from core.utils.config import get_user_data_path
 from core.utils.platform_utils import get_default_user_data_dir
+
+logger = get_logger("chat_db")
 
 FTS_STOP_WORDS = frozenset({
     "акира", "аки", "вспомни", "найди", "помнишь", "скажи", "пожалуйста",
@@ -36,8 +39,8 @@ def get_db_path() -> str:
             for suffix in ("-wal", "-shm"):
                 if os.path.exists(old_path + suffix):
                     shutil.move(old_path + suffix, new_path + suffix)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Не удалось перенести studio_chats.db из %s в %s: %s", old_path, new_path, exc)
 
     return new_path
 
@@ -276,7 +279,7 @@ class StudioChatDatabase:
                 )
                 conn.commit()
                 new_id = cursor.lastrowid
-                print(f"[StudioDB] Создан новый диалог #{new_id} ({title})")
+                logger.info("[StudioDB] Создан новый диалог #%s (%s)", new_id, title)
                 return new_id
             finally:
                 conn.close()
@@ -317,7 +320,7 @@ class StudioChatDatabase:
                 cursor.execute("UPDATE sessions SET title = ? WHERE id = ?", (clean_title, session_id))
                 self._sync_fts_session_locked(cursor, session_id)
                 conn.commit()
-                print(f"[StudioDB] Диалог #{session_id} переименован в '{clean_title}'")
+                logger.info("[StudioDB] Диалог #%s переименован в '%s'", session_id, clean_title)
             finally:
                 conn.close()
 
@@ -337,9 +340,9 @@ class StudioChatDatabase:
                 if any(k != v for k, v in id_map.items()) or remaining_count == 0:
                     self._rebuild_fts_index_locked(cursor)
                 if remaining_count == 0:
-                    print(f"[StudioDB] Диалог #{session_id} удалён. Все диалоги очищены, счетчик ID сброшен на 1")
+                    logger.info("[StudioDB] Диалог #%s удалён. Все диалоги очищены, счетчик ID сброшен на 1", session_id)
                 else:
-                    print(f"[StudioDB] Диалог #{session_id} и его история удалены (осталось диалогов: {remaining_count})")
+                    logger.info("[StudioDB] Диалог #%s и его история удалены (осталось диалогов: %s)", session_id, remaining_count)
                 conn.commit()
                 return id_map
             finally:

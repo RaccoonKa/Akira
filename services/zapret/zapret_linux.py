@@ -10,7 +10,10 @@ import subprocess
 import tempfile
 import time
 import psutil
+from core.logger import get_logger
 from core.utils.config import load_config
+
+logger = get_logger("zapret_linux")
 
 
 class ZapretManager:
@@ -118,8 +121,8 @@ class ZapretManager:
                 res = subprocess.run([systemctl, "list-unit-files", "zapret.service"], capture_output=True, text=True, timeout=2.0)
                 if res.returncode == 0 and "zapret.service" in res.stdout:
                     return True
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("systemctl zapret unit check failed: %s", e)
         return False
 
     def is_installed(self) -> bool:
@@ -150,8 +153,8 @@ class ZapretManager:
                 res = subprocess.run([systemctl, "is-active", "--quiet", "zapret"], timeout=2.0)
                 if res.returncode == 0:
                     return True
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("systemctl zapret status check failed: %s", e)
         return False
 
     def _run_pkexec_script(self, script_body: str, timeout: float = 30.0) -> tuple[bool, str]:
@@ -173,6 +176,7 @@ class ZapretManager:
                 err = "Операция отменена пользователем."
             return False, err or f"Код возврата pkexec: {res.returncode}"
         except Exception as e:
+            logger.warning("Zapret pkexec script error: %s", e)
             return False, str(e)
         finally:
             if tmp_script and os.path.exists(tmp_script):

@@ -3,6 +3,9 @@
 import json
 import os
 import numpy as np
+from core.logger import get_logger
+
+logger = get_logger("fast_tokenizer")
 
 
 class FastJsonTokenizer:
@@ -28,8 +31,8 @@ class FastJsonTokenizer:
                 max_len = cfg.get("max_length") or cfg.get("model_max_length")
                 if isinstance(max_len, int) and 0 < max_len < 1_000_000:
                     self.model_max_length = max_len
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("FastJsonTokenizer config parse fallback: %s", e)
 
     def __call__(
         self,
@@ -73,8 +76,8 @@ def load_fast_tokenizer(model_dir: str):
                 tokenizer_json_path,
                 tokenizer_config_path if os.path.exists(tokenizer_config_path) else None,
             )
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("FastJsonTokenizer load fallback to AutoTokenizer: %s", e)
 
     from transformers import AutoTokenizer
 

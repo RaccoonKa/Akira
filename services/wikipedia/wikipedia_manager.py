@@ -1,5 +1,8 @@
 import re
 import requests
+from core.logger import get_logger
+
+logger = get_logger("wikipedia_manager")
 
 
 class WikipediaManager:
@@ -56,6 +59,6 @@ class WikipediaManager:
                         if len(result) > 15:
                             return result
         except Exception as e:
-            print(f"[Wikipedia Error]: {e}")
+            logger.warning("[Wikipedia Error]: %s", e)
 
         return None

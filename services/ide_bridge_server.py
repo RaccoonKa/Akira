@@ -237,7 +237,8 @@ def _normalize_tool_arguments(raw_args: Any) -> str:
     if isinstance(raw_args, dict):
         try:
             return json.dumps(raw_args, sort_keys=True, ensure_ascii=False)
-        except Exception:
+        except Exception as exc:
+            logger.debug("Tool argument dict JSON dump fallback: %s", exc)
             return str(raw_args)
     text = str(raw_args).strip()
     if not text:
@@ -245,7 +246,8 @@ def _normalize_tool_arguments(raw_args: Any) -> str:
     try:
         parsed = json.loads(text)
         return json.dumps(parsed, sort_keys=True, ensure_ascii=False)
-    except Exception:
+    except Exception as exc:
+        logger.debug("Tool argument string JSON parse fallback: %s", exc)
         return text
 
 
@@ -341,8 +343,8 @@ def build_augmented_messages(
                 lore_chunk = lore_rag.search_lore(last_user_text)
                 if lore_chunk:
                     system_parts.append(f"Релевантный контекст из манифеста Акиры:\n{lore_chunk}")
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("IDE bridge LoreRAG lookup skipped: %s", exc)
 
     injected_system = {
         "role": "system",
@@ -412,7 +414,8 @@ class IdeBridgeServer:
             if self._lore_rag is None:
                 try:
                     self._lore_rag = LoreRAG()
-                except Exception:
+                except Exception as exc:
+                    logger.warning("IDE bridge LoreRAG init failed: %s", exc)
                     return None
         return self._lore_rag
 
@@ -455,14 +458,14 @@ class IdeBridgeServer:
             self._server.close()
             try:
                 await self._server.wait_closed()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("IDE bridge server wait_closed failed: %s", exc)
             self._server = None
         if self._http_client is not None:
             try:
                 await self._http_client.aclose()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("IDE bridge http_client aclose failed: %s", exc)
             self._http_client = None
         if self._loop is not None and not self._loop.is_closed():
             self._loop.stop()
@@ -477,6 +480,7 @@ class IdeBridgeServer:
             if self._server is not None and not self._stop_requested:
                 loop.run_forever()
         except Exception as exc:
+            logger.error("IDE bridge event loop error: %s", exc)
             self._last_error = str(exc)
             self._ready_event.set()
         finally:
@@ -486,8 +490,8 @@ class IdeBridgeServer:
                     task.cancel()
                 if pending:
                     loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("IDE bridge task cleanup failed: %s", exc)
             loop.close()
             self._loop = None
 
@@ -559,20 +563,21 @@ class IdeBridgeServer:
 
             await self._dispatch(method, path, body_bytes, writer)
         except Exception as exc:
+            logger.warning("IDE bridge client dispatch error: %s", sanitize_log_text(exc))
             try:
                 await self._send_json(
                     writer,
                     500,
                     {"error": {"message": str(exc), "type": "ide_bridge_error"}},
                 )
-            except Exception:
-                pass
+            except Exception as send_exc:
+                logger.debug("IDE bridge 500 error write failed: %s", send_exc)
         finally:
             try:
                 writer.close()
                 await writer.wait_closed()
-            except Exception:
-                pass
+            except Exception as close_exc:
+                logger.debug("IDE bridge writer close failed: %s", close_exc)
 
     async def _dispatch(
         self,
@@ -626,7 +631,8 @@ class IdeBridgeServer:
     ):
         try:
             payload = json.loads(body_bytes.decode("utf-8")) if body_bytes else {}
-        except Exception:
+        except Exception as exc:
+            logger.debug("IDE bridge invalid JSON request: %s", exc)
             await self._send_json(writer, 400, {"error": {"message": "Invalid JSON body"}})
             return
 
@@ -781,8 +787,8 @@ class IdeBridgeServer:
                         model_slug=str(used_model or target_model),
                         trace_id=get_trace_id(),
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("IDE bridge non-stream usage tracking skipped: %s", exc)
 
             content_type = resp.headers.get("content-type", "application/json; charset=utf-8")
             await self._send_raw(writer, resp.status_code, content_type, resp.content)
@@ -850,8 +856,8 @@ class IdeBridgeServer:
                             chunk_obj = json.loads(raw_data)
                             if isinstance(chunk_obj, dict) and chunk_obj.get("usage"):
                                 latest_stream_usage = chunk_obj.get("usage")
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            logger.debug("IDE bridge stream chunk parse skipped: %s", exc)
                 writer.write((line + "\n").encode("utf-8"))
                 if line == "":
                     await writer.drain()
@@ -869,8 +875,8 @@ class IdeBridgeServer:
                         model_slug=str(used_stream_model or target_model),
                         trace_id=get_trace_id(),
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("IDE bridge stream usage tracking skipped: %s", exc)
         except Exception as exc:
             safe_err = sanitize_log_text(exc)
             logger.error("IDE Bridge stream error: %s", safe_err)
@@ -878,14 +884,14 @@ class IdeBridgeServer:
             try:
                 writer.write(f"data: {err_event}\n\ndata: [DONE]\n\n".encode("utf-8"))
                 await writer.drain()
-            except Exception:
-                pass
+            except Exception as write_exc:
+                logger.debug("IDE bridge stream error write failed: %s", write_exc)
         finally:
             if active_ctx is not None:
                 try:
                     await active_ctx.__aexit__(None, None, None)
-                except Exception:
-                    pass
+                except Exception as ctx_exc:
+                    logger.debug("IDE bridge stream context close failed: %s", ctx_exc)
 
     def _cors_headers(self) -> list[str]:
         return [

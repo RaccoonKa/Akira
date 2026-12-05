@@ -2,6 +2,9 @@
 
 import os
 import sys
+from core.logger import get_logger
+
+logger = get_logger("onnx_runtime")
 
 _GPU_DLLS_PREPARED = False
 
@@ -28,14 +31,15 @@ def prepare_onnx_gpu_env(ort_module=None):
     if ort_module is None:
         try:
             import onnxruntime as ort_module
-        except Exception:
+        except Exception as e:
+            logger.debug("onnxruntime unavailable: %s", e)
             return
 
     try:
         if hasattr(ort_module, "set_default_logger_severity"):
             ort_module.set_default_logger_severity(3)
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug("onnxruntime logger severity setup skipped: %s", e)
 
     if not _has_nvidia_cuda_runtime():
         return
@@ -44,8 +48,8 @@ def prepare_onnx_gpu_env(ort_module=None):
         preload_fn = getattr(ort_module, "preload_dlls", None)
         if callable(preload_fn):
             preload_fn(cuda=True, cudnn=True)
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug("onnxruntime preload_dlls skipped: %s", e)
 
 
 def get_onnx_execution_providers(ort_module=None, platform: str | None = None) -> list[str]:
@@ -93,8 +97,8 @@ def create_onnx_session(
         sess_options.graph_optimization_level = ort_module.GraphOptimizationLevel.ORT_ENABLE_ALL
     try:
         sess_options.log_severity_level = 3
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug("SessionOptions log_severity_level skipped: %s", e)
 
     providers = get_onnx_execution_providers(ort_module) if prefer_gpu else ["CPUExecutionProvider"]
     if providers[0] != "CPUExecutionProvider":
@@ -107,8 +111,8 @@ def create_onnx_session(
             active = list(sess.get_providers() or [])
             if active and active[0] != "CPUExecutionProvider":
                 return sess, active[0]
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("ONNX GPU session fallback to CPU for %s: %s", model_path, e)
 
     cpu_sess = ort_module.InferenceSession(
         str(model_path),

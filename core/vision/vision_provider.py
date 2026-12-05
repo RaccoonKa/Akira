@@ -3,8 +3,11 @@ import time
 import cv2
 import numpy as np
 from PyQt6.QtCore import QThread, pyqtSignal
+from core.logger import get_logger
 from core.utils.config import load_config
 from core.utils.platform_utils import open_video_capture
+
+logger = get_logger("vision_provider")
 
 
 class VisionThread(QThread):
@@ -43,8 +46,8 @@ class VisionThread(QThread):
         try:
             cfg = load_config()
             self.cached_modules = cfg.get("modules", {})
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("VisionThread modules config reload failed: %s", e)
 
     def _should_stop(self) -> bool:
         return (not self.is_running) or self._stop_event.is_set() or self.isInterruptionRequested()
@@ -100,7 +103,7 @@ class VisionThread(QThread):
                     from core.vision.eye_detector import EyeDetector
                     self.eye_detector = EyeDetector()
                 except Exception as e:
-                    print(f"[EyeDetector Init Error]: {e}")
+                    logger.error("[EyeDetector Init Error]: %s", e)
             elif not eye_enabled and self.eye_detector is not None:
                 if hasattr(self.eye_detector, 'detector'):
                     self.eye_detector.detector.close()
@@ -111,7 +114,7 @@ class VisionThread(QThread):
                     from core.vision.gesture_detector import GestureDetector
                     self.gesture_detector = GestureDetector()
                 except Exception as e:
-                    print(f"[GestureDetector Init Error]: {e}")
+                    logger.error("[GestureDetector Init Error]: %s", e)
             elif not gestures_enabled and self.gesture_detector is not None:
                 if hasattr(self.gesture_detector, 'detector'):
                     self.gesture_detector.detector.close()

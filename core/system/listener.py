@@ -3,8 +3,11 @@ import queue
 import json
 import sounddevice as sd
 import vosk
+from core.logger import get_logger
 from core.utils.config import load_config
 from core.nlp.speech.asr_corrector import ASRCorrector
+
+logger = get_logger("listener")
 
 
 class SpeechListener:
@@ -45,14 +48,14 @@ class SpeechListener:
         return False, -1
 
     def listen_loop(self, on_command_detected):
-        print("\n--- Доступные аудиоустройства ---")
+        logger.info("--- Доступные аудиоустройства ---")
         devices = sd.query_devices()
         default_input = sd.default.device[0]
         for idx, dev in enumerate(devices):
             if dev['max_input_channels'] > 0:
                 is_def = " (ПО УМОЛЧАНИЮ)" if idx == default_input else ""
-                print(f"[{idx}] {dev['name']}{is_def}")
-        print("---------------------------------\n")
+                logger.info("[%s] %s%s", idx, dev['name'], is_def)
+        logger.info("---------------------------------")
 
         recognizer = vosk.KaldiRecognizer(self.model, self.samplerate)
 
@@ -64,7 +67,7 @@ class SpeechListener:
                 channels=1,
                 callback=self._audio_callback
         ):
-            print("[INFO]: Vosk запущен! Произнеси 'Акира'...")
+            logger.info("[INFO]: Vosk запущен! Произнеси 'Акира'...")
 
             active_mode = False
 
@@ -78,7 +81,7 @@ class SpeechListener:
                     if not text:
                         continue
 
-                    print(f"[СЛЫШУ]: {text}")
+                    logger.debug("[СЛЫШУ]: %s", text)
 
                     has_wake, wake_idx = self._contains_wake_word(text)
 
@@ -87,15 +90,15 @@ class SpeechListener:
                         raw_command = " ".join(words[wake_idx + 1:]).strip()
                         if raw_command:
                             command = self.corrector.correct(raw_command)
-                            print(f"[КОМАНДА]: {command}")
+                            logger.info("[КОМАНДА]: %s", command)
                             on_command_detected(command)
                             active_mode = False
                         else:
-                            print("[АКТИВАЦИЯ]: Услышала имя! Слушаю команду...")
+                            logger.info("[АКТИВАЦИЯ]: Услышала имя! Слушаю команду...")
                             active_mode = True
                     elif active_mode:
                         command = self.corrector.correct(text)
-                        print(f"[КОМАНДА В АКТИВНОМ РЕЖИМЕ]: {command}")
+                        logger.info("[КОМАНДА В АКТИВНОМ РЕЖИМЕ]: %s", command)
                         on_command_detected(command)
                         active_mode = False
 
@@ -107,7 +110,7 @@ if __name__ == "__main__":
 
     def handle_command(text):
         response = parser.process_command(text)
-        print(f"[ОТВЕТ АКИРЫ]: {response}\n")
+        logger.info("[ОТВЕТ АКИРЫ]: %s", response)
 
     listener = SpeechListener()
     listener.listen_loop(handle_command)

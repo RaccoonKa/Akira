@@ -7,7 +7,10 @@ import sys
 from PyQt6.QtCore import Qt, QPoint
 from PyQt6.QtGui import QFont, QFontDatabase, QGuiApplication
 from PyQt6.QtWidgets import QDialog, QFileDialog, QWidget
+from core.logger import get_logger
 from core.utils.platform_utils import is_wayland
+
+logger = get_logger("ui_helpers")
 
 MONO_CSS_FAMILY = "'JetBrains Mono', 'DejaVu Sans Mono', 'Liberation Mono', 'Noto Sans Mono', 'Ubuntu Mono', 'Consolas', monospace"
 _MONO_CANDIDATES = (
@@ -30,8 +33,8 @@ def get_ui_fallback_font() -> str:
         for fam in _UI_LINUX_CANDIDATES:
             if fam in available:
                 return fam
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug("UI fallback font lookup failed: %s", e)
     return "Sans Serif"
 
 
@@ -49,8 +52,8 @@ def get_monospace_font(point_size: int = 10) -> QFont:
                 font = QFont(fam, point_size)
                 font.setStyleHint(QFont.StyleHint.Monospace)
                 return font
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug("Monospace font lookup failed: %s", e)
 
     font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
     font.setPointSize(point_size)
@@ -69,8 +72,8 @@ def handle_drag_press(widget, event) -> bool:
                 widget.drag_position = QPoint()
                 event.accept()
                 return True
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Wayland startSystemMove failed: %s", e)
     widget.drag_position = event.globalPosition().toPoint() - widget.frameGeometry().topLeft()
     event.accept()
     return True

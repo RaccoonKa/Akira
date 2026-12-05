@@ -77,8 +77,8 @@ def is_creator_key_valid() -> bool:
                 computed_hash = hashlib.sha256(content.encode("utf-8")).hexdigest().lower()
                 if computed_hash in CREATOR_KEY_HASHES or content.lower() in CREATOR_KEY_HASHES:
                     return True
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Creator key read failed (%s): %s", p, e)
     return False
 
 DEFAULT_CONFIG = {
@@ -172,8 +172,8 @@ def get_user_data_path(*subpaths) -> str:
         path = os.path.join(USER_DATA_DIR, *subpaths)
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("Fallback user data dir creation failed (%s): %s", path, e)
     return path
 
 
@@ -250,8 +250,8 @@ def load_config() -> dict:
             with open(CONFIG_FILE, "r", encoding="utf-8") as f:
                 loaded = json.load(f)
                 cfg = _deep_merge(DEFAULT_CONFIG, loaded)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("Failed to load config %s, falling back: %s", CONFIG_FILE, e)
 
     if cfg is None:
         template_file = get_resource_path("personal_data", "configs", "config.template.json")
@@ -262,8 +262,8 @@ def load_config() -> dict:
                     cfg = _deep_merge(DEFAULT_CONFIG, data)
                     sanitized, _ = _strip_and_store_secrets(cfg, delete_empty=False)
                     _write_raw_config_json(sanitized)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("Failed to load template config %s: %s", template_file, e)
 
     if cfg is None:
         cfg = copy.deepcopy(DEFAULT_CONFIG)

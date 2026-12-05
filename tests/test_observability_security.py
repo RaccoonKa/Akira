@@ -1,3 +1,4 @@
+import ast
 import json
 import logging
 import os
@@ -218,6 +219,26 @@ class TestObservabilitySecurityAndEvals(unittest.TestCase):
         code_case = next(c for c in EVAL_CASES if c.case_id == "C01")
         bad_code_hits = evaluate_response(code_case, code_with_comment)
         self.assertTrue(any("comment" in h.lower() for h in bad_code_hits))
+
+    def test_06_no_runtime_print_calls_in_core_services_and_gui(self):
+        project_root = Path(__file__).resolve().parent.parent
+        offenders: list[str] = []
+        for rel_dir in ("core", "services", "gui", "audio"):
+            base_dir = project_root / rel_dir
+            self.assertTrue(base_dir.is_dir(), f"Missing directory: {base_dir}")
+            for py_file in sorted(base_dir.rglob("*.py")):
+                if "__pycache__" in py_file.parts:
+                    continue
+                tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "print":
+                        rel_path = py_file.relative_to(project_root)
+                        offenders.append(f"{rel_path}:{node.lineno}")
+        self.assertEqual(
+            offenders,
+            [],
+            f"Found unmigrated print(...) calls in runtime modules: {offenders}",
+        )
 
 
 if __name__ == "__main__":

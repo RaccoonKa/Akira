@@ -91,8 +91,8 @@ def set_trace_id(trace_id: str | None = None) -> tuple[contextvars.Token, str]:
 def reset_trace_id(token: contextvars.Token) -> None:
     try:
         _trace_id_var.reset(token)
-    except Exception:
-        pass
+    except (ValueError, LookupError, RuntimeError):
+        return
 
 
 @contextlib.contextmanager
@@ -151,8 +151,8 @@ def configure_logging(
             target_logger.removeHandler(existing)
             try:
                 existing.close()
-            except Exception:
-                pass
+            except (OSError, ValueError):
+                existing.stream = None
 
         formatter = SanitizingFormatter(LOG_FORMAT, datefmt=LOG_DATE_FORMAT)
         trace_filter = TraceIdFilter()

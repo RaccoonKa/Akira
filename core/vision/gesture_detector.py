@@ -7,6 +7,9 @@ import math
 import mediapipe as mp
 from mediapipe.tasks import python
 from mediapipe.tasks.python import vision
+from core.logger import get_logger
+
+logger = get_logger("gesture_detector")
 
 
 def get_hand_model_path():
@@ -45,7 +48,7 @@ def get_hand_model_path():
     try:
         urllib.request.urlretrieve(url, model_path)
     except Exception as e:
-        print(f"[MODEL DOWNLOAD ERROR]: {e}")
+        logger.error("[MODEL DOWNLOAD ERROR]: %s", e)
 
     return model_path
 
@@ -120,7 +123,8 @@ class GestureDetector:
             if thumb_up and index_folded and middle_folded and ring_folded and pinky_folded:
                 return "thumbs_up"
 
-        except Exception:
+        except Exception as e:
+            logger.debug("GestureDetector frame detection failed: %s", e)
             return None
 
         return None

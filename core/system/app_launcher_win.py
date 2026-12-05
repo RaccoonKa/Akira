@@ -5,7 +5,10 @@ Windows-реализация AppLauncher (ярлыки .lnk / .url и встро
 import os
 import re
 import difflib
+from core.logger import get_logger
 from core.system.app_launcher_aliases import COMMON_APP_ALIASES
+
+logger = get_logger("app_launcher_win")
 
 
 class AppLauncher:
@@ -103,7 +106,8 @@ class AppLauncher:
             try:
                 os.system(f"start {cmd}")
                 return True, clean_query.title()
-            except Exception:
+            except Exception as e:
+                logger.warning("Builtin app start failed (%s): %s", cmd, e)
                 return False, ""
 
         target_name = self.aliases.get(clean_query, clean_query)
@@ -113,16 +117,16 @@ class AppLauncher:
             try:
                 os.startfile(path)
                 return True, raw_title
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Exact match startfile failed (%s): %s", path, e)
 
         for name, (raw_title, path) in self.apps.items():
             if target_name == name or target_name in name.split():
                 try:
                     os.startfile(path)
                     return True, raw_title
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug("Word match startfile failed (%s): %s", path, e)
 
         candidates = list(self.apps.keys())
         matches = difflib.get_close_matches(target_name, candidates, n=1, cutoff=0.6)
@@ -132,7 +136,7 @@ class AppLauncher:
             try:
                 os.startfile(path)
                 return True, raw_title
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Fuzzy match startfile failed (%s): %s", path, e)
 
         return False, ""

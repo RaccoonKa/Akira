@@ -7,6 +7,9 @@ import os
 import ctypes
 import subprocess
 import webbrowser
+from core.logger import get_logger
+
+logger = get_logger("platform_win")
 
 
 def lock_screen() -> str:
@@ -46,7 +49,8 @@ def open_task_manager() -> str:
 def open_discord() -> str:
     try:
         subprocess.Popen(["cmd", "/c", "start", "discord:"], shell=True)
-    except Exception:
+    except Exception as e:
+        logger.debug("Discord URI launch failed (%s), trying exe fallback", e)
         discord_exe = os.path.expanduser(r"~\AppData\Local\Discord\Update.exe")
         if os.path.exists(discord_exe):
             subprocess.Popen([discord_exe, "--processStart", "Discord.exe"])
@@ -62,7 +66,8 @@ def open_telegram() -> str:
     else:
         try:
             subprocess.Popen(["cmd", "/c", "start", "telegram:"], shell=True)
-        except Exception:
+        except Exception as e:
+            logger.debug("Telegram URI launch failed (%s), opening web client", e)
             webbrowser.open("https://web.telegram.org")
     return "Открываю Телеграм"
 
@@ -77,8 +82,8 @@ def launch_mode_items(apps: list[str]):
         else:
             try:
                 subprocess.Popen(item, shell=True)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("Mode item launch failed (%s): %s", item, e)
 
 
 def get_recycle_bin_info() -> dict:
@@ -99,7 +104,7 @@ def get_recycle_bin_info() -> dict:
             size_mb = round(info.i64Size / (1024 * 1024), 1)
             return {"num_items": int(info.i64NumItems), "size_bytes": int(info.i64Size), "size_mb": size_mb}
     except Exception as e:
-        print(f"[RecycleBin Query Error]: {e}")
+        logger.warning("[RecycleBin Query Error]: %s", e)
     return {"num_items": 0, "size_bytes": 0, "size_mb": 0.0}
 
 
@@ -119,5 +124,6 @@ def empty_recycle_bin() -> dict:
 
         return {"chat": msg, "voice": msg, "emotion": "happy"}
     except Exception as e:
+        logger.warning("Failed to empty recycle bin: %s", e)
         err_msg = f"Не удалось очистить корзину: {e}"
         return {"chat": err_msg, "voice": "Не удалось очистить корзину.", "emotion": "sad"}

@@ -1,6 +1,9 @@
 import requests
 import re
+from core.logger import get_logger
 from core.utils.config import load_config
+
+logger = get_logger("smart_home")
 
 
 class SmartHomeManager:
@@ -43,6 +46,7 @@ class SmartHomeManager:
                 return False, "Неверный или просроченный токен Яндекса"
             return False, f"Ошибка API: {res.status_code}"
         except Exception as e:
+            logger.warning("SmartHome cache update failed: %s", e)
             return False, f"Не удалось связаться с умным домом: {e}"
 
     def _get_stem(self, word: str) -> str:
@@ -180,7 +184,8 @@ class SmartHomeManager:
             if res.status_code == 200:
                 return "Включила!"
             return "Не удалось отправить команду на устройство"
-        except Exception:
+        except Exception as e:
+            logger.warning("SmartHome turn_on request failed: %s", e)
             return "Ошибка связи с умным домом"
 
     def turn_off(self, target_query=""):
@@ -222,7 +227,8 @@ class SmartHomeManager:
             if res.status_code == 200:
                 return "Выключила!"
             return "Не удалось отправить команду на устройство"
-        except Exception:
+        except Exception as e:
+            logger.warning("SmartHome turn_off request failed: %s", e)
             return "Ошибка связи с умным домом"
 
     def set_brightness(self, brightness_val, target_query=""):
@@ -262,7 +268,8 @@ class SmartHomeManager:
             if res.status_code == 200:
                 return f"Яркость {val} процентов"
             return "Не удалось изменить яркость"
-        except Exception:
+        except Exception as e:
+            logger.warning("SmartHome set_brightness request failed: %s", e)
             return "Ошибка связи с умным домом"
 
     def execute_scenario(self, scenario_id, scenario_name=""):
@@ -279,5 +286,6 @@ class SmartHomeManager:
             if res.status_code == 200:
                 return f"Сценарий {scenario_name} запущен" if scenario_name else "Сценарий выполнен"
             return "Не удалось активировать сценарий"
-        except Exception:
+        except Exception as e:
+            logger.warning("SmartHome execute_scenario request failed: %s", e)
             return "Ошибка связи с умным домом"

@@ -2,7 +2,10 @@ import os
 import re
 import shutil
 import subprocess
+from core.logger import get_logger
 from core.utils.platform_utils import get_pyautogui
+
+logger = get_logger("audio_control_linux")
 
 try:
     import pulsectl
@@ -17,7 +20,8 @@ def _run_c(cmd: list[str]) -> subprocess.CompletedProcess | None:
         env = os.environ.copy()
         env["LC_ALL"] = "C"
         return subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=2.0)
-    except Exception:
+    except Exception as e:
+        logger.debug("Audio command failed (%s): %s", cmd, e)
         return None
 
 
@@ -31,8 +35,8 @@ def _change_volume_delta(delta: int) -> bool:
                 target = max(0.0, min(1.0, cur + delta / 100.0))
                 pulse.volume_set_all_chans(sink, target)
                 return True
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("pulsectl delta volume fallback: %s", e)
 
     wpctl = shutil.which("wpctl")
     if wpctl:
@@ -97,8 +101,8 @@ def set_volume(level: int) -> str:
                 sink = pulse.get_sink_by_name(sink_name)
                 pulse.volume_set_all_chans(sink, level / 100.0)
                 return "Сделала"
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("pulsectl set_volume fallback: %s", e)
 
     wpctl = shutil.which("wpctl")
     if wpctl:
@@ -126,8 +130,8 @@ def _set_mute(muted: bool) -> bool:
                 sink = pulse.get_sink_by_name(sink_name)
                 pulse.mute(sink, mute=muted)
                 return True
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("pulsectl mute fallback: %s", e)
 
     wpctl = shutil.which("wpctl")
     if wpctl:

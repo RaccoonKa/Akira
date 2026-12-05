@@ -1,7 +1,10 @@
 import os
 import json
 import random
+from core.logger import get_logger
 from core.utils.config import get_resource_path, load_config
+
+logger = get_logger("believe_game")
 
 NUMS_NOM = {
     0: "ноль", 1: "один", 2: "два", 3: "три", 4: "четыре", 5: "пять",
@@ -44,7 +47,7 @@ class BelieveGame:
                 with open(path, "r", encoding="utf-8") as f:
                     self.facts = json.load(f)
             except Exception as e:
-                print(f"[BelieveGame Load Error]: {e}", flush=True)
+                logger.error("[BelieveGame Load Error]: %s", e)
 
     @staticmethod
     def _num_to_nom(n: int) -> str:

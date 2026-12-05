@@ -20,8 +20,10 @@ from PyQt6.QtGui import (
     QGuiApplication
 )
 from PyQt6.QtSvg import QSvgRenderer
-from core.logger import generate_trace_id, trace_context
+from core.logger import generate_trace_id, get_logger, trace_context
 from core.utils.config import get_api_key, get_resource_path, load_config
+
+logger = get_logger("studio_frame")
 from gui.styles import get_main_style
 from gui.ui_helpers import open_files_dialog, save_file_dialog
 from core.utils.attachments import (
@@ -170,7 +172,8 @@ def _has_routerai_key() -> bool:
             get_api_key("routerai", cfg=cfg)
             or get_api_key("openrouter", cfg=cfg)
         )
-    except Exception:
+    except Exception as e:
+        logger.debug("RouterAI key probe failed: %s", e)
         return False
 
 
@@ -179,7 +182,8 @@ def _get_available_studio_models() -> list[tuple[str, str]]:
         cfg = load_config()
         has_giga = bool(get_api_key("gigachat", cfg=cfg))
         has_routerai = _has_routerai_key()
-    except Exception:
+    except Exception as e:
+        logger.debug("Studio models capability probe failed: %s", e)
         has_giga, has_routerai = True, False
 
     if has_giga and has_routerai:
@@ -428,8 +432,8 @@ class StudioWorker(QThread):
             if hasattr(self.parser, 'llm') and hasattr(self.parser.llm, 'set_model'):
                 try:
                     self.parser.llm.set_model(self.model)
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.warning("StudioWorker set_model failed (%s): %s", self.model, e)
 
             if self._is_cancelled():
                 return
@@ -507,14 +511,15 @@ class StudioTitleWorker(QThread):
                                     slot="kasumi",
                                     model_slug=cand,
                                 )
-                            except Exception:
-                                pass
+                            except Exception as e:
+                                logger.debug("Studio title usage tracking skipped: %s", e)
                             if response and getattr(response, "choices", None):
                                 txt = getattr(response.choices[0].message, "content", "") or ""
                                 if txt.strip():
                                     title = txt.strip()
                                     break
-                        except Exception:
+                        except Exception as e:
+                            logger.debug("Studio title model %s attempt failed: %s", cand, e)
                             continue
 
                 # 2. Если RouterAI недоступен или не вернул ответ, используем GigaChat
@@ -523,10 +528,10 @@ class StudioTitleWorker(QThread):
                         ans = llm._ask_gigachat([{"role": "user", "content": prompt}])
                         if ans and isinstance(ans, str) and not ans.startswith("Ай, споткнулась"):
                             title = ans.strip()
-                    except Exception:
-                        pass
-        except Exception:
-            pass
+                    except Exception as e:
+                        logger.debug("Studio title GigaChat fallback failed: %s", e)
+        except Exception as e:
+            logger.debug("Studio title generation failed: %s", e)
 
         clean_title = title.replace('"', '').replace("'", '').replace("«", '').replace("»", '').replace("“", '').replace("”", '').strip()
         clean_title = re.sub(r'^(?:заголовок|тема)\s*[:—\-]\s*', '', clean_title, flags=re.IGNORECASE).strip()
@@ -580,6 +585,7 @@ class StudioMediaWorker(QThread):
                 if not self._is_cancelled():
                     self.media_failed.emit(self.media_type, f"Неизвестный тип медиа: {self.media_type}")
         except Exception as e:
+            logger.warning("Studio media generation failed (%s): %s", self.media_type, e)
             if not self._is_cancelled():
                 self.media_failed.emit(self.media_type, str(e))
 
@@ -826,8 +832,8 @@ class ImageMediaCard(QFrame):
             try:
                 from core.utils.platform_utils import open_path
                 open_path(self.image_path)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Studio image double-click open failed: %s", e)
         super().mouseDoubleClickEvent(event)
 
     def enterEvent(self, event):
@@ -2961,7 +2967,8 @@ class HistorySessionCard(QFrame):
             if dt.date() == now.date():
                 return f"Сегодня, {dt.strftime('%H:%M')}"
             return dt.strftime("%d.%m.%Y")
-        except Exception:
+        except Exception as e:
+            logger.debug("Session timestamp format fallback (%r): %s", raw_str, e)
             return "Недавно"
 
     def _on_delete(self, *args):
@@ -3488,7 +3495,8 @@ class StudioFrame(QFrame):
         try:
             cfg = load_config()
             return cfg.get("user_name", "СВЯТ")
-        except Exception:
+        except Exception as e:
+            logger.debug("User name config lookup failed: %s", e)
             return "СВЯТ"
 
     def set_framerate(self, fps: int):

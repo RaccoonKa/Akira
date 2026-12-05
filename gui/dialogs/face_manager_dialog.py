@@ -9,9 +9,12 @@ from PyQt6.QtGui import (
     QPainter, QPen, QColor, QFont, QPainterPath, QGuiApplication,
     QPixmap
 )
+from core.logger import get_logger
 from core.utils.config import get_user_data_path, load_config
 from gui.styles import get_main_style
 from gui.ui_helpers import open_files_dialog
+
+logger = get_logger("face_manager")
 
 
 class FaceManagerDialog(QDialog):
@@ -276,8 +279,8 @@ class FaceManagerDialog(QDialog):
                     dst = os.path.join(self.face_dir, os.path.basename(f))
                     shutil.copy(f, dst)
                     count += 1
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.warning("Failed to copy owner face photo %s: %s", f, e)
 
             if count > 0:
                 self._refresh_gallery()
@@ -290,7 +293,7 @@ class FaceManagerDialog(QDialog):
                 self._refresh_gallery()
                 self.photos_changed.emit()
         except Exception as e:
-            print(f"[Face Delete Error]: {e}")
+            logger.error("[Face Delete Error]: %s", e)
 
     def reject(self):
         self._restore_parent_focus()

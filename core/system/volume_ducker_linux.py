@@ -3,6 +3,9 @@ import re
 import shutil
 import subprocess
 import threading
+from core.logger import get_logger
+
+logger = get_logger("volume_ducker_linux")
 
 try:
     import pulsectl
@@ -63,8 +66,8 @@ class VolumeDucker:
                 if si.index in self.saved_volumes:
                     try:
                         pulse.volume_set_all_chans(si, self.saved_volumes[si.index])
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        logger.debug("pulsectl restore skipped for sink %s: %s", si.index, e)
         self.saved_volumes.clear()
         return True
 
@@ -137,8 +140,8 @@ class VolumeDucker:
                     stderr=subprocess.DEVNULL,
                     timeout=1.5,
                 )
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("pactl duck failed for sink %s: %s", idx, e)
 
     def _restore_via_pactl(self):
         if not self._pactl_path:
@@ -155,8 +158,8 @@ class VolumeDucker:
                     stderr=subprocess.DEVNULL,
                     timeout=1.5,
                 )
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("pactl restore failed for sink %s: %s", idx, e)
         self.saved_volumes.clear()
 
     def _duck_async(self, factor=0.05):
@@ -164,7 +167,7 @@ class VolumeDucker:
             if not self._duck_via_pulsectl(factor):
                 self._duck_via_pactl(factor)
         except Exception as e:
-            print(f"[Volume Ducker Error]: {e}", flush=True)
+            logger.warning("[Volume Ducker Error]: %s", e)
 
     def duck(self, factor=0.05):
         with self._lock:
@@ -174,8 +177,8 @@ class VolumeDucker:
             try:
                 from core.system.actions import ym_manager
                 ym_manager.duck(factor)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("YandexMusic duck skipped: %s", e)
 
     def _restore_async(self):
         if not self.saved_volumes:
@@ -184,7 +187,7 @@ class VolumeDucker:
             if not self._restore_via_pulsectl():
                 self._restore_via_pactl()
         except Exception as e:
-            print(f"[Volume Ducker Error]: {e}", flush=True)
+            logger.warning("[Volume Ducker Error]: %s", e)
 
     def restore(self):
         with self._lock:
@@ -195,8 +198,8 @@ class VolumeDucker:
                 try:
                     from core.system.actions import ym_manager
                     ym_manager.unduck()
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug("YandexMusic unduck skipped in restore: %s", e)
 
     def force_restore(self):
         with self._lock:
@@ -205,5 +208,5 @@ class VolumeDucker:
             try:
                 from core.system.actions import ym_manager
                 ym_manager.unduck()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("YandexMusic unduck skipped in force_restore: %s", e)

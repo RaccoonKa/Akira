@@ -8,7 +8,10 @@ import re
 import json
 import random
 import requests
+from core.logger import get_logger
 from core.utils.platform_utils import get_pyautogui, get_system_timezone_name, take_screenshot_pil
+
+logger = get_logger("actions")
 
 if sys.platform == "win32":
     import core.system.platform_win as _platform_actions
@@ -20,8 +23,8 @@ import certifi
 try:
     os.environ.setdefault('REQUESTS_CA_BUNDLE', certifi.where())
     os.environ.setdefault('SSL_CERT_FILE', certifi.where())
-except Exception:
-    pass
+except Exception as e:
+    logger.debug("CA bundle env setup skipped: %s", e)
 
 weather_session = requests.Session()
 weather_session.headers.update({
@@ -380,15 +383,15 @@ def get_city_from_system_timezone():
         if os.path.exists(json_path):
             with open(json_path, "r", encoding="utf-8") as f:
                 tz_map = json.load(f)
-    except Exception:
-        pass
+    except Exception as e:
+        logger.warning("Failed to load timezones.json: %s", e)
 
     try:
         tz_name = get_system_timezone_name()
         if tz_name and tz_name in tz_map:
             return tz_map[tz_name]
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug("System timezone mapping lookup failed: %s", e)
 
     return "Москва"
 
@@ -430,8 +433,8 @@ def get_current_user_city():
                     cfg["auto_detected_city"] = ip_city
                     save_config(cfg)
                     return ip_city
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug("IP geolocation city lookup failed: %s", e)
 
     return cfg.get("auto_detected_city") or system_fallback
 
@@ -929,7 +932,7 @@ class SystemActions:
             img.save(path)
             return "Скриншот экрана сохранен"
         except Exception as e:
-            print(f"[Screenshot Error]: {e}", flush=True)
+            logger.error("[Screenshot Error]: %s", e)
             return "Не удалось сделать скриншот экрана"
 
     @staticmethod
@@ -1155,7 +1158,7 @@ class SystemActions:
                 if resp_json.get("status") == "ok" and resp_json.get("daily"):
                     return resp_json
         except Exception as e:
-            print(f"[Weather Primary Warning]: {e}")
+            logger.warning("[Weather Primary Warning]: %s", e)
 
         # 2. Надёжный fallback через Open-Meteo HTTPS (порт 443 — работает через любые VPN)
         try:
@@ -1210,7 +1213,7 @@ class SystemActions:
                             "daily": daily
                         }
         except Exception as e:
-            print(f"[Weather Open-Meteo Fallback Warning]: {e}")
+            logger.warning("[Weather Open-Meteo Fallback Warning]: %s", e)
 
         # 3. Дополнительный fallback через wttr.in HTTPS
         try:
@@ -1246,7 +1249,7 @@ class SystemActions:
                     "daily": daily
                 }
         except Exception as e:
-            print(f"[Weather wttr.in Fallback Warning]: {e}")
+            logger.warning("[Weather wttr.in Fallback Warning]: %s", e)
 
         return None
 
@@ -1530,7 +1533,7 @@ class SystemActions:
                     clean_ans = gen_dream.strip()
                     return {"chat": clean_ans, "voice": clean_ans, "emotion": "surprise"}
             except Exception as e:
-                print(f"[Dynamic Dream Warning]: Не удалось сгенерировать сон через LLM: {e}")
+                logger.warning("[Dynamic Dream Warning]: Не удалось сгенерировать сон через LLM: %s", e)
 
         # 2. Богатый пул заготовленных снов, разбитых по категориям реального дня
         categorized_dreams = {
@@ -1621,7 +1624,8 @@ class SystemActions:
         try:
             mem = psutil.virtual_memory()
             ram_pct = int(mem.percent)
-        except Exception:
+        except Exception as e:
+            logger.debug("psutil virtual_memory read failed: %s", e)
             ram_pct = 42
 
         rb_info = SystemActions.get_recycle_bin_info()
@@ -1754,6 +1758,6 @@ class SystemActions:
 
         try:
             webbrowser.open("https://www.youtube.com/watch?v=jfKfPfyJRdk")
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("Failed to open chill stream URL: %s", e)
         return {"action": "friday_chill_mode", "chat": ans, "voice": ans, "emotion": "happy"}

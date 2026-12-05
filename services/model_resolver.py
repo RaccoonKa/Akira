@@ -6,7 +6,10 @@ from typing import Any, Awaitable, Callable
 
 import httpx
 
+from core.logger import get_logger
 from core.utils.config import get_api_key, get_hub_base_url, get_user_data_path, load_config
+
+logger = get_logger("model_resolver")
 
 VPS_MODELS_CONFIG_URL = f"{get_hub_base_url()}/api/models-config"
 ROUTERAI_MODELS_URL = "https://routerai.ru/api/v1/models"
@@ -160,7 +163,8 @@ class ModelResolver:
                 if resp.status_code != 200:
                     return False
                 payload = resp.json()
-        except Exception:
+        except Exception as exc:
+            logger.debug("VPS models config sync skipped: %s", exc)
             return False
 
         if not isinstance(payload, dict):
@@ -230,7 +234,8 @@ class ModelResolver:
                                 slots[key] = val
                     else:
                         needs_rewrite = True
-                except Exception:
+                except Exception as exc:
+                    logger.warning("Models cache read failed (%s): %s", read_path, exc)
                     needs_rewrite = True
             self._slots = slots
             self._loaded = True
@@ -239,8 +244,8 @@ class ModelResolver:
             if migrated_legacy and os.path.isfile(self._cache_path):
                 try:
                     os.remove(legacy_path)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Legacy models cache removal failed: %s", exc)
 
     def _write_cache_unlocked(self):
         try:
@@ -254,8 +259,8 @@ class ModelResolver:
                     payload[key] = val.strip()
             with open(self._cache_path, "w", encoding="utf-8") as f:
                 json.dump(payload, f, ensure_ascii=False, indent=2)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Models cache write failed (%s): %s", self._cache_path, exc)
 
     def get_model(self, slot: str) -> str:
         self._ensure_loaded()
@@ -299,7 +304,8 @@ class ModelResolver:
                     return []
                 data = resp.json()
                 return _extract_slot_candidates(data, slot, excluded)
-        except Exception:
+        except Exception as exc:
+            logger.debug("Async VPS candidates fetch failed for slot=%s: %s", slot, exc)
             return []
 
     async def async_fetch_routerai_candidates(
@@ -320,7 +326,8 @@ class ModelResolver:
                 if resp.status_code != 200:
                     return []
                 payload = resp.json()
-        except Exception:
+        except Exception as exc:
+            logger.debug("RouterAI live candidates fetch failed for slot=%s: %s", slot, exc)
             return []
 
         raw_list = payload.get("data", []) if isinstance(payload, dict) else []
@@ -365,6 +372,7 @@ class ModelResolver:
             except Exception as exc:
                 last_exc = exc
                 if is_model_unavailable_error(detail=exc):
+                    logger.warning("Async model %s unavailable on slot=%s: %s", model_id, slot, exc)
                     failed_models.add(model_id)
                     return False, None
                 raise
@@ -407,6 +415,7 @@ class ModelResolver:
             try:
                 holder["result"] = asyncio.run(coro)
             except Exception as exc:
+                logger.debug("Sync coroutine bridge error: %s", exc)
                 holder["error"] = exc
 
         t = threading.Thread(target=_worker, daemon=True)
@@ -429,6 +438,7 @@ class ModelResolver:
         except Exception as exc:
             if not is_model_unavailable_error(detail=exc):
                 raise
+            logger.warning("Sync model %s unavailable on slot=%s, recovering: %s", current_model, slot, exc)
             failed_models.add(current_model)
             last_exc: Exception = exc
 
@@ -441,6 +451,7 @@ class ModelResolver:
             except Exception as exc:
                 if not is_model_unavailable_error(detail=exc):
                     raise
+                logger.warning("VPS fallback candidate %s unavailable on slot=%s: %s", cand, slot, exc)
                 failed_models.add(cand)
                 last_exc = exc
 
@@ -453,6 +464,7 @@ class ModelResolver:
             except Exception as exc:
                 if not is_model_unavailable_error(detail=exc):
                     raise
+                logger.warning("Live fallback candidate %s unavailable on slot=%s: %s", cand, slot, exc)
                 failed_models.add(cand)
                 last_exc = exc
 

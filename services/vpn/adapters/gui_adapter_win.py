@@ -10,9 +10,11 @@ import numpy as np
 from PIL import ImageGrab
 import winreg
 import shutil
-
+from core.logger import get_logger
 from core.utils.config import get_resource_path
 from core.utils.platform_utils import get_pyautogui
+
+logger = get_logger("vpn_gui_win")
 
 
 class GuiAdapter:
@@ -50,7 +52,8 @@ class GuiAdapter:
             dpi = ctypes.windll.gdi32.GetDeviceCaps(hdc, 88)
             ctypes.windll.user32.ReleaseDC(0, hdc)
             return int(round(dpi / 96.0 * 100))
-        except Exception:
+        except Exception as e:
+            logger.debug("Windows DPI query failed: %s", e)
             return 100
 
     def _get_closest_scale_folder(self) -> str:
@@ -124,7 +127,8 @@ class GuiAdapter:
 
                     screen = np.array(ImageGrab.grab(bbox=bbox))
                     grab_success = True
-                except Exception:
+                except Exception as e:
+                    logger.debug("Window region ImageGrab failed: %s", e)
                     grab_success = False
 
         if not grab_success or screen is None:
@@ -224,8 +228,8 @@ class GuiAdapter:
                     p_name = (p.name() or "").lower()
                     if any(pn.lower() in p_name for pn in process_names):
                         proc_matched = True
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug("Process inspection skipped for hwnd=%s: %s", hwnd, e)
 
             if title_matched or proc_matched:
                 score = 0
@@ -330,8 +334,8 @@ class GuiAdapter:
                 match = re.search(r'"([^"]+\.exe)"', cmd, re.IGNORECASE)
                 if match and os.path.exists(match.group(1)):
                     return match.group(1)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Protocol registry lookup failed (%s): %s", protocol_name, e)
         return ""
 
     def _find_target_executable(self, exact_name: str, name_keywords: list) -> str:
@@ -378,7 +382,8 @@ class GuiAdapter:
                 continue
             try:
                 entries = os.listdir(s_root)
-            except Exception:
+            except Exception as e:
+                logger.debug("Directory scan skipped (%s): %s", s_root, e)
                 continue
 
             for entry in entries:
@@ -391,8 +396,8 @@ class GuiAdapter:
                                 for f in files:
                                     if f.lower() == exact_name.lower():
                                         return os.path.join(root, f)
-                        except Exception:
-                            pass
+                        except Exception as e:
+                            logger.debug("Subdirectory scan skipped (%s): %s", full_entry_dir, e)
 
         return ""
 
@@ -477,8 +482,8 @@ class GuiAdapter:
             try:
                 os.startfile(target_path)
                 return
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Shortcut startfile failed (%s): %s", target_path, e)
 
         work_dir = os.path.dirname(target_path) or None
         creationflags = 0
@@ -498,11 +503,12 @@ class GuiAdapter:
                 close_fds=True,
                 creationflags=creationflags
             )
-        except Exception:
+        except Exception as e:
+            logger.debug("Popen target launch failed (%s), trying startfile: %s", target_path, e)
             try:
                 os.startfile(target_path)
-            except Exception:
-                pass
+            except Exception as sf_err:
+                logger.warning("Fallback startfile launch failed (%s): %s", target_path, sf_err)
 
     def connect_sota(self):
         return self.toggle_sota()
@@ -537,6 +543,7 @@ class GuiAdapter:
 
             return "Открыла Соту"
         except Exception as e:
+            logger.warning("Sota toggle failed: %s", e)
             return f"Не удалось запустить Соту: {e}"
 
     def connect_happ(self):
@@ -598,6 +605,7 @@ class GuiAdapter:
             return "Открыла Хапп, но не смогла распознать нужную кнопку"
 
         except Exception as e:
+            logger.warning("Happ toggle failed: %s", e)
             return f"Не удалось управлять Хапп: {e}"
 
     def is_browsec_tunnel_active(self) -> bool:
@@ -611,8 +619,8 @@ class GuiAdapter:
                         return True
                 except (psutil.NoSuchProcess, psutil.AccessDenied):
                     continue
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Browsec process scan failed: %s", e)
 
         # 2. Проверяем активный сетевой адаптер browbox-tun
         try:
@@ -622,8 +630,8 @@ class GuiAdapter:
                     addrs = psutil.net_if_addrs().get(iface, [])
                     if any(getattr(a, 'family', None) == 2 for a in addrs):  # AF_INET
                         return True
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Browsec interface scan failed: %s", e)
 
         return False
 
@@ -652,7 +660,7 @@ class GuiAdapter:
                     with open(cfg_path, "w", encoding="utf-8") as f:
                         json.dump(cfg, f, ensure_ascii=False, indent=2)
         except Exception as e:
-            print(f"[Browsec AutoConnect Config Error]: {e}")
+            logger.warning("[Browsec AutoConnect Config Error]: %s", e)
 
     def connect_browsec(self) -> str:
         """
@@ -698,6 +706,7 @@ class GuiAdapter:
 
             return "Выключила Browsec!"
         except Exception as e:
+            logger.warning("Browsec disconnect failed: %s", e)
             return f"Не удалось выключить Browsec: {e}"
 
     def _set_browsec_state(self, target_state: bool) -> str:
@@ -805,4 +814,5 @@ class GuiAdapter:
             return "Открыла Browsec, но не смогла переключить VPN"
 
         except Exception as e:
+            logger.warning("Browsec state toggle failed: %s", e)
             return f"Не удалось управлять Browsec: {e}"

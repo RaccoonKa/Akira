@@ -8,6 +8,9 @@ import threading
 import requests
 from packaging import version
 from PyQt6.QtCore import QThread, pyqtSignal
+from core.logger import get_logger
+
+logger = get_logger("updater")
 
 CURRENT_VERSION = "5.2.0"
 GITHUB_REPO = "RaccoonKa/Akira"
@@ -117,7 +120,7 @@ class UpdateCheckerThread(QThread):
                     if download_url and not self._stop_event.is_set() and not self.isInterruptionRequested():
                         self.update_available.emit(latest_tag, changelog, download_url)
         except Exception as e:
-            print(f"[Update Checker Warning]: GitHub временно недоступен ({e})")
+            logger.warning("[Update Checker Warning]: GitHub временно недоступен (%s)", e)
 
 
 class DownloaderThread(QThread):
@@ -174,6 +177,7 @@ class DownloaderThread(QThread):
             self.progress_changed.emit(100)
             self.download_finished.emit(temp_path)
         except Exception as e:
+            logger.warning("[Update Download Error]: %s", e)
             if not self._stop_event.is_set() and not self.isInterruptionRequested():
                 self.error_occurred.emit(str(e))
 

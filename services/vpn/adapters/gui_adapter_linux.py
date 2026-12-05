@@ -15,8 +15,11 @@ import cv2
 import numpy as np
 import psutil
 
+from core.logger import get_logger
 from core.utils.config import get_resource_path
 from core.utils.platform_utils import get_pyautogui, is_wayland, take_screenshot_pil
+
+logger = get_logger("vpn_gui_linux")
 
 _DESKTOP_SCAN_DIRS = [
     os.path.expanduser("~/.local/share/applications"),
@@ -72,8 +75,8 @@ class GuiAdapter:
                     m = re.search(r"(?:uint32\s+)?(\d+)\s*$", res.stdout.strip())
                     if m and int(m.group(1)) > 0:
                         return int(m.group(1)) * 100
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Cinnamon scaling-factor lookup failed: %s", e)
 
         # 2. Xft.dpi через xrdb -query
         xrdb = shutil.which("xrdb")
@@ -84,8 +87,8 @@ class GuiAdapter:
                     m = re.search(r"Xft\.dpi:\s*([0-9.]+)", res.stdout)
                     if m:
                         return int(round(float(m.group(1)) / 96.0 * 100))
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("xrdb DPI lookup failed: %s", e)
 
         # 3. Qt DPI fallback
         try:
@@ -95,8 +98,8 @@ class GuiAdapter:
                 dpi = app.primaryScreen().logicalDotsPerInch()
                 if dpi > 0:
                     return int(round(dpi / 96.0 * 100))
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Qt DPI lookup failed: %s", e)
 
         return 100
 
@@ -160,7 +163,8 @@ class GuiAdapter:
                 return (left, top, right, bottom)
             finally:
                 disp.close()
-        except Exception:
+        except Exception as e:
+            logger.debug("Xlib window rect lookup failed (wid=%s): %s", wid, e)
             return None
 
     def _is_window_visible(self, wid: int) -> bool:
@@ -183,7 +187,8 @@ class GuiAdapter:
                 return True
             finally:
                 disp.close()
-        except Exception:
+        except Exception as e:
+            logger.debug("Xlib window visibility check failed (wid=%s): %s", wid, e)
             return False
 
     def _find_best_match(self, template_paths: list, hwnd: int = 0, threshold: float = 0.78,
@@ -208,14 +213,16 @@ class GuiAdapter:
                         bbox = (left, top, right, bottom)
                         offset_x, offset_y = left, top
                     screen = np.array(take_screenshot_pil(bbox=bbox))
-                except Exception:
+                except Exception as e:
+                    logger.debug("Window region screenshot failed: %s", e)
                     screen = None
 
         if screen is None:
             try:
                 screen = np.array(take_screenshot_pil())
                 offset_x, offset_y = 0, 0
-            except Exception:
+            except Exception as e:
+                logger.warning("Full screen capture for template match failed: %s", e)
                 return None
 
         screen_gray = cv2.cvtColor(screen, cv2.COLOR_RGB2GRAY)
@@ -276,7 +283,8 @@ class GuiAdapter:
             from Xlib import X
             from Xlib.display import Display
             disp = Display()
-        except Exception:
+        except Exception as e:
+            logger.debug("Xlib Display open failed: %s", e)
             return 0
 
         candidates = []
@@ -348,13 +356,14 @@ class GuiAdapter:
                         if title:
                             score += 15
                         candidates.append((score, int(wid)))
-                except Exception:
+                except Exception as e:
+                    logger.debug("Xlib window enum entry skipped: %s", e)
                     continue
         finally:
             try:
                 disp.close()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Xlib Display close skipped: %s", e)
 
         if candidates:
             candidates.sort(key=lambda x: x[0], reverse=True)
@@ -371,8 +380,8 @@ class GuiAdapter:
                 subprocess.run([wmctrl, "-i", "-a", str(hwnd)], capture_output=True, timeout=1.5)
                 time.sleep(0.08)
                 return
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("wmctrl window focus failed: %s", e)
 
         try:
             from Xlib import X, protocol
@@ -394,8 +403,8 @@ class GuiAdapter:
                 time.sleep(0.08)
             finally:
                 disp.close()
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Xlib window focus failed: %s", e)
 
     def _minimize(self, hwnd: int):
         if not hwnd or is_wayland() or not os.environ.get("DISPLAY"):
@@ -407,16 +416,16 @@ class GuiAdapter:
             try:
                 if subprocess.run([wmctrl, "-i", "-r", str(hwnd), "-b", "add,hidden"], capture_output=True, timeout=1.5).returncode == 0:
                     return
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("wmctrl window minimize failed: %s", e)
 
         xdotool = shutil.which("xdotool")
         if xdotool:
             try:
                 subprocess.run([xdotool, "windowminimize", str(hwnd)], capture_output=True, timeout=1.5)
                 return
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("xdotool window minimize failed: %s", e)
 
     def _find_linux_app_target(self, binaries: list[str], desktop_keywords: list[str], extra_paths: list[str]) -> str:
         for b in binaries:
@@ -527,8 +536,8 @@ class GuiAdapter:
                                     start_new_session=True,
                                 )
                                 return
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Desktop entry target launch failed (%s): %s", target_path, e)
             return
 
         subprocess.Popen(
@@ -570,6 +579,7 @@ class GuiAdapter:
 
             return "Открыла Соту"
         except Exception as e:
+            logger.warning("Sota toggle failed: %s", e)
             return f"Не удалось запустить Соту: {e}"
 
     def connect_happ(self):
@@ -627,6 +637,7 @@ class GuiAdapter:
             self._minimize(hwnd)
             return "Открыла Хапп, но не смогла распознать нужную кнопку"
         except Exception as e:
+            logger.warning("Happ VPN toggle failed: %s", e)
             return f"Не удалось управлять Хапп: {e}"
 
     def is_browsec_tunnel_active(self) -> bool:
@@ -638,8 +649,8 @@ class GuiAdapter:
                         return True
                 except (psutil.NoSuchProcess, psutil.AccessDenied):
                     continue
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Browsec process scan failed: %s", e)
 
         try:
             import socket
@@ -649,8 +660,8 @@ class GuiAdapter:
                     addrs = psutil.net_if_addrs().get(iface, [])
                     if any(getattr(a, "family", None) == socket.AF_INET for a in addrs):
                         return True
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Browsec interface scan failed: %s", e)
 
         return False
 
@@ -676,7 +687,7 @@ class GuiAdapter:
                     with open(cfg_path, "w", encoding="utf-8") as f:
                         json.dump(cfg, f, ensure_ascii=False, indent=2)
         except Exception as e:
-            print(f"[Browsec AutoConnect Config Error]: {e}")
+            logger.warning("[Browsec AutoConnect Config Error]: %s", e)
 
     def connect_browsec(self) -> str:
         return self._set_browsec_state(target_state=True)
@@ -702,6 +713,7 @@ class GuiAdapter:
 
             return "Выключила Browsec!"
         except Exception as e:
+            logger.warning("Browsec disconnect failed: %s", e)
             return f"Не удалось выключить Browsec: {e}"
 
     def _set_browsec_state(self, target_state: bool) -> str:
@@ -784,4 +796,5 @@ class GuiAdapter:
 
             return "Открыла Browsec, но не смогла переключить VPN"
         except Exception as e:
+            logger.warning("Browsec state toggle failed: %s", e)
             return f"Не удалось управлять Browsec: {e}"

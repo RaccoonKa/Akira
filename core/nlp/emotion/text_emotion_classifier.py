@@ -1,9 +1,12 @@
 import os
 import numpy as np
 import onnxruntime as ort
+from core.logger import get_logger
 from core.nlp.fast_tokenizer import load_fast_tokenizer
 from core.utils.config import get_resource_path
 from core.utils.onnx_runtime import create_onnx_session
+
+logger = get_logger("text_emotion")
 
 EMOTION_CLASSES = [
     ("happy", "радость / похвала"),
@@ -55,10 +58,10 @@ class TextEmotionClassifier:
                 ort_module=ort,
                 prefer_gpu=True,
             )
-            print("[TextEmotion]: Текстовый классификатор эмоций готов к работе!", flush=True)
+            logger.info("[TextEmotion]: Текстовый классификатор эмоций готов к работе!")
             return True
         except Exception as e:
-            print(f"[TextEmotion Init Error]: {e}", flush=True)
+            logger.error("[TextEmotion Init Error]: %s", e)
             return False
 
     def predict(self, text: str):
@@ -97,9 +100,9 @@ class TextEmotionClassifier:
             else:
                 ui_emo, ru_desc = EMOTION_CLASSES[best_idx]
 
-            print(f"[TextEmotion]: '{text}' -> {ui_emo.upper()} ({ru_desc}, conf={best_conf:.2f})", flush=True)
+            logger.debug("[TextEmotion]: '%s' -> %s (%s, conf=%.2f)", text, ui_emo.upper(), ru_desc, best_conf)
             return ui_emo, ru_desc, best_conf
 
         except Exception as e:
-            print(f"[TextEmotion Predict Error]: {e}", flush=True)
+            logger.error("[TextEmotion Predict Error]: %s", e)
             return "neutral", "нейтрально", 0.0

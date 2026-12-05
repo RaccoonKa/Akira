@@ -1,7 +1,10 @@
 import os
 import json
 import random
+from core.logger import get_logger
 from core.utils.config import get_resource_path, load_config
+
+logger = get_logger("danetki_game")
 
 
 class DanetkiGame:
@@ -24,7 +27,7 @@ class DanetkiGame:
                 with open(path, "r", encoding="utf-8") as f:
                     self.riddles = json.load(f)
             except Exception as e:
-                print(f"[Danetki Load Error]: {e}", flush=True)
+                logger.error("[Danetki Load Error]: %s", e)
 
     def _has_gigachat(self) -> bool:
         cfg = load_config()
@@ -115,7 +118,8 @@ class DanetkiGame:
 
         try:
             verdict = self.llm.ask(prompt, raw_user_text=text).strip()
-        except Exception:
+        except Exception as e:
+            logger.warning("[Danetki Turn Error]: %s", e)
             verdict = "Не смогла обработать вопрос, попробуй сформулировать иначе."
 
         self.history.append(f"Игрок: {text}")

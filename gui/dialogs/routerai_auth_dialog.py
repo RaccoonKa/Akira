@@ -15,7 +15,10 @@ from PyQt6.QtCore import Qt, QPoint, QRectF, pyqtSignal, QThread
 from PyQt6.QtGui import (
     QPainter, QPen, QColor, QPainterPath, QFont, QGuiApplication
 )
+from core.logger import get_logger
 from core.utils.config import load_config
+
+logger = get_logger("routerai_auth")
 
 
 class RouterAiOAuthWorker(QThread):
@@ -133,11 +136,12 @@ class RouterAiOAuthWorker(QThread):
             self.auth_success.emit(api_key)
 
         except Exception as e:
+            logger.warning("RouterAI OAuth worker error: %s", e)
             if self._server:
                 try:
                     self._server.server_close()
-                except Exception:
-                    pass
+                except Exception as close_err:
+                    logger.debug("RouterAI OAuth server close failed: %s", close_err)
             if self._running:
                 self.auth_error.emit(f"Ошибка подключения: {e}")
 

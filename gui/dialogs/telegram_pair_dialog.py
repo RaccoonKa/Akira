@@ -12,9 +12,12 @@ from PyQt6.QtCore import Qt, QTimer, QRectF, QPoint, QUrl
 from PyQt6.QtGui import (
     QPainter, QColor, QPen, QPainterPath, QFont, QPixmap, QDesktopServices, QGuiApplication
 )
+from core.logger import get_logger
 from core.utils.config import get_user_data_path, load_config
 from services.telegram.telegram_bot import register_pairing_token
 from gui.styles import get_main_style
+
+logger = get_logger("telegram_pair")
 
 BOT_USERNAME = "ai_aki_bot"
 
@@ -90,8 +93,8 @@ class TelegramPairDialog(QDialog):
         if legacy_path != self.session_path and legacy_path.exists():
             try:
                 legacy_path.unlink()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Legacy pairing_session removal skipped: %s", e)
         session_data = {
             "token": self.token,
             "expires_at": self.expires_at,
@@ -210,8 +213,8 @@ class TelegramPairDialog(QDialog):
                     self.poll_timer.stop()
                     self.retry_timer.stop()
                     QTimer.singleShot(1200, self.accept)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Pairing session poll read failed: %s", e)
 
     def reject(self):
         self.retry_timer.stop()

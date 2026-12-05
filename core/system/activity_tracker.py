@@ -5,8 +5,11 @@ import json
 import threading
 import datetime
 import psutil
+from core.logger import get_logger
 from core.utils.config import get_user_data_path
 from core.utils.platform_utils import get_default_user_data_dir, is_wayland
+
+logger = get_logger("activity_tracker")
 
 
 class ActivityTracker:
@@ -69,7 +72,7 @@ class ActivityTracker:
                     if isinstance(data, dict):
                         return data
             except Exception as e:
-                print(f"[ActivityTracker Warning]: Ошибка чтения {self.file_path}: {e}")
+                logger.warning("[ActivityTracker Warning]: Ошибка чтения %s: %s", self.file_path, e)
         return {}
 
     def _ensure_today_exists(self):
@@ -96,7 +99,7 @@ class ActivityTracker:
                     json.dump(self.data, f, ensure_ascii=False, indent=2)
                 self.last_saved_time = time.time()
             except Exception as e:
-                print(f"[ActivityTracker Warning]: Ошибка записи {self.file_path}: {e}")
+                logger.warning("[ActivityTracker Warning]: Ошибка записи %s: %s", self.file_path, e)
 
     @classmethod
     def categorize_app(cls, exe_name: str, title: str) -> tuple[str, str]:
@@ -419,6 +422,7 @@ class ActivityTracker:
             err_name = type(e).__name__
             if err_name in ("ConnectionClosedError", "DisplayConnectionError", "BrokenPipeError", "OSError"):
                 self._x_display = None
+            logger.debug("X11 active window query failed (%s): %s", err_name, e)
             return "", ""
 
     def _get_active_window_info(self) -> tuple[str, str]:
@@ -432,8 +436,8 @@ class ActivityTracker:
             try:
                 exe_name, title = self._get_active_window_info()
                 self.record_sample(exe_name, title, seconds=self.sample_interval)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("ActivityTracker sample failed: %s", e)
 
             time.sleep(self.sample_interval)
 
@@ -445,7 +449,7 @@ class ActivityTracker:
             self.running = True
             self.thread = threading.Thread(target=self._track_loop, name="ActivityTrackerThread", daemon=True)
             self.thread.start()
-            print("[ActivityTracker]: Фоновый трекер активности успешно запущен")
+            logger.info("[ActivityTracker]: Фоновый трекер активности успешно запущен")
 
     def stop(self):
         """Останавливает фоновый поток и сбрасывает данные на диск."""
@@ -455,7 +459,7 @@ class ActivityTracker:
         if self.thread and self.thread.is_alive():
             self.thread.join(timeout=1.0)
         self._save_data()
-        print("[ActivityTracker]: Фоновый трекер активности сохранён и остановлен")
+        logger.info("[ActivityTracker]: Фоновый трекер активности сохранён и остановлен")
 
 
 # Экземпляр синглтона

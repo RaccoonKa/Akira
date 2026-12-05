@@ -2,6 +2,9 @@ import os
 import subprocess
 import psutil
 import winreg
+from core.logger import get_logger
+
+logger = get_logger("vpn_core_win")
 
 
 class CoreAdapter:
@@ -19,7 +22,7 @@ class CoreAdapter:
                 winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, 0)
             winreg.CloseKey(key)
         except Exception as e:
-            print(f"[CoreAdapter Proxy Error]: {e}")
+            logger.error("[CoreAdapter Proxy Error]: %s", e)
 
     def is_process_running(self, process_name: str) -> bool:
         for proc in psutil.process_iter(['name']):
@@ -45,6 +48,7 @@ class CoreAdapter:
             subprocess.Popen(cmd, shell=True, creationflags=0x08000000)
             return "Подключаю WireGuard"
         except Exception as e:
+            logger.warning("WireGuard connect error: %s", e)
             return f"Ошибка WireGuard: {e}"
 
     def disconnect_wireguard(self, tunnel_name: str = ""):
@@ -55,6 +59,7 @@ class CoreAdapter:
                 self.kill_process("wireguard.exe")
             return "WireGuard отключен"
         except Exception as e:
+            logger.warning("WireGuard disconnect error: %s", e)
             return f"Ошибка отключения WireGuard: {e}"
 
     def connect_v2ray(self, v2ray_exe_path: str, config_path: str = ""):
@@ -68,6 +73,7 @@ class CoreAdapter:
             self.set_system_proxy(True)
             return "V2Ray запущен"
         except Exception as e:
+            logger.warning("V2Ray start error: %s", e)
             return f"Ошибка запуска V2Ray: {e}"
 
     def disconnect_v2ray(self):

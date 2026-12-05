@@ -5,8 +5,11 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QPoint, QRectF, QTimer
 from PyQt6.QtGui import QPainter, QPen, QColor, QFont, QPainterPath, QGuiApplication
 from yandex_music import Client
+from core.logger import get_logger
 from core.utils.config import load_config, save_config
 from gui.styles import get_main_style
+
+logger = get_logger("yandex_auth")
 
 
 class YandexAuthWorker(QThread):
@@ -44,6 +47,7 @@ class YandexAuthWorker(QThread):
             elif self.is_running:
                 self.auth_error.emit("Не удалось получить токен.")
         except Exception as e:
+            logger.warning("YandexMusic device auth error: %s", e)
             if self.is_running:
                 self.auth_error.emit(str(e))
 
@@ -223,8 +227,8 @@ class YandexAuthDialog(QDialog):
                 self.worker.code_received.disconnect()
                 self.worker.auth_success.disconnect()
                 self.worker.auth_error.disconnect()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("YandexAuthWorker signal disconnect skipped: %s", e)
         self._restore_parent_focus()
         super().reject()
 

@@ -2,6 +2,9 @@ import os
 import threading
 from pycaw.pycaw import AudioUtilities, ISimpleAudioVolume
 from comtypes import CoInitialize, CoUninitialize
+from core.logger import get_logger
+
+logger = get_logger("volume_ducker_win")
 
 
 class VolumeDucker:
@@ -32,12 +35,12 @@ class VolumeDucker:
                     orig_vol = self.saved_volumes[process.pid]
                     volume.SetMasterVolume(orig_vol * factor, None)
         except Exception as e:
-            print(f"[Volume Ducker Error]: {e}", flush=True)
+            logger.warning("[Volume Ducker Error]: %s", e)
         finally:
             try:
                 CoUninitialize()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("CoUninitialize duck skipped: %s", e)
 
     def duck(self, factor=0.05):
         with self._lock:
@@ -47,8 +50,8 @@ class VolumeDucker:
             try:
                 from core.system.actions import ym_manager
                 ym_manager.duck(factor)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("YandexMusic duck skipped: %s", e)
 
     def _restore_async(self):
         if not self.saved_volumes:
@@ -65,17 +68,17 @@ class VolumeDucker:
                         volume = session._ctl.QueryInterface(ISimpleAudioVolume)
                         saved_vol = self.saved_volumes[process.pid]
                         volume.SetMasterVolume(saved_vol, None)
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        logger.debug("Session volume restore failed (pid=%s): %s", process.pid, e)
 
             self.saved_volumes.clear()
         except Exception as e:
-            print(f"[Volume Ducker Error]: {e}", flush=True)
+            logger.warning("[Volume Ducker Error]: %s", e)
         finally:
             try:
                 CoUninitialize()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("CoUninitialize restore skipped: %s", e)
 
     def restore(self):
         with self._lock:
@@ -86,8 +89,8 @@ class VolumeDucker:
                 try:
                     from core.system.actions import ym_manager
                     ym_manager.unduck()
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug("YandexMusic unduck skipped in restore: %s", e)
 
     def force_restore(self):
         with self._lock:
@@ -96,5 +99,5 @@ class VolumeDucker:
             try:
                 from core.system.actions import ym_manager
                 ym_manager.unduck()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("YandexMusic unduck skipped in force_restore: %s", e)

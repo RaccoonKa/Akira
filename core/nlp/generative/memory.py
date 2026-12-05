@@ -77,7 +77,8 @@ def _extract_json_object(raw_text: str) -> dict | None:
     try:
         parsed = json.loads(match.group(0))
         return parsed if isinstance(parsed, dict) else None
-    except Exception:
+    except Exception as exc:
+        logger.debug("Memory JSON extraction failed: %s", exc)
         return None
 
 
@@ -160,8 +161,8 @@ def _notify_telegram_memory_sync():
     try:
         from services.telegram.telegram_bot import push_context_snapshot_to_server
         push_context_snapshot_to_server()
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Telegram memory snapshot sync skipped: %s", exc)
 
 
 class MemoryManager:
@@ -580,7 +581,8 @@ class MemoryManager:
 
         try:
             hours = float(ttl_hours) if ttl_hours is not None else DEFAULT_OPEN_LOOP_TTL_HOURS
-        except Exception:
+        except Exception as exc:
+            logger.debug("Invalid open loop ttl_hours %r (%s), using default", ttl_hours, exc)
             hours = DEFAULT_OPEN_LOOP_TTL_HOURS
         if hours <= 0:
             hours = DEFAULT_OPEN_LOOP_TTL_HOURS
@@ -1047,8 +1049,8 @@ class MemoryManager:
                         model_slug=target_model,
                         trace_id=get_trace_id(),
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Memory extraction usage recording skipped: %s", exc)
                 if response and getattr(response, "choices", None):
                     choice = response.choices[0]
                     raw_content = getattr(choice.message, "content", None)

@@ -8,8 +8,11 @@ import platform
 import subprocess
 import requests
 import tempfile
+from core.logger import get_logger
 from core.utils.config import get_resource_path, get_user_data_path
 from core.utils.platform_utils import subprocess_no_window_kwargs
+
+logger = get_logger("torrserver_manager")
 
 TORRSERVER_PORT = 8090
 TORRSERVER_URL = f"http://127.0.0.1:{TORRSERVER_PORT}"
@@ -96,7 +99,7 @@ class TorrServerManager:
                         if dl:
                             return dl
         except Exception as e:
-            print(f"[TorrServer Release Lookup Warning]: {e}")
+            logger.warning("[TorrServer Release Lookup Warning]: %s", e)
         return fallback_url
 
     def download_linux_binary(self, progress_callback=None) -> tuple[bool, str]:
@@ -151,8 +154,8 @@ class TorrServerManager:
                         if progress_callback:
                             try:
                                 progress_callback(downloaded, total_bytes)
-                            except Exception:
-                                pass
+                            except Exception as cb_err:
+                                logger.debug("TorrServer download progress callback error: %s", cb_err)
 
                 if downloaded < 1_000_000:
                     raise ValueError(f"Скачанный файл слишком мал ({downloaded} байт)")
@@ -163,9 +166,10 @@ class TorrServerManager:
 
             os.chmod(part_path, 0o755)
             os.replace(part_path, target_path)
-            print(f"[TorrServer]: Бинарник успешно загружен -> {target_path}", flush=True)
+            logger.info("[TorrServer]: Бинарник успешно загружен -> %s", target_path)
             return True, target_path
         except Exception as e:
+            logger.error("[TorrServer Binary Download Error]: %s", e)
             if os.path.exists(part_path):
                 try:
                     os.remove(part_path)
@@ -177,7 +181,8 @@ class TorrServerManager:
         try:
             r = requests.get(f"{TORRSERVER_URL}/echo", timeout=1.0)
             return r.status_code == 200
-        except Exception:
+        except Exception as e:
+            logger.debug("TorrServer echo probe failed: %s", e)
             return False
 
     def _ensure_optimal_config(self, torr_data_dir: str):
@@ -188,7 +193,8 @@ class TorrServerManager:
                 try:
                     with open(settings_file, "r", encoding="utf-8") as f:
                         data = json.load(f)
-                except Exception:
+                except Exception as e:
+                    logger.warning("Failed to parse TorrServer settings.json: %s", e)
                     data = {}
 
             bittorr = data.get("BitTorr", {})
@@ -207,7 +213,7 @@ class TorrServerManager:
             with open(settings_file, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
         except Exception as e:
-            print(f"[TorrServer Config Warning]: {e}")
+            logger.warning("[TorrServer Config Warning]: %s", e)
 
     def _apply_runtime_settings(self):
         try:
@@ -226,7 +232,7 @@ class TorrServerManager:
                 timeout=2.0
             )
         except Exception as e:
-            print(f"[TorrServer Settings Warning]: {e}")
+            logger.warning("[TorrServer Settings Warning]: %s", e)
 
     def start_server(self) -> bool:
         if self.is_running():
@@ -235,7 +241,7 @@ class TorrServerManager:
 
         bin_path = get_torrserver_bin_path()
         if not os.path.exists(bin_path):
-            print(f"[TorrServer Error]: Файл {bin_path} не найден!")
+            logger.error("[TorrServer Error]: Файл %s не найден!", bin_path)
             return False
 
         torr_data_dir = get_user_data_path("torrserver")
@@ -265,11 +271,11 @@ class TorrServerManager:
             for _ in range(25):
                 time.sleep(0.2)
                 if self.is_running():
-                    print(f"[TorrServer]: Локальный сервер запущен на порту {TORRSERVER_PORT}")
+                    logger.info("[TorrServer]: Локальный сервер запущен на порту %s", TORRSERVER_PORT)
                     self._apply_runtime_settings()
                     return True
         except Exception as e:
-            print(f"[TorrServer Start Error]: {e}")
+            logger.error("[TorrServer Start Error]: %s", e)
 
         return False
 
@@ -288,7 +294,7 @@ class TorrServerManager:
                 timeout=3.0
             )
         except Exception as e:
-            print(f"[TorrServer Add Warning]: {e}")
+            logger.warning("[TorrServer Add Warning]: %s", e)
 
         video_exts = ('.mkv', '.mp4', '.avi', '.ts', '.m4v', '.mov', '.wmv', '.webm')
         video_files = []
@@ -306,13 +312,13 @@ class TorrServerManager:
                         video_files = [f for f in file_stats if any(f.get("path", "").lower().endswith(ext) for ext in video_exts)]
                         if video_files:
                             video_files.sort(key=_natural_sort_key)
-                            print(f"[TorrServer]: Метаданные готовы, видеофайлов в раздаче: {len(video_files)}")
+                            logger.info("[TorrServer]: Метаданные готовы, видеофайлов в раздаче: %s", len(video_files))
                             break
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("TorrServer metadata poll failed: %s", e)
 
         if not video_files:
-            print("[TorrServer]: В раздаче не найдено видеофайлов (игры/архивы отсеяны)")
+            logger.info("[TorrServer]: В раздаче не найдено видеофайлов (игры/архивы отсеяны)")
             return None
 
         final_hash = lookup_hash or torrent_hash
@@ -324,7 +330,7 @@ class TorrServerManager:
                 json={"hash": final_hash, "index": first_file_id},
                 timeout=2.0
             )
-            print(f"[TorrServer]: Предзагрузка буфера для файла ID={first_file_id}...")
+            logger.info("[TorrServer]: Предзагрузка буфера для файла ID=%s...", first_file_id)
             # Опрашиваем статус предзагрузки до готовности первых блоков (до 5 сек)
             for _ in range(10):
                 time.sleep(0.4)
@@ -336,12 +342,12 @@ class TorrServerManager:
                         down_speed = st.get("download_speed", 0)
                         peers = st.get("active_peers", 0) or st.get("connected_seeders", 0)
                         if preload > 1024 * 1024 or (down_speed > 200 * 1024 and preload > 512 * 1024):
-                            print(f"[TorrServer]: Буфер готов ({preload // 1024} КБ, пиров: {peers}). Запускаем плеер!")
+                            logger.info("[TorrServer]: Буфер готов (%s КБ, пиров: %s). Запускаем плеер!", preload // 1024, peers)
                             break
-                except Exception:
-                    pass
+                except Exception as st_err:
+                    logger.debug("TorrServer preload stat poll failed: %s", st_err)
         except Exception as e:
-            print(f"[TorrServer Preload Warning]: {e}")
+            logger.warning("[TorrServer Preload Warning]: %s", e)
 
         if len(video_files) > 1 or is_series:
             playlist_path = os.path.join(tempfile.gettempdir(), "akira_playlist.m3u")

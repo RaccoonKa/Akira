@@ -20,7 +20,10 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtSvg import QSvgRenderer
 from PyQt6.QtMultimedia import QSoundEffect
+from core.logger import get_logger
 from core.utils.config import get_api_key, load_config, save_config, get_user_data_path, get_resource_path
+
+logger = get_logger("settings_window")
 from core.utils.updater import CURRENT_VERSION, DownloaderThread, apply_update_and_restart
 from gui.dialogs.voice_enrollment_dialog import VoiceEnrollmentDialog
 from core.nlp.speaker_verifier import SpeakerVerifier
@@ -50,7 +53,8 @@ def is_valid_wav(path: str) -> bool:
             if not data:
                 return False
             return True
-    except Exception:
+    except Exception as e:
+        logger.debug("WAV validation failed (%s): %s", path, e)
         return False
 
 
@@ -63,8 +67,8 @@ def convert_audio_to_wav(src_path: str, dst_path: str) -> bool:
             shutil.copy(src_path, dst_path)
             if is_valid_wav(dst_path):
                 return True
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("WAV direct copy failed (%s): %s", src_path, e)
 
     try:
         import soundfile as sf
@@ -73,8 +77,8 @@ def convert_audio_to_wav(src_path: str, dst_path: str) -> bool:
             sf.write(dst_path, data, sr, format="WAV")
             if is_valid_wav(dst_path):
                 return True
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug("soundfile WAV conversion failed (%s): %s", src_path, e)
 
     try:
         from pydub import AudioSegment
@@ -83,8 +87,8 @@ def convert_audio_to_wav(src_path: str, dst_path: str) -> bool:
             sound.export(dst_path, format="wav")
             if is_valid_wav(dst_path):
                 return True
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug("pydub WAV conversion failed (%s): %s", src_path, e)
 
     try:
         import torchaudio
@@ -93,8 +97,8 @@ def convert_audio_to_wav(src_path: str, dst_path: str) -> bool:
             torchaudio.save(dst_path, waveform, sr)
             if is_valid_wav(dst_path):
                 return True
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug("torchaudio WAV conversion failed (%s): %s", src_path, e)
 
     try:
         import subprocess
@@ -105,14 +109,14 @@ def convert_audio_to_wav(src_path: str, dst_path: str) -> bool:
         )
         if res.returncode == 0 and is_valid_wav(dst_path):
             return True
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug("ffmpeg WAV conversion failed (%s): %s", src_path, e)
 
     if os.path.exists(dst_path):
         try:
             os.remove(dst_path)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Temp invalid WAV removal skipped (%s): %s", dst_path, e)
 
     return False
 
@@ -1205,7 +1209,7 @@ class SettingsFrame(QFrame):
             if dialog.exec():
                 self.load_settings()
         except Exception as e:
-            print(f"[Telegram Pair Error]: {e}")
+            logger.error("[Telegram Pair Error]: %s", e)
 
     def _get_status_colors(self):
         if self.current_theme == "light":
@@ -2126,8 +2130,8 @@ class SettingsFrame(QFrame):
                 try:
                     shutil.copy(f, os.path.join(face_dir, os.path.basename(f)))
                     count += 1
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.warning("Failed to copy owner face photo %s: %s", f, e)
             active_col, _ = self._get_status_colors()
             self.status_label.setText(f"✓ ФОТО: +{count}")
             self.status_label.setStyleSheet(f"color: {active_col}; font-size: 8px")
@@ -2159,7 +2163,7 @@ class SettingsFrame(QFrame):
                         pass
                 winreg.CloseKey(key)
             except Exception as e:
-                print(f"[Autostart Reg Error]: {e}")
+                logger.error("[Autostart Reg Error]: %s", e)
             return
 
         # Linux (Linux Mint Cinnamon / FreeDesktop ~/.config/autostart/akira.desktop)
@@ -2172,7 +2176,7 @@ class SettingsFrame(QFrame):
                 if os.path.exists(desktop_file):
                     os.remove(desktop_file)
             except Exception as e:
-                print(f"[Autostart Desktop Remove Error]: {e}")
+                logger.error("[Autostart Desktop Remove Error]: %s", e)
             return
 
         def _desktop_quote(arg: str) -> str:
@@ -2223,7 +2227,7 @@ class SettingsFrame(QFrame):
             with open(desktop_file, "w", encoding="utf-8") as f:
                 f.write("\n".join(lines) + "\n")
         except Exception as e:
-            print(f"[Autostart Desktop Write Error]: {e}")
+            logger.error("[Autostart Desktop Write Error]: %s", e)
 
     def _on_preview_playing_changed(self):
         if self.preview_sound.isPlaying():
@@ -2850,7 +2854,8 @@ class SettingsFrame(QFrame):
         try:
             from services.usage_tracker import get_usage_tracker
             stats = get_usage_tracker().get_stats()
-        except Exception:
+        except Exception as e:
+            logger.debug("FinOps stats fetch failed: %s", e)
             return
 
         today = stats.get("today", {})
@@ -2905,8 +2910,8 @@ class SettingsFrame(QFrame):
         try:
             from services.usage_tracker import get_usage_tracker
             get_usage_tracker().reset_session_counters()
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("FinOps session reset failed: %s", e)
         self.refresh_finops_ui()
 
     def _on_finops_continue_today_clicked(self):
@@ -2915,8 +2920,8 @@ class SettingsFrame(QFrame):
             tracker = get_usage_tracker()
             tracker.allow_budget_bypass_today()
             tracker.reset_session_counters()
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("FinOps budget bypass failed: %s", e)
         self.refresh_finops_ui()
 
     def _update_routerai_status_ui(self):
@@ -3232,8 +3237,8 @@ class SettingsFrame(QFrame):
         if os.path.exists(old_alarm_path) and not os.path.exists(new_alarm_path):
             try:
                 shutil.move(old_alarm_path, new_alarm_path)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("Custom alarm migration failed: %s", e)
 
         saved_alarm_path = cfg.get("custom_alarm_path", "")
         if saved_alarm_path == old_alarm_path and os.path.exists(new_alarm_path):
@@ -3412,7 +3417,7 @@ class SettingsFrame(QFrame):
         except Exception as e:
             self.status_label.setText("✕ ОШИБКА")
             self.status_label.setStyleSheet("color: #ff5252; font-size: 8px")
-            print(f"[Settings Save Error]: {e}")
+            logger.error("[Settings Save Error]: %s", e)
 
     def _on_border_anim_step(self, val):
         self.border_opacity = float(val)

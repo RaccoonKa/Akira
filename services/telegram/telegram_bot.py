@@ -17,6 +17,8 @@ import psutil
 import websockets
 from PyQt6.QtCore import QThread
 
+from core.logger import get_logger
+
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.append(str(ROOT_DIR))
@@ -26,6 +28,8 @@ from core.system.actions import SystemActions
 from core.utils.config import get_api_key, get_hub_base_url, get_hub_ws_url, get_user_data_path, load_config, save_config
 from core.utils.text_cleaner import clean_chat_display_text
 from core.utils.platform_utils import take_screenshot_pil, open_video_capture, subprocess_no_window_kwargs
+
+logger = get_logger("telegram_bot")
 
 if sys.platform == "win32":
     import core.system.platform_win as _platform_power
@@ -128,8 +132,8 @@ def get_hardware_status() -> str:
                         f"{gpu_name}\n   Температура: {temp}°C | Нагрузка: {util}%\n"
                         f"   VRAM: {int(mem_used)} МБ / {int(mem_total)} МБ"
                     )
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("nvidia-smi status query failed: %s", e)
 
     return (
         f"📊 **Текущий статус ПК:**\n\n"
@@ -147,7 +151,7 @@ def take_screenshot_base64() -> str:
         shot.save(buf, format="PNG")
         return base64.b64encode(buf.getvalue()).decode("utf-8")
     except Exception as e:
-        print(f"[Screenshot Error]: {e}")
+        logger.error("[Screenshot Error]: %s", e)
         return ""
 
 
@@ -264,10 +268,11 @@ def _read_pairing_session() -> dict | None:
             _write_pairing_session(sess)
             try:
                 legacy_path.unlink()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Legacy pairing session cleanup failed: %s", e)
         return sess
-    except Exception:
+    except Exception as e:
+        logger.warning("Failed to read pairing session %s: %s", source_path, e)
         return None
 
 
@@ -288,11 +293,11 @@ def _load_sync_state() -> dict:
                     _save_sync_state(val)
                     try:
                         legacy_path.unlink()
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        logger.debug("Legacy sync state cleanup failed: %s", e)
                 return {"last_pulled_cloud_id": val}
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("Failed to load sync state %s: %s", source_path, e)
     return {"last_pulled_cloud_id": 0}
 
 
@@ -301,8 +306,8 @@ def _save_sync_state(last_pulled_cloud_id: int):
         os.makedirs(SYNC_STATE_PATH.parent, exist_ok=True)
         with open(SYNC_STATE_PATH, "w", encoding="utf-8") as f:
             json.dump({"last_pulled_cloud_id": int(last_pulled_cloud_id)}, f, ensure_ascii=False, indent=2)
-    except Exception:
-        pass
+    except Exception as e:
+        logger.warning("Failed to save sync state %s: %s", SYNC_STATE_PATH, e)
 
 
 def _parse_cloud_timestamp(raw_ts) -> float:
@@ -320,7 +325,8 @@ def _parse_cloud_timestamp(raw_ts) -> float:
     try:
         from datetime import datetime
         return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
-    except Exception:
+    except Exception as e:
+        logger.debug("Cloud timestamp parse failed (%r): %s", text, e)
         return 0.0
 
 
@@ -409,8 +415,8 @@ def push_context_snapshot_to_server(force: bool = False) -> bool:
             fut = asyncio.run_coroutine_threadsafe(active_ws_client.ws.send(raw), active_ws_client.loop)
             fut.result(timeout=1.2)
             return True
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Direct ws send failed, queueing outgoing message: %s", e)
 
     if outgoing_queue is not None:
         active_ws_client.loop.call_soon_threadsafe(outgoing_queue.put_nowait, raw)
@@ -447,7 +453,7 @@ class DownloadWatcher:
         self.stop()
         self.running = True
         self.task = asyncio.create_task(self._watch_loop())
-        print("[DownloadWatcher]: Режим наблюдения за закачками запущен", flush=True)
+        logger.info("[DownloadWatcher]: Режим наблюдения за закачками запущен")
 
     def stop(self):
         self.running = False
@@ -458,7 +464,7 @@ class DownloadWatcher:
     def cancel_shutdown(self):
         self.stop()
         _platform_power.cancel_shutdown()
-        print("[DownloadWatcher]: Автовыключение отменено", flush=True)
+        logger.info("[DownloadWatcher]: Автовыключение отменено")
 
     async def _watch_loop(self):
         try:
@@ -506,13 +512,13 @@ class DownloadWatcher:
                     self.running = False
                     _enqueue_message({"action": "download_completed"})
                     _platform_power.shutdown_system(delay_seconds=60)
-                    print("[DownloadWatcher]: Закачки завершены, запущен таймер на 60с перед выключением", flush=True)
+                    logger.info("[DownloadWatcher]: Закачки завершены, запущен таймер на 60с перед выключением")
                     break
 
         except asyncio.CancelledError:
             pass
         except Exception as e:
-            print(f"[DownloadWatcher Error]: {e}", flush=True)
+            logger.error("[DownloadWatcher Error]: %s", e)
 
 
 class TelegramBotThread(QThread):
@@ -544,8 +550,8 @@ class TelegramBotThread(QThread):
                     for task in pending:
                         task.cancel()
                     self.loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("TelegramBotThread pending task shutdown failed: %s", e)
             finally:
                 self.loop.close()
 
@@ -573,15 +579,15 @@ class TelegramBotThread(QThread):
                 ) as ws:
                     self.ws = ws
                     _initial_pull_completed = False
-                    print(f"[TelegramBot]: Связь с сервером установлена (UUID: {device_id})", flush=True)
+                    logger.info("[TelegramBot]: Связь с сервером установлена (UUID: %s)", device_id)
 
                     cfg_now = load_config()
                     if cfg_now.get("api_keys", {}).get("telegram_admin_id"):
                         try:
                             await ws.send(json.dumps(build_cloud_profile_payload(cfg_now)))
                             await ws.send(json.dumps({"action": "pull_cloud_history"}))
-                        except Exception:
-                            pass
+                        except Exception as e:
+                            logger.warning("Initial Telegram cloud sync failed: %s", e)
 
                     if pending_token_registration and time.time() < pending_token_registration.get("expires_at", 0):
                         await ws.send(json.dumps({
@@ -597,8 +603,8 @@ class TelegramBotThread(QThread):
                                     "token": sess["token"],
                                     "expires_at": sess["expires_at"]
                                 }))
-                        except Exception:
-                            pass
+                        except Exception as e:
+                            logger.warning("Pending pairing token registration failed: %s", e)
 
                     async def sender_task():
                         while self._running and not getattr(ws, "closed", False):
@@ -608,7 +614,8 @@ class TelegramBotThread(QThread):
                                 outgoing_queue.task_done()
                             except asyncio.CancelledError:
                                 break
-                            except Exception:
+                            except Exception as e:
+                                logger.debug("Telegram sender task exited: %s", e)
                                 break
 
                     async def receiver_task():
@@ -621,7 +628,8 @@ class TelegramBotThread(QThread):
                                 asyncio.create_task(self._handle_server_message(data))
                             except asyncio.CancelledError:
                                 break
-                            except Exception:
+                            except Exception as e:
+                                logger.debug("Telegram receiver task exited: %s", e)
                                 break
 
                     t_send = asyncio.create_task(sender_task())
@@ -636,18 +644,20 @@ class TelegramBotThread(QThread):
                     for d in done:
                         try:
                             d.result()
-                        except Exception:
-                            pass
+                        except Exception as e:
+                            logger.debug("Telegram ws subtask finished with error: %s", e)
 
             except (websockets.ConnectionClosed, OSError, asyncio.TimeoutError) as e:
                 self.ws = None
                 if not self._running:
                     break
+                logger.debug("Telegram ws disconnected, reconnecting: %s", e)
                 await asyncio.sleep(2)
             except Exception as e:
                 self.ws = None
                 if not self._running:
                     break
+                logger.warning("Telegram ws loop unexpected error: %s", e)
                 await asyncio.sleep(2)
 
     async def _handle_server_message(self, data: dict):
@@ -689,13 +699,14 @@ class TelegramBotThread(QThread):
 
             session_data = {"status": "paired", "user_id": user_id, "user_name": user_name}
             _write_pairing_session(session_data)
-            print(f"[TelegramBot]: ПК успешно привязан к {user_name} ({user_id})!", flush=True)
+            logger.info("[TelegramBot]: ПК успешно привязан к %s (%s)!", user_name, user_id)
 
             sync_payload = build_cloud_profile_payload(cfg)
             if self.ws is not None and not getattr(self.ws, "closed", False):
                 try:
                     await self.ws.send(json.dumps(sync_payload))
-                except Exception:
+                except Exception as e:
+                    logger.debug("Immediate cloud profile sync failed, queued: %s", e)
                     _enqueue_message(sync_payload)
             else:
                 _enqueue_message(sync_payload)
@@ -735,7 +746,8 @@ class TelegramBotThread(QThread):
                 if self.ws is not None and not getattr(self.ws, "closed", False):
                     try:
                         await self.ws.send(ack_msg)
-                    except Exception:
+                    except Exception as e:
+                        logger.debug("Immediate cloud history ack failed, queued: %s", e)
                         _enqueue_message({"action": "ack_cloud_history", "max_id": max_id})
                 else:
                     _enqueue_message({"action": "ack_cloud_history", "max_id": max_id})
@@ -762,6 +774,7 @@ class TelegramBotThread(QThread):
                 saved_path = await self.loop.run_in_executor(None, _save_file_to_downloads, filename, b64_data)
                 resp_payload = {"saved_path": saved_path}
             except Exception as e:
+                logger.warning("Incoming Telegram file save failed (%s): %s", filename, e)
                 resp_payload = {"error": str(e)}
 
         elif action == "screenshot":
@@ -848,7 +861,7 @@ class TelegramBotThread(QThread):
                     task.cancel()
             try:
                 self.loop.call_soon_threadsafe(_cancel_all)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("TelegramBotThread stop cancel dispatch failed: %s", e)
         if self.isRunning():
             self.wait(1800)

@@ -12,8 +12,10 @@ import struct
 import threading
 import numpy as np
 import psutil
-from core.logger import generate_trace_id, trace_context
+from core.logger import generate_trace_id, get_logger, trace_context
 from services.telegram.telegram_bot import TelegramBotThread
+
+logger = get_logger("chat_window")
 from services.ide_bridge_server import DEFAULT_IDE_BRIDGE_PORT, IdeBridgeServer
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
@@ -27,7 +29,8 @@ from PyQt6.QtCore import (
 )
 try:
     from PyQt6.QtMultimedia import QMediaPlayer, QAudioOutput
-except Exception:
+except Exception as e:
+    logger.debug("QtMultimedia unavailable for holiday players: %s", e)
     QMediaPlayer = QAudioOutput = None
 from PyQt6.QtGui import (
     QPainter, QPen, QColor, QLinearGradient, QRadialGradient, QGradient,
@@ -101,7 +104,8 @@ if sys.platform == "win32":
         _DeleteObject = _gdi32.DeleteObject
         _DeleteObject.argtypes = [ctypes.c_void_p]
         _DeleteObject.restype = wintypes.BOOL
-    except Exception:
+    except Exception as e:
+        logger.debug("Win32 DWM/GDI handles unavailable: %s", e)
         _dwmapi = None
         _gdi32 = None
         _user32 = None
@@ -399,15 +403,15 @@ class AudioVisualizerWorker(QThread):
         if CoInitialize:
             try:
                 CoInitialize()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("AudioVisualizer CoInitialize skipped: %s", e)
 
         try:
             import soundcard as sc
             if hasattr(sc, "SoundcardRuntimeWarning"):
                 warnings.filterwarnings("ignore", category=sc.SoundcardRuntimeWarning)
         except Exception as e:
-            print(f"[Audio Visualizer Warning]: soundcard недоступен: {e}")
+            logger.warning("[Audio Visualizer Warning]: soundcard недоступен: %s", e)
             return
 
         last_err_ts = 0.0
@@ -421,7 +425,8 @@ class AudioVisualizerWorker(QThread):
                 mic = None
                 try:
                     mic = sc.get_microphone(default_speaker.id, include_loopback=True)
-                except Exception:
+                except Exception as e:
+                    logger.debug("Soundcard get_microphone loopback fallback: %s", e)
                     mic = None
 
                 if not mic:
@@ -463,6 +468,7 @@ class AudioVisualizerWorker(QThread):
                                 self.audio_data_signal.emit(normalized, 45.0, True)
                         break
                     except Exception as open_err:
+                        logger.debug("AudioVisualizer loopback open failed (sr=%s): %s", sr, open_err)
                         last_open_err = open_err
                         if self._should_stop():
                             break
@@ -472,15 +478,15 @@ class AudioVisualizerWorker(QThread):
             except Exception as e:
                 now_ts = time.time()
                 if now_ts - last_err_ts >= 30.0:
-                    print(f"[Audio Visualizer Error]: {e}")
+                    logger.warning("[Audio Visualizer Error]: %s", e)
                     last_err_ts = now_ts
                 self._stop_event.wait(0.8)
 
         if CoUninitialize:
             try:
                 CoUninitialize()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("AudioVisualizer CoUninitialize skipped: %s", e)
 
     def stop(self):
         self.running = False
@@ -550,7 +556,8 @@ class AmbientChatterWorker(QThread):
             summary = ""
             try:
                 summary = activity_tracker.get_recent_summary_text()
-            except Exception:
+            except Exception as e:
+                logger.debug("AmbientChatter activity summary unavailable: %s", e)
                 summary = ""
 
             res = AmbientChatterGenerator.generate_phrase(
@@ -561,7 +568,7 @@ class AmbientChatterWorker(QThread):
             if res and res[0] and not self._is_cancelled():
                 self.phrase_ready.emit(res[0], res[1])
         except Exception as e:
-            print(f"[AmbientChatter Warning]: {e}")
+            logger.warning("[AmbientChatter Warning]: %s", e)
 
 
 class TorrServerDownloadWorker(QThread):
@@ -647,8 +654,8 @@ class VlcInstallWorker(QThread):
 
         try:
             ym_manager.reinit_vlc()
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("VlcInstallWorker ym_manager.reinit_vlc failed: %s", e)
 
         title = self.movie_payload.get("title", "Видео")
         magnet = self.movie_payload.get("magnet", "")
@@ -1370,7 +1377,8 @@ class ChatHistoryFeed(SmoothScrollArea):
             cfg = load_config()
             name = str(cfg.get("user_name", "")).strip()
             return name or "Вы"
-        except Exception:
+        except Exception as e:
+            logger.debug("Chat user_name lookup fallback: %s", e)
             return "Вы"
 
     def set_fonts(self, font_family: str, chat_font_family: str = None):
@@ -2281,8 +2289,8 @@ class _XcbConfigureNotifyGate(QAbstractNativeEventFilter):
                 if win_id == self.wid and width == self.expected_width:
                     self.triggered = True
                     QTimer.singleShot(0, self.on_matched)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("XCB ConfigureNotify inspect failed: %s", e)
         return False, 0
 
 
@@ -2478,8 +2486,8 @@ class MainWindow(QWidget):
             get_usage_tracker().register_budget_alert_callback(
                 lambda reason: self._budget_alert_requested.emit(str(reason or ""))
             )
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Budget alert callback registration skipped: %s", e)
         register_holiday_audio_hooks(
             is_playing_fn=self._is_holiday_song_active,
             stop_fn=self._stop_holiday_song_threadsafe,
@@ -2499,15 +2507,15 @@ class MainWindow(QWidget):
                 _DwmSetWindowAttribute(hwnd, DWMWA_HAS_ICONIC_BITMAP, ctypes.byref(val_true), ctypes.sizeof(val_true))
                 val_corner = ctypes.c_int(DWMWCP_DONOTROUND)
                 _DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ctypes.byref(val_corner), ctypes.sizeof(val_corner))
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("DWM iconic thumbnail setup skipped: %s", e)
 
     def invalidate_taskbar_thumbnail(self):
         if _DwmInvalidateIconicBitmaps and hasattr(self, "winId"):
             try:
                 _DwmInvalidateIconicBitmaps(int(self.winId()))
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("DWM iconic bitmap invalidation skipped: %s", e)
 
     MINI_PLACEHOLDERS = [
         "слушаю...",
@@ -2599,8 +2607,8 @@ class MainWindow(QWidget):
             try:
                 tint = "20E8EEF5" if theme == "light" else "25080805"
                 enable_window_acrylic(int(self.winId()), tint)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("MainWindow apply_theme acrylic skipped: %s", e)
 
         if not initial:
             cfg = load_config()
@@ -2636,8 +2644,8 @@ class MainWindow(QWidget):
                     QSystemTrayIcon.MessageIcon.Warning,
                     6000,
                 )
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("FinOps tray notification skipped: %s", e)
         if hasattr(self, "settings_panel") and hasattr(self.settings_panel, "refresh_finops_ui"):
             self.settings_panel.refresh_finops_ui()
         if "IDE Bridge" in clean_reason and hasattr(self, "chat_history"):
@@ -2748,8 +2756,8 @@ class MainWindow(QWidget):
                 self._x11_gravity_wid = wid
             finally:
                 disp.close()
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("X11 NorthEastGravity hint skipped: %s", e)
 
     def _cancel_x11_handoff(self, restore_updates: bool = True):
         timer = getattr(self, "_x11_handoff_timer", None)
@@ -2757,8 +2765,8 @@ class MainWindow(QWidget):
             try:
                 timer.stop()
                 timer.deleteLater()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("X11 handoff timer cleanup skipped: %s", e)
             self._x11_handoff_timer = None
         filt = getattr(self, "_x11_handoff_filter", None)
         if filt is not None:
@@ -2766,8 +2774,8 @@ class MainWindow(QWidget):
             if app is not None:
                 try:
                     app.removeNativeEventFilter(filt)
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug("X11 native event filter removal skipped: %s", e)
             self._x11_handoff_filter = None
         if restore_updates and not self.updatesEnabled():
             self.setUpdatesEnabled(True)
@@ -2846,8 +2854,8 @@ class MainWindow(QWidget):
                     hwnd = int(self.mini_window.winId())
                     _user32.BringWindowToTop(hwnd)
                     _user32.SetForegroundWindow(hwnd)
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug("Win32 mini_window bring_to_front skipped: %s", e)
             return
 
         if not self.isVisible() or self.isMinimized() or (sys.platform != "win32" and self.windowOpacity() < 0.99):
@@ -2860,8 +2868,8 @@ class MainWindow(QWidget):
                 hwnd = int(self.winId())
                 _user32.BringWindowToTop(hwnd)
                 _user32.SetForegroundWindow(hwnd)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Win32 main window bring_to_front skipped: %s", e)
 
     def nativeEvent(self, eventType, message):
         if sys.platform != "win32":
@@ -2890,8 +2898,8 @@ class MainWindow(QWidget):
                                     if _DeleteObject:
                                         _DeleteObject(hbmp)
                                 return True, 0
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Win32 iconic thumbnail generation skipped: %s", e)
         return False, 0
     
     def show_animated(self, from_minimize: bool = False):
@@ -2977,8 +2985,8 @@ class MainWindow(QWidget):
                     _user32.SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
                     _user32.BringWindowToTop(hwnd)
                     _user32.SetForegroundWindow(hwnd)
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug("Win32 show_animated SetWindowPos skipped: %s", e)
 
             self.opening_anim = QPropertyAnimation(self, b"pos")
             self.opening_anim.setDuration(450)
@@ -3291,8 +3299,8 @@ class MainWindow(QWidget):
 
             try:
                 self.expand_anim.finished.disconnect()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("expand_anim finished disconnect skipped: %s", e)
 
             self.expand_anim.stop()
             self.expand_anim.setDuration(620)
@@ -3306,8 +3314,8 @@ class MainWindow(QWidget):
                 self.studio_panel.show()
                 try:
                     self.studio_fade_anim.finished.disconnect()
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug("studio_fade_anim expand disconnect skipped: %s", e)
                 self.studio_fade_anim.stop()
                 self.studio_fade_anim.setDuration(280)
                 self.studio_fade_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
@@ -3332,8 +3340,8 @@ class MainWindow(QWidget):
 
             try:
                 self.studio_fade_anim.finished.disconnect()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("studio_fade_anim collapse disconnect skipped: %s", e)
             self.studio_fade_anim.stop()
             self.studio_fade_anim.setDuration(200)
             self.studio_fade_anim.setEasingCurve(QEasingCurve.Type.InQuad)
@@ -3347,8 +3355,8 @@ class MainWindow(QWidget):
 
                 try:
                     self.expand_anim.finished.disconnect()
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug("expand_anim collapse disconnect skipped: %s", e)
                 self.expand_anim.stop()
                 self.expand_anim.setDuration(580)
                 self.expand_anim.setEasingCurve(QEasingCurve.Type.InOutCubic)
@@ -3393,8 +3401,8 @@ class MainWindow(QWidget):
 
             try:
                 self.studio_fade_anim.finished.disconnect()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("studio_fade_anim mini disconnect skipped: %s", e)
             self.studio_fade_anim.stop()
             self.studio_fade_anim.setDuration(170)
             self.studio_fade_anim.setEasingCurve(QEasingCurve.Type.InQuad)
@@ -3405,8 +3413,8 @@ class MainWindow(QWidget):
                 self.studio_panel.hide()
                 try:
                     self.expand_anim.finished.disconnect()
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug("expand_anim mini disconnect skipped: %s", e)
                 self.expand_anim.stop()
                 self.expand_anim.setDuration(280)
                 self.expand_anim.setEasingCurve(QEasingCurve.Type.InOutCubic)
@@ -3559,8 +3567,8 @@ class MainWindow(QWidget):
                 try:
                     tint = "20E8EEF5" if self.current_theme == "light" else "25080805"
                     enable_window_acrylic(int(self.winId()), tint)
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug("restore_from_mini acrylic skipped: %s", e)
 
             main_pos_anim = QPropertyAnimation(self, b"pos")
             main_pos_anim.setDuration(320)
@@ -3968,8 +3976,8 @@ class MainWindow(QWidget):
                 self.warned_battery_tg_30 = False
             elif percent > 30:
                 self.warned_battery_25 = False
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Battery poll check skipped: %s", e)
 
     def on_user_left(self):
         self.absence_start_time = time.time()
@@ -4113,14 +4121,14 @@ class MainWindow(QWidget):
                 return True
             if getattr(ym_manager, 'player', None) and ym_manager.player.is_playing():
                 return True
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("YandexMusic active playback check skipped: %s", e)
         try:
             from services.torrent.vlc_player import vlc_player
             if vlc_player.is_playing():
                 return True
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("VLC active playback check skipped: %s", e)
         return False
 
     def _can_trigger_ambient_chatter(self) -> bool:
@@ -4239,7 +4247,7 @@ class MainWindow(QWidget):
         try:
             self.shutdown()
         except Exception as e:
-            print(f"[Shutdown Error]: {e}")
+            logger.error("[Shutdown Error]: %s", e)
         if hasattr(self, 'ny_check_timer') and self.ny_check_timer and self.ny_check_timer.isActive():
             self.ny_check_timer.stop()
         if hasattr(self, 'ambient_timer') and self.ambient_timer and self.ambient_timer.isActive():
@@ -4295,8 +4303,8 @@ class MainWindow(QWidget):
             cfg = load_config()
             cfg["last_exit_timestamp"] = time.time()
             save_config(cfg)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("Failed to save last_exit_timestamp: %s", e)
 
     def _generate_smart_greeting(self) -> str:
         cfg = load_config()
@@ -4329,7 +4337,8 @@ class MainWindow(QWidget):
             act_summary = ""
             try:
                 act_summary = activity_tracker.get_recent_summary_text()
-            except Exception:
+            except Exception as e:
+                logger.debug("Startup greeting activity summary unavailable: %s", e)
                 act_summary = ""
             return build_new_year_greeting(
                 user_name=user_name,
@@ -4511,7 +4520,8 @@ class MainWindow(QWidget):
                 self._ny_chime_audio = QAudioOutput(self)
                 self._ny_chime_player = QMediaPlayer(self)
                 self._ny_chime_player.setAudioOutput(self._ny_chime_audio)
-            except Exception:
+            except Exception as e:
+                logger.warning("Holiday chime player init failed: %s", e)
                 self._ny_chime_player = None
                 self._ny_chime_audio = None
 
@@ -4521,7 +4531,8 @@ class MainWindow(QWidget):
                 self._ny_song_player = QMediaPlayer(self)
                 self._ny_song_player.setAudioOutput(self._ny_song_audio)
                 self._ny_song_player.mediaStatusChanged.connect(self._on_ny_song_media_status)
-            except Exception:
+            except Exception as e:
+                logger.warning("Holiday song player init failed: %s", e)
                 self._ny_song_player = None
                 self._ny_song_audio = None
 
@@ -4535,12 +4546,12 @@ class MainWindow(QWidget):
             try:
                 from core.system.actions import ym_manager
                 ym_manager.unduck()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Holiday ym_manager unduck skipped: %s", e)
             try:
                 volume_ducker.restore()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Holiday volume_ducker restore skipped: %s", e)
 
     def _step_new_year_song_fade(self):
         if self._ny_song_audio is None or self._ny_song_player is None:
@@ -4554,8 +4565,8 @@ class MainWindow(QWidget):
                 self._ny_song_fade_timer.stop()
                 try:
                     self._ny_song_player.stop()
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug("Holiday song fade-out stop skipped: %s", e)
                 self._ny_song_playing = False
                 self._ny_song_fading_out = False
                 self._release_ny_ducks()
@@ -4583,13 +4594,13 @@ class MainWindow(QWidget):
         try:
             from core.system.actions import ym_manager
             ym_manager.duck(factor=0.08)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Holiday song ym_manager duck skipped: %s", e)
         try:
             volume_ducker.duck(factor=0.12)
             self._ny_ducked_audio = True
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Holiday song volume_ducker duck skipped: %s", e)
 
         self._ny_song_fading_out = False
         self._ny_song_playing = True
@@ -4606,8 +4617,8 @@ class MainWindow(QWidget):
         if chime_player is not None:
             try:
                 chime_player.stop()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Holiday chime player stop skipped: %s", e)
 
         if not was_playing:
             self._release_ny_ducks()
@@ -4618,8 +4629,8 @@ class MainWindow(QWidget):
             if self._ny_song_player is not None:
                 try:
                     self._ny_song_player.stop()
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug("Holiday song player stop skipped: %s", e)
             self._ny_song_playing = False
             self._ny_song_fading_out = False
             self._release_ny_ducks()
@@ -4669,13 +4680,13 @@ class MainWindow(QWidget):
         try:
             from core.system.actions import ym_manager
             ym_manager.duck(factor=0.18)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Holiday celebration ym_manager duck skipped: %s", e)
         try:
             volume_ducker.duck(factor=0.22)
             self._ny_ducked_audio = True
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Holiday celebration volume_ducker duck skipped: %s", e)
 
         if hasattr(self, "bg_frame"):
             self.bg_frame.start_new_year_effect(duration_sec=22.0)
@@ -4696,7 +4707,8 @@ class MainWindow(QWidget):
                     self._ny_chime_player.setSource(QUrl.fromLocalFile(chime_path))
                     self._ny_chime_player.play()
                     chime_delay_ms = 2600
-                except Exception:
+                except Exception as e:
+                    logger.warning("Holiday chime playback failed: %s", e)
                     chime_delay_ms = 650
 
         if greeting_override:
@@ -4705,7 +4717,8 @@ class MainWindow(QWidget):
             act_summary = ""
             try:
                 act_summary = activity_tracker.get_recent_summary_text()
-            except Exception:
+            except Exception as e:
+                logger.debug("Holiday celebration activity summary unavailable: %s", e)
                 act_summary = ""
             greeting_text = build_new_year_greeting(
                 user_name=cfg.get("user_name", "друг"),
@@ -4936,9 +4949,8 @@ class MainWindow(QWidget):
             try:
                 from services.telegram.telegram_bot import push_context_snapshot_to_server
                 push_context_snapshot_to_server()
-            except Exception:
-                pass
-        else:
+            except Exception as e:
+                logger.debug("Voice context snapshot push skipped: %s", e)
             self.left_panel.set_processing(False)
             if hasattr(self, 'mini_window'):
                 self.mini_window.mini_mic.set_processing(False)
@@ -5039,18 +5051,18 @@ class MainWindow(QWidget):
             try:
                 from services.telegram.telegram_bot import push_context_snapshot_to_server
                 push_context_snapshot_to_server()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Text context snapshot push skipped: %s", e)
 
     def on_stt_error(self, err):
-        pass
+        logger.warning("STT error reported to UI: %s", err)
 
     def closeEvent(self, event):
         try:
             from services.telegram.telegram_bot import push_context_snapshot_to_server
             push_context_snapshot_to_server(force=True)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Close context snapshot push skipped: %s", e)
         if not event.spontaneous():
             if not getattr(self, "_is_shutting_down", False) and (
                 hasattr(self, "tts_thread")
@@ -5076,13 +5088,13 @@ class MainWindow(QWidget):
         if callable(stopper):
             try:
                 stopper()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Worker %s() raised during shutdown: %s", stop_method, e)
         if hasattr(worker, "requestInterruption"):
             try:
                 worker.requestInterruption()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Worker requestInterruption failed: %s", e)
         if hasattr(worker, "isRunning") and worker.isRunning():
             worker.wait(wait_ms)
         if hasattr(worker, "isRunning") and worker.isRunning():
@@ -5093,13 +5105,13 @@ class MainWindow(QWidget):
                     worker.finished.connect(
                         lambda w=worker: detached.remove(w) if w in detached else None
                     )
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug("Detached worker finished hook skipped: %s", e)
                 try:
                     if hasattr(worker, "setParent"):
                         worker.setParent(None)
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug("Detached worker setParent(None) skipped: %s", e)
 
     def shutdown(self):
         if getattr(self, '_is_shutting_down', False):
@@ -5111,8 +5123,8 @@ class MainWindow(QWidget):
             try:
                 if t.isActive():
                     t.stop()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Startup timer stop skipped during shutdown: %s", e)
 
         if hasattr(self, 'ny_check_timer') and self.ny_check_timer and self.ny_check_timer.isActive():
             self.ny_check_timer.stop()
@@ -5145,15 +5157,15 @@ class MainWindow(QWidget):
         if hasattr(self, 'ide_bridge_server') and self.ide_bridge_server is not None:
             try:
                 self.ide_bridge_server.stop(timeout=2.0)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("IDE bridge shutdown error: %s", e)
 
         if hasattr(self, 'telegram_thread') and self.telegram_thread and self.telegram_thread.isRunning():
             try:
                 from services.telegram.telegram_bot import push_context_snapshot_to_server
                 push_context_snapshot_to_server(force=True)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Shutdown Telegram snapshot push skipped: %s", e)
             self._stop_worker_cooperatively(self.telegram_thread, stop_method="stop", wait_ms=1500)
 
         if hasattr(self, 'update_checker') and self.update_checker:

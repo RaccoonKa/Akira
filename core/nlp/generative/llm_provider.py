@@ -602,7 +602,8 @@ class LLMProvider:
         try:
             from core.database.chat_db import studio_db
             hits = studio_db.search_studio_history(user_text, limit=limit)
-        except Exception:
+        except Exception as exc:
+            logger.debug("Studio archive context lookup failed: %s", exc)
             return ""
         if not hits:
             return ""
@@ -659,8 +660,8 @@ class LLMProvider:
                     "Используй это знание органично: для придумывания снов, обсуждения его дня, шуток о переработках или отдыхе.\n"
                     "------------------------------------------------------"
                 )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Activity tracker context summary unavailable: %s", exc)
 
         with track_stage("memory_search", logger):
             lore_snippet = self.lore_rag.get_relevant_lore(user_text)
@@ -738,7 +739,8 @@ class LLMProvider:
                 try:
                     self._configure_gigachat_bypass(self.giga_client)
                     response = self.giga_client.chat(payload)
-                except Exception:
+                except Exception as retry_err:
+                    logger.warning("GigaChat retry failed after bypass refresh: %s", sanitize_log_text(retry_err))
                     raise e
 
         raw_answer = response.choices[0].message.content.strip()
@@ -774,8 +776,8 @@ class LLMProvider:
                 model_slug=model_slug,
                 trace_id=get_trace_id(),
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Usage tracking skipped in _ask_routerai: %s", exc)
 
         choice = response.choices[0] if response.choices else None
         if not choice:
@@ -802,8 +804,8 @@ class LLMProvider:
                         usage_source=usage_source,
                         slot=target_slot,
                     )
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("RouterAI signature inspection fallback: %s", exc)
             return fn(model_id, messages)
 
         return resolver.execute_sync_with_recovery(
@@ -1022,7 +1024,8 @@ class LLMProvider:
         try:
             from datetime import datetime
             return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
-        except Exception:
+        except Exception as exc:
+            logger.debug("Cloud timestamp parse failed for %r: %s", text, exc)
             return 0.0
 
     def merge_cloud_history(self, cloud_messages: list[dict], max_turns: int = 14) -> int:
@@ -1080,8 +1083,8 @@ class LLMProvider:
                 for u_txt, a_txt in pairs_for_memory:
                     try:
                         self.memory.extract_facts_async(client, model_id, u_txt, a_txt)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug("Cloud history memory extraction skipped: %s", exc)
 
         return len(valid)
 
@@ -1174,8 +1177,8 @@ class LLMProvider:
                     answer,
                     recent_context=recent_ctx or None,
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Memory fact extraction skipped after ask: %s", exc)
 
         return answer
 
@@ -1266,8 +1269,8 @@ class LLMProvider:
                         answer,
                         recent_context=recent_ctx or None,
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Memory fact extraction skipped after file ask: %s", exc)
             return answer
         except Exception as e:
             logger.error("LLM file context error on slot=%s: %s", effective_slot, sanitize_log_text(e))

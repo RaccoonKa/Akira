@@ -2,8 +2,11 @@ import os
 import threading
 import base64
 import cv2
+from core.logger import get_logger
 from services.telegram.telegram_bot import send_alert_to_server, send_text_to_server
 from core.utils.platform_utils import open_video_capture
+
+logger = get_logger("notifier")
 
 
 def _send_photo_worker(frame_or_path, caption: str):
@@ -28,7 +31,7 @@ def _send_photo_worker(frame_or_path, caption: str):
         if base64_img:
             send_alert_to_server(base64_img, caption)
     except Exception as e:
-        print(f"[Notifier Error]: {e}")
+        logger.error("[Notifier Error]: %s", e)
 
 
 def send_security_alert(frame_or_path=None, caption="⚠️ Внимание! Замечен посторонний пользователь. Заблокировать ПК?"):

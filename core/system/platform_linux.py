@@ -8,7 +8,10 @@ import shutil
 import subprocess
 import threading
 import webbrowser
+from core.logger import get_logger
 from core.utils.platform_utils import open_path
+
+logger = get_logger("platform_linux")
 
 _power_lock = threading.Lock()
 _pending_power_timer: threading.Timer | None = None
@@ -25,7 +28,8 @@ def _spawn_detached(cmd: list[str]) -> bool:
             start_new_session=True,
         )
         return True
-    except Exception:
+    except Exception as e:
+        logger.debug("Detached spawn failed (%s): %s", cmd, e)
         return False
 
 
@@ -33,7 +37,8 @@ def _run_ok(cmd: list[str], timeout: float = 3.0) -> bool:
     try:
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         return res.returncode == 0
-    except Exception:
+    except Exception as e:
+        logger.debug("Subprocess probe failed (%s): %s", cmd, e)
         return False
 
 
@@ -253,8 +258,8 @@ def _launch_desktop_file(desktop_path: str) -> bool:
                     parts = [p for p in shlex.split(raw_exec) if p not in {"%u", "%U", "%f", "%F", "%i", "%c", "%k"}]
                     if parts:
                         return _spawn_detached(parts)
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug("Desktop entry Exec launch fallback (%s): %s", desktop_path, e)
     return open_path(desktop_path)
 
 
@@ -284,8 +289,8 @@ def launch_mode_items(apps: list[str]):
             if parts and shutil.which(parts[0]):
                 _spawn_detached(parts)
                 continue
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Mode item command parse fallback (%s): %s", item, e)
         open_path(item)
 
 
@@ -330,7 +335,7 @@ def get_recycle_bin_info() -> dict:
         size_mb = round(size_bytes / (1024 * 1024), 1)
         return {"num_items": num_items, "size_bytes": int(size_bytes), "size_mb": size_mb}
     except Exception as e:
-        print(f"[RecycleBin Query Error]: {e}")
+        logger.warning("[RecycleBin Query Error]: %s", e)
         return {"num_items": 0, "size_bytes": 0, "size_mb": 0.0}
 
 
@@ -370,5 +375,6 @@ def empty_recycle_bin() -> dict:
 
         return {"chat": msg, "voice": msg, "emotion": "happy"}
     except Exception as e:
+        logger.warning("Failed to empty recycle bin: %s", e)
         err_msg = f"Не удалось очистить корзину: {e}"
         return {"chat": err_msg, "voice": "Не удалось очистить корзину.", "emotion": "sad"}

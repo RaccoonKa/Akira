@@ -6,6 +6,10 @@ import urllib.parse
 import requests
 import urllib3
 from bs4 import BeautifulSoup
+from core.logger import get_logger
+from core.utils.config import get_resource_path
+
+logger = get_logger("torrent_search")
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -27,7 +31,7 @@ GAME_STOP_WORDS = [
 ]
 
 
-from core.utils.config import get_resource_path
+from core.logger import get_logger
 
 
 def _get_aliases_path() -> str:
@@ -53,7 +57,7 @@ def load_movie_aliases() -> dict:
             with open(file_path, "r", encoding="utf-8") as f:
                 return json.load(f)
         except Exception as e:
-            print(f"[Movie Aliases Error]: {e}")
+            logger.warning("[Movie Aliases Error]: %s", e)
     return {}
 
 
@@ -138,7 +142,8 @@ def _fetch_from_tracker(search_term: str, limit: int = 4, is_series: bool = Fals
             results.sort(key=rank, reverse=True)
             return results[:limit]
 
-        except Exception:
+        except Exception as e:
+            logger.debug("Torrent tracker query failed (%s): %s", base_url, e)
             continue
 
     return []
