@@ -267,10 +267,9 @@ qInstallMessageHandler(_qt_message_handler)
 
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtGui import QIcon
-from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from core.utils.config import load_config, get_resource_path
+from gui.controllers.tray_ipc_controller import TrayIpcController
 from gui.windows.chat_window import MainWindow
-from gui.components.tray import SystemTray
 from gui.dialogs.onboarding_wizard import OnboardingWizard
 
 def get_app_icon_path():
@@ -449,19 +448,11 @@ def main():
         app.setDesktopFileName("akira")
     app.setQuitOnLastWindowClosed(False)
 
-    server_name = "AkiraVoiceAssistant_SingleInstance_IPC"
-    client_socket = QLocalSocket()
-    client_socket.connectToServer(server_name)
-
-    if client_socket.waitForConnected(400):
-        client_socket.write(b"RESTORE")
-        client_socket.waitForBytesWritten(400)
-        client_socket.disconnectFromServer()
+    if TrayIpcController.wake_existing_instance():
         sys.exit(0)
 
-    server = QLocalServer()
-    server.removeServer(server_name)
-    server.listen(server_name)
+    tray_ipc = TrayIpcController(app=app, parent=app)
+    tray_ipc.start_ipc_server()
 
     ico_path = get_app_icon_path()
     app_icon = _build_multi_size_icon(ico_path)
@@ -484,16 +475,9 @@ def main():
         wizard.exec()
         config = load_config()
 
-    window = MainWindow(config)
+    window = MainWindow(config, tray_ipc_controller=tray_ipc)
     window.setWindowTitle("Akira")
     window.setWindowIcon(app_icon)
-
-    def handle_second_instance():
-        conn = server.nextPendingConnection()
-        if conn:
-            conn.readyRead.connect(lambda: conn.readAll())
-            window.bring_to_front()
-    server.newConnection.connect(handle_second_instance)
 
     if sys.platform == "win32":
         hwnd = int(window.winId())
@@ -513,8 +497,8 @@ def main():
     else:
         apply_native_linux_icon(int(window.winId()), ico_path)
 
-    tray = SystemTray(window, app)
-    tray.show()
+    window.init_tray(app)
+    window.register_hotkeys()
 
     app.aboutToQuit.connect(window.shutdown)
 
