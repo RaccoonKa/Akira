@@ -5,35 +5,66 @@
 import argparse
 import sys
 
-from build_common import (
-    BASE_DIR,
-    DIST_DIR,
-    MAIN_SCRIPT,
-    OUTPUT_APP_DIR,
-    apply_runtime_patches,
-    clean_distribution,
-    get_app_version,
-    prepare_dist_folder,
-    resolve_python,
-    run_cmd,
-    step,
-)
-from build_win import (
-    ICON_PATH,
-    build_msi,
-    copy_runtime_assets_win,
-    run_build_win,
-    run_nuitka_win,
-)
-from build_linux import (
-    build_appimage,
-    build_deb,
-    build_tarball,
-    copy_runtime_assets_linux,
-    package_linux_release,
-    run_build_linux,
-    run_nuitka_linux,
-)
+try:
+    from build_project.build_common import (
+        BASE_DIR,
+        DIST_DIR,
+        MAIN_SCRIPT,
+        OUTPUT_APP_DIR,
+        apply_runtime_patches,
+        clean_distribution,
+        get_app_version,
+        prepare_dist_folder,
+        resolve_python,
+        run_cmd,
+        step,
+    )
+    from build_project.build_win import (
+        ICON_PATH,
+        build_msi,
+        copy_runtime_assets_win,
+        run_build_win,
+        run_nuitka_win,
+    )
+    from build_project.build_linux import (
+        build_appimage,
+        build_deb,
+        build_tarball,
+        copy_runtime_assets_linux,
+        package_linux_release,
+        run_build_linux,
+        run_nuitka_linux,
+    )
+except ImportError:
+    from build_common import (
+        BASE_DIR,
+        DIST_DIR,
+        MAIN_SCRIPT,
+        OUTPUT_APP_DIR,
+        apply_runtime_patches,
+        clean_distribution,
+        get_app_version,
+        prepare_dist_folder,
+        resolve_python,
+        run_cmd,
+        step,
+    )
+    from build_win import (
+        ICON_PATH,
+        build_msi,
+        copy_runtime_assets_win,
+        run_build_win,
+        run_nuitka_win,
+    )
+    from build_linux import (
+        build_appimage,
+        build_deb,
+        build_tarball,
+        copy_runtime_assets_linux,
+        package_linux_release,
+        run_build_linux,
+        run_nuitka_linux,
+    )
 
 PYTHON_EXE = resolve_python(sys.platform, verbose=False)
 

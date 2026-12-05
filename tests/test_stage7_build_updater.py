@@ -17,10 +17,10 @@ if str(ROOT_DIR) not in sys.path:
 
 
 STAGE7_FILES = [
-    "build_common.py",
-    "build_win.py",
-    "build_linux.py",
-    "build_nuitka.py",
+    "build_project/build_common.py",
+    "build_project/build_win.py",
+    "build_project/build_linux.py",
+    "build_project/build_nuitka.py",
     "core/utils/updater.py",
     "core/utils/config.py",
     "main.py",
@@ -36,9 +36,7 @@ class TestStage7BuildAndUpdater(unittest.TestCase):
             py_compile.compile(str(abs_path), doraise=True)
 
     def test_02_build_commands_win_vs_linux(self):
-        import build_common
-        import build_linux
-        import build_win
+        from build_project import build_common, build_linux, build_win
 
         py_linux = build_common.resolve_python("linux", verbose=False)
         self.assertTrue(os.path.isfile(py_linux))
@@ -63,7 +61,7 @@ class TestStage7BuildAndUpdater(unittest.TestCase):
         self.assertTrue(any(arg.startswith("--windows-icon-from-ico=") for arg in win_cmd))
 
     def test_03_copy_resources_excludes_win_installers_and_cleans(self):
-        import build_common
+        from build_project import build_common
 
         with tempfile.TemporaryDirectory(prefix="akira_s7_res_") as tmp:
             fake_base = Path(tmp) / "repo"
@@ -121,7 +119,7 @@ class TestStage7BuildAndUpdater(unittest.TestCase):
             self.assertTrue((out_linux / "torch" / "testing" / "keep.py").is_file())
 
     def test_04_apply_runtime_patches_on_torch_and_unittest(self):
-        import build_common
+        from build_project import build_common
 
         with tempfile.TemporaryDirectory(prefix="akira_s7_patch_") as tmp:
             app_dir = Path(tmp)
@@ -156,7 +154,7 @@ class TestStage7BuildAndUpdater(unittest.TestCase):
             self.assertIn("from . import mock", (app_dir / "unittest" / "__init__.py").read_text())
 
     def test_05_desktop_entry_deb_tarball_and_appdir_packaging(self):
-        import build_linux
+        from build_project import build_linux
 
         desktop_file = ROOT_DIR / "packaging" / "linux" / "akira.desktop"
         self.assertTrue(desktop_file.is_file())
@@ -218,7 +216,7 @@ class TestStage7BuildAndUpdater(unittest.TestCase):
             self.assertTrue((appdir_root / ".DirIcon").is_file())
             self.assertTrue((appdir_root / "opt" / "Akira" / "Akira").is_file())
 
-            with patch("build_linux.shutil.which", return_value=None):
+            with patch("build_project.build_linux.shutil.which", return_value=None):
                 self.assertIsNone(build_linux.build_appimage(str(app_dir), str(dist_dir), "5.2.0"))
 
     def test_06_updater_crossplatform_selection_and_apply(self):
@@ -313,7 +311,7 @@ class TestStage7BuildAndUpdater(unittest.TestCase):
                 self.assertTrue(Path(resolved).is_file())
 
     def test_08_multipart_release_split_and_download(self):
-        import build_linux
+        from build_project import build_linux
         from core.utils import updater
 
         with tempfile.TemporaryDirectory(prefix="akira_s7_split_") as tmp:

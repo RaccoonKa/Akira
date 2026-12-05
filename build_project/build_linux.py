@@ -9,26 +9,48 @@ import tarfile
 import tempfile
 import time
 
-from build_common import (
-    BASE_DIR,
-    DIST_DIR,
-    LINUX_IGNORED_SITE_ITEMS,
-    MAIN_SCRIPT,
-    OUTPUT_APP_DIR,
-    apply_runtime_patches,
-    clean_distribution,
-    copy_project_resources,
-    copy_site_packages,
-    copy_unittest_stdlib,
-    get_app_version,
-    get_common_nuitka_flags,
-    get_site_packages_dir,
-    prepare_dist_folder,
-    resolve_python,
-    run_cmd,
-    step,
-    sync_nuitka_dist_to_output,
-)
+try:
+    from build_project.build_common import (
+        BASE_DIR,
+        DIST_DIR,
+        LINUX_IGNORED_SITE_ITEMS,
+        MAIN_SCRIPT,
+        OUTPUT_APP_DIR,
+        apply_runtime_patches,
+        clean_distribution,
+        copy_project_resources,
+        copy_site_packages,
+        copy_unittest_stdlib,
+        get_app_version,
+        get_common_nuitka_flags,
+        get_site_packages_dir,
+        prepare_dist_folder,
+        resolve_python,
+        run_cmd,
+        step,
+        sync_nuitka_dist_to_output,
+    )
+except ImportError:
+    from build_common import (
+        BASE_DIR,
+        DIST_DIR,
+        LINUX_IGNORED_SITE_ITEMS,
+        MAIN_SCRIPT,
+        OUTPUT_APP_DIR,
+        apply_runtime_patches,
+        clean_distribution,
+        copy_project_resources,
+        copy_site_packages,
+        copy_unittest_stdlib,
+        get_app_version,
+        get_common_nuitka_flags,
+        get_site_packages_dir,
+        prepare_dist_folder,
+        resolve_python,
+        run_cmd,
+        step,
+        sync_nuitka_dist_to_output,
+    )
 
 LINUX_ICON_PATH = os.path.join(BASE_DIR, "assets", "icon", "png", "akira_icon.png")
 DESKTOP_TEMPLATE_PATH = os.path.join(BASE_DIR, "packaging", "linux", "akira.desktop")
