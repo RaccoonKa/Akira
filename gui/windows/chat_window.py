@@ -631,12 +631,13 @@ class AkiraMicWidget(QFrame):
         self.music_blend = 0.0
         self.current_theme = "dark"
 
-        self.target_fps = 60
-        self.speed_mult = 1.0
+        self.target_fps = 144
+        self.speed_mult = 60.0 / 144.0
 
         self.timer = QTimer(self)
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.timer.timeout.connect(self.animate)
-        self.timer.start(16)
+        self.timer.start(7)
 
         self.pulse = 0.0
         self.boost = 0.0
@@ -704,9 +705,10 @@ class AkiraMicWidget(QFrame):
         self.update()
 
     def set_framerate(self, fps: int):
-        self.target_fps = fps
-        self.speed_mult = 60.0 / fps
-        interval = max(1, int(1000 / fps))
+        safe_fps = max(1, int(fps))
+        self.target_fps = safe_fps
+        self.speed_mult = 60.0 / safe_fps
+        interval = max(1, round(1000.0 / safe_fps))
         self.timer.setInterval(interval)
 
     def _init_particles(self):
@@ -1159,11 +1161,12 @@ class ThinkingLabel(QLabel):
 
         self._shimmer_phase = 0.0
         self._shimmer_timer = QTimer(self)
-        self._shimmer_timer.setInterval(24)
+        self._shimmer_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._shimmer_timer.setInterval(7)
         self._shimmer_timer.timeout.connect(self._on_shimmer_tick)
 
     def _on_shimmer_tick(self):
-        self._shimmer_phase = (self._shimmer_phase + 0.013) % 1.0
+        self._shimmer_phase = (self._shimmer_phase + 0.004) % 1.0
         if self.isVisible():
             self.update()
 
@@ -1466,7 +1469,11 @@ class ChatFrame(QFrame):
         self.current_theme = "dark"
         self.border_phase = 0.0
         self.border_opacity = 0.0
+        self.target_fps = 144
+        self.speed_mult = 60.0 / 144.0
         self.timer = QTimer(self)
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.timer.setInterval(7)
         self.timer.timeout.connect(self.animate_border)
 
         self.dark_palette = {
@@ -1648,7 +1655,14 @@ class ChatFrame(QFrame):
     def showEvent(self, event):
         super().showEvent(event)
         if hasattr(self, 'timer') and not self.timer.isActive():
-            self.timer.start(35)
+            safe_fps = max(1, int(getattr(self, 'target_fps', 144)))
+            self.timer.start(max(1, round(1000.0 / safe_fps)))
+
+    def set_framerate(self, fps: int):
+        safe_fps = max(1, int(fps))
+        self.target_fps = safe_fps
+        self.speed_mult = 60.0 / safe_fps
+        self.timer.setInterval(max(1, round(1000.0 / safe_fps)))
 
     def hideEvent(self, event):
         super().hideEvent(event)
@@ -1772,8 +1786,9 @@ class ChatFrame(QFrame):
         self.file_container.hide()
 
     def animate_border(self):
-        self.border_phase += 0.012
-        rate = 0.06
+        mult = getattr(self, "speed_mult", 1.0)
+        self.border_phase += 0.012 * mult
+        rate = min(1.0, 0.06 * mult)
         self.cur_h += (self.target_h - self.cur_h) * rate
         self.cur_s += (self.target_s - self.cur_s) * rate
         self.cur_v += (self.target_v - self.cur_v) * rate
@@ -1842,7 +1857,7 @@ class BackgroundFrame(QFrame):
         self.current_theme = "dark"
         self.mic_widget = None
         self.wave_phase = 0.0
-        self.speed_mult = 1.0
+        self.speed_mult = 60.0 / 144.0
         self._reveal_width = None
         self._reveal_anchor_right = True
         self._ny_active = False
@@ -1853,8 +1868,9 @@ class BackgroundFrame(QFrame):
         self._ny_next_burst_time = 0.0
         self._ny_bursts_left = 0
         self.timer = QTimer(self)
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.timer.timeout.connect(self.animate_bg)
-        self.timer.start(16)
+        self.timer.start(7)
 
         self.dust_palettes = {
             "dark": ["#ffffff", "#f7f5ef", "#ded7c4", "#c7c0ac", "#aba48f", "#9e9780", "#78735f", "#545041"],
@@ -1906,7 +1922,7 @@ class BackgroundFrame(QFrame):
         super().showEvent(event)
         if hasattr(self, "timer") and not self.timer.isActive():
             fps = max(1, int(round(60.0 / max(0.1, self.speed_mult))))
-            self.timer.start(max(1, int(1000 / fps)))
+            self.timer.start(max(1, round(1000.0 / fps)))
 
     def hideEvent(self, event):
         super().hideEvent(event)
@@ -1922,8 +1938,9 @@ class BackgroundFrame(QFrame):
         self.update()
 
     def set_framerate(self, fps: int):
-        self.speed_mult = 60.0 / fps
-        interval = max(1, int(1000 / fps))
+        safe_fps = max(1, int(fps))
+        self.speed_mult = 60.0 / safe_fps
+        interval = max(1, round(1000.0 / safe_fps))
         self.timer.setInterval(interval)
 
     def _spawn_firework_burst(self):
@@ -2388,7 +2405,7 @@ class MainWindow(QWidget):
 
         screen = QGuiApplication.primaryScreen()
         raw_hz = int(round(screen.refreshRate())) if screen else 144
-        auto_fps = max(60, min(144, raw_hz)) if raw_hz > 0 else 144
+        auto_fps = max(120, min(144, raw_hz)) if raw_hz > 0 else 144
         self.apply_framerate(auto_fps)
 
         self.apply_theme(self.current_theme, initial=True)
@@ -2602,6 +2619,10 @@ class MainWindow(QWidget):
     def apply_framerate(self, fps: int):
         if hasattr(self, 'left_panel'):
             self.left_panel.set_framerate(fps)
+        if hasattr(self, 'right_panel'):
+            self.right_panel.set_framerate(fps)
+        if hasattr(self, 'settings_panel'):
+            self.settings_panel.set_framerate(fps)
         if hasattr(self, 'bg_frame'):
             self.bg_frame.set_framerate(fps)
         if hasattr(self, 'studio_panel'):
@@ -5097,28 +5118,62 @@ class MainWindow(QWidget):
             is_opening = False
 
         anim_settings_min = QPropertyAnimation(self.settings_panel, b"minimumWidth")
-        anim_settings_min.setDuration(450)
-        anim_settings_min.setEasingCurve(QEasingCurve.Type.OutCubic)
+        anim_settings_min.setDuration(380)
+        anim_settings_min.setEasingCurve(QEasingCurve.Type.OutQuart)
 
         anim_settings_max = QPropertyAnimation(self.settings_panel, b"maximumWidth")
-        anim_settings_max.setDuration(450)
-        anim_settings_max.setEasingCurve(QEasingCurve.Type.OutCubic)
+        anim_settings_max.setDuration(380)
+        anim_settings_max.setEasingCurve(QEasingCurve.Type.OutQuart)
 
         cur_w = self.settings_panel.width() if self.settings_panel.isVisible() else 0
-        # Четкая граница ширины обычного окна (368px - 12px отступы = 356px)
         target_w = (self.NORMAL_WIDTH - 12) - 12
+
+        scroll = getattr(self.settings_panel, "scroll", None)
+        scroll_w = scroll.widget() if scroll is not None else None
+        if scroll is not None:
+            scroll._lock_content_width = True
+            if (not is_opening) and scroll.viewport() is not None and scroll.viewport().width() > 120:
+                lock_w = scroll.viewport().width()
+            elif getattr(scroll, "_last_vp_w", 0) > 120:
+                lock_w = int(scroll._last_vp_w)
+            else:
+                self.settings_panel.ensurePolished()
+                scroll.ensurePolished()
+                cm = self.settings_panel.contentsMargins()
+                lm = self.settings_panel.layout().contentsMargins() if self.settings_panel.layout() is not None else None
+                sc_cm = scroll.contentsMargins()
+                sb = scroll.verticalScrollBar()
+                if sb is not None:
+                    sb.ensurePolished()
+                    sb_w = sb.width() if (sb.isVisible() and sb.width() > 0) else max(4, sb.sizeHint().width())
+                else:
+                    sb_w = 4
+                extra_w = (
+                    cm.left() + cm.right()
+                    + (lm.left() + lm.right() if lm is not None else 0)
+                    + sc_cm.left() + sc_cm.right()
+                )
+                lock_w = max(120, target_w - extra_w - sb_w)
+        else:
+            lock_w = max(120, target_w - 26)
 
         if is_opening:
             self.settings_panel.reset_border()
             self.settings_panel.setMinimumWidth(cur_w)
             self.settings_panel.setMaximumWidth(cur_w)
             self.settings_panel.show()
+            if scroll_w is not None:
+                scroll_w.setFixedWidth(lock_w)
+                if scroll_w.layout() is not None:
+                    scroll_w.layout().activate()
 
             anim_settings_min.setStartValue(cur_w)
             anim_settings_min.setEndValue(target_w)
             anim_settings_max.setStartValue(cur_w)
             anim_settings_max.setEndValue(target_w)
         else:
+            if scroll_w is not None:
+                scroll_w.setFixedWidth(lock_w)
             self.settings_panel.reset_border()
             anim_settings_min.setStartValue(cur_w)
             anim_settings_min.setEndValue(0)
@@ -5130,6 +5185,17 @@ class MainWindow(QWidget):
         self.settings_anim_group.start()
 
     def _on_settings_anim_finished(self):
+        scroll = getattr(self.settings_panel, "scroll", None)
+        scroll_w = scroll.widget() if scroll is not None else None
+        if scroll is not None:
+            scroll._lock_content_width = False
+        if scroll_w is not None:
+            scroll_w.setMinimumWidth(0)
+            vp_w = scroll.viewport().width() if scroll is not None and scroll.viewport() is not None else 0
+            if vp_w > 120 and self.settings_panel.maximumWidth() > 0:
+                scroll._last_vp_w = vp_w
+            scroll_w.setMaximumWidth(vp_w if vp_w > 0 else 16777215)
+
         if self.settings_panel.maximumWidth() == 0:
             self.settings_panel.hide()
             self.settings_panel.reset_border()
@@ -5181,8 +5247,8 @@ class MainWindow(QWidget):
             self.right_panel.set_content_opacity(0.0)
             self.right_panel.set_border_opacity(0.0)
 
-        self.chat_anim.setDuration(340)
-        self.chat_anim.setEasingCurve(QEasingCurve.Type.OutCubic if is_opening else QEasingCurve.Type.InOutQuad)
+        self.chat_anim.setDuration(320)
+        self.chat_anim.setEasingCurve(QEasingCurve.Type.OutQuart if is_opening else QEasingCurve.Type.InOutCubic)
         self.chat_anim.setStartValue(start_h)
         self.chat_anim.setEndValue(target_h)
         self.chat_anim.start()

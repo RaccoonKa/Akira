@@ -57,12 +57,13 @@ class AkiraMiniMicWidget(QWidget):
         self.is_processing = False
         self.music_blend = 0.0
         self.current_theme = "dark"
-        self.target_fps = 60
-        self.speed_mult = 1.0
+        self.target_fps = 144
+        self.speed_mult = 60.0 / 144.0
 
         self.timer = QTimer(self)
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.timer.timeout.connect(self.animate)
-        self.timer.start(16)
+        self.timer.start(7)
 
         self.pulse = 0.0
         self.boost = 0.0
@@ -129,9 +130,10 @@ class AkiraMiniMicWidget(QWidget):
         self.update()
 
     def set_framerate(self, fps: int):
-        self.target_fps = fps
-        self.speed_mult = 60.0 / fps
-        self.timer.setInterval(max(1, int(1000 / fps)))
+        safe_fps = max(1, int(fps))
+        self.target_fps = safe_fps
+        self.speed_mult = 60.0 / safe_fps
+        self.timer.setInterval(max(1, round(1000.0 / safe_fps)))
 
     def _init_particles(self):
         self.particles.clear()
