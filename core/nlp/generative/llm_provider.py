@@ -1065,7 +1065,14 @@ class LLMProvider:
 
         if active_client:
             try:
-                self.memory.extract_facts_async(active_client, current_model_id, query_for_rag, answer)
+                recent_ctx = self.history[-6:-2] if len(self.history) > 2 else None
+                self.memory.extract_facts_async(
+                    active_client,
+                    current_model_id,
+                    query_for_rag,
+                    answer,
+                    recent_context=recent_ctx,
+                )
             except Exception:
                 pass
 
@@ -1099,17 +1106,22 @@ class LLMProvider:
 
         effective_slot = self._resolve_effective_model(self.active_model)
 
+        active_client = None
+        current_model_id = ""
         try:
             if effective_slot == "hikari":
                 success, err = self._init_gigachat()
                 if not success:
                     return err
                 answer = self._ask_gigachat(messages)
+                active_client = self.giga_client
+                current_model_id = self.giga_model_name
             else:
                 success, err = self._init_routerai()
                 if not success:
                     return err
-                answer, _ = self._ask_routerai_slot(effective_slot, messages)
+                answer, current_model_id = self._ask_routerai_slot(effective_slot, messages)
+                active_client = self.routerai_client
 
             context_lang_hint = user_text if user_text else "Изучи прикреплённые файлы"
             answer = self._finalize_model_answer(answer, context_lang_hint, effective_slot)
@@ -1118,6 +1130,18 @@ class LLMProvider:
             if len(self.history) > self.max_history:
                 self.history = self.history[-self.max_history:]
             self._record_compact_turn(f"{history_prefix} {user_text}", answer, source=source)
+            if active_client and str(user_text or "").strip():
+                try:
+                    recent_ctx = self.history[-6:-2] if len(self.history) > 2 else None
+                    self.memory.extract_facts_async(
+                        active_client,
+                        current_model_id,
+                        user_text,
+                        answer,
+                        recent_context=recent_ctx,
+                    )
+                except Exception:
+                    pass
             return answer
         except Exception as e:
             print(f"[LLM File Error] ({effective_slot}): {e}")

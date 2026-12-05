@@ -384,6 +384,140 @@ class TestStage14StudioMediaScrollProactiveSync(unittest.TestCase):
                     mw.shutdown()
                     mw.close()
 
+    def test_06_sensitive_portrait_memory_multi_ops_semantic_overwrite_and_recent_context(self):
+        from core.nlp.generative.memory import MemoryManager
+
+        with tempfile.TemporaryDirectory(prefix="akira_mem_sens_") as tmp:
+            sync_calls = []
+            with patch("core.nlp.generative.memory.get_user_data_path", side_effect=lambda *p: str(Path(tmp).joinpath(*p))), \
+                    patch("core.nlp.generative.memory._notify_telegram_memory_sync", side_effect=lambda: sync_calls.append("sync")):
+                mm = MemoryManager()
+                mm.add_fact("Основная ОС — Windows 11", category="tech_and_projects", push_sync=False)
+                mm.add_fact("Использует видеокарту RTX 3070", category="tech_and_projects", push_sync=False)
+
+                captured_prompts = []
+                responses = [
+                    json.dumps({
+                        "operations": [
+                            {
+                                "action": "UPDATE",
+                                "category": "tech_and_projects",
+                                "old_item": "видеокарта RTX 3070",
+                                "new_item": "Использует видеокарту RTX 5080",
+                            },
+                            {
+                                "action": "ADD",
+                                "category": "tech_and_projects",
+                                "new_item": "Основная ОС — Linux Mint Cinnamon",
+                            },
+                            {
+                                "action": "ADD",
+                                "category": "preferences_and_style",
+                                "new_item": "Любит синтвейв по вечерам",
+                            },
+                        ],
+                        "portrait_summary": "Светозар работает на Linux Mint Cinnamon с RTX 5080 и любит синтвейв.",
+                    }, ensure_ascii=False),
+                    json.dumps({
+                        "action": "ADD",
+                        "category": "preferences_and_style",
+                        "new_item": "Пьёт матча латте каждый день",
+                    }, ensure_ascii=False),
+                ]
+
+                class _FakeResp:
+                    def __init__(self, text: str):
+                        class _Msg:
+                            content = text
+                            reasoning = ""
+
+                        class _Choice:
+                            message = _Msg()
+
+                        self.choices = [_Choice()]
+
+                class _FakeCompletions:
+                    @staticmethod
+                    def create(model, messages, temperature=0.2, max_tokens=560):
+                        captured_prompts.append(messages[0]["content"])
+                        return _FakeResp(responses.pop(0))
+
+                class _FakeChat:
+                    completions = _FakeCompletions()
+
+                class _FakeClient:
+                    chat = _FakeChat()
+
+                client = _FakeClient()
+                recent_ctx = [
+                    {"role": "user", "content": "Я обновил видеокарту"},
+                    {"role": "assistant", "content": "Ого, какую модель взял?"},
+                ]
+                mm._extract_worker(
+                    client,
+                    "deepseek/deepseek-v4.1-flash",
+                    "RTX 5080, ещё перешёл на Linux Mint и слушаю синтвейв",
+                    "Мощный апгрейд!",
+                    recent_context=recent_ctx,
+                )
+                self.assertIn("Недавний контекст до этого сообщения:", captured_prompts[0])
+                self.assertIn("Ого, какую модель взял?", captured_prompts[0])
+                self.assertNotIn("Использует видеокарту RTX 3070", mm.facts)
+                self.assertIn("Использует видеокарту RTX 5080", mm.facts)
+                self.assertNotIn("Основная ОС — Windows 11", mm.facts)
+                self.assertIn("Основная ОС — Linux Mint Cinnamon", mm.facts)
+                self.assertIn("Любит синтвейв по вечерам", mm.facts)
+
+                mm._extract_worker(
+                    client,
+                    "deepseek/deepseek-v4.1-flash",
+                    "Включи музыку, я теперь обожаю матчу",
+                    "Включаю!",
+                )
+                self.assertIn("Пьёт матча латте каждый день", mm.facts)
+                self.assertEqual(len(sync_calls), 2)
+
+    def test_07_studio_history_drawer_slow_smooth_slide_and_opacity(self):
+        from PyQt6.QtCore import QEasingCurve
+        from core.database import chat_db as cdb
+        from gui.windows import studio_frame as sf_mod
+
+        with tempfile.TemporaryDirectory(prefix="akira_drawer_anim_") as tmp, \
+                patch.object(cdb, "get_db_path", return_value=os.path.join(tmp, "drawer.db")):
+            test_db = cdb.StudioChatDatabase()
+
+            class _FakeMain:
+                command_parser = None
+
+            with patch("gui.windows.studio_frame.studio_db", test_db):
+                frame = sf_mod.StudioFrame(main_window=_FakeMain())
+                try:
+                    frame.resize(498, 556)
+                    frame.open_drawer()
+                    self.assertEqual(frame.drawer_anim.duration(), 480)
+                    self.assertEqual(frame.drawer_anim.easingCurve().type(), QEasingCurve.Type.OutQuart)
+                    self.assertEqual(frame.drawer.width(), frame.DRAWER_TARGET_WIDTH)
+                    frame._on_drawer_step(0.5)
+                    self.assertEqual(frame.drawer.width(), frame.DRAWER_TARGET_WIDTH)
+                    self.assertGreater(frame.drawer.x(), -frame.DRAWER_TARGET_WIDTH)
+                    self.assertLess(frame.drawer.x(), 8)
+                    self.assertGreater(frame.drawer_opacity.opacity(), 0.4)
+
+                    frame._on_drawer_step(1.0)
+                    frame._on_drawer_finished()
+                    self.assertEqual(frame.drawer.x(), 8)
+                    self.assertAlmostEqual(frame.drawer_opacity.opacity(), 1.0, places=2)
+
+                    frame.close_drawer()
+                    self.assertEqual(frame.drawer_anim.duration(), 420)
+                    self.assertEqual(frame.drawer_anim.easingCurve().type(), QEasingCurve.Type.InOutCubic)
+                    frame._on_drawer_step(0.0)
+                    frame._on_drawer_finished()
+                    self.assertTrue(frame.drawer.isHidden())
+                finally:
+                    frame.anim_timer.stop()
+                    frame.close()
+
 
 if __name__ == "__main__":
     unittest.main()
