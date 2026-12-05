@@ -1,0 +1,378 @@
+import json
+import os
+import tempfile
+import time
+import tokenize
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import httpx
+from PyQt6.QtWidgets import QApplication
+
+from core.nlp.generative.llm_provider import LLMProvider
+from core.utils.config import DEFAULT_CONFIG
+from gui.windows.settings_window import SettingsFrame
+from gui.windows.studio_frame import StudioHistoryDrawer
+from services.ide_bridge_server import (
+    AKIRA_IDE_SYSTEM_CORE,
+    IdeBridgeServer,
+    detect_tool_call_loop,
+    trim_ide_messages,
+)
+from services.usage_tracker import UsageTracker
+
+
+class TestFinOpsAndContextEngineering(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmp_dir.name, "usage_test.db")
+        UsageTracker.clear_instances()
+        self.tracker = UsageTracker(db_path=self.db_path)
+
+    def tearDown(self):
+        UsageTracker.clear_instances()
+        self.tmp_dir.cleanup()
+
+    def test_01_zero_comments_in_new_modules(self):
+        targets = [
+            os.path.join(os.getcwd(), "services", "usage_tracker.py"),
+            os.path.join(os.getcwd(), "services", "ide_bridge_server.py"),
+            os.path.abspath(__file__),
+        ]
+        for path in targets:
+            with tokenize.open(path) as f:
+                comments = [
+                    (tok.start[0], tok.string)
+                    for tok in tokenize.generate_tokens(f.readline)
+                    if tok.type == tokenize.COMMENT
+                ]
+            self.assertEqual(comments, [], f"Found comments in {path}: {comments}")
+
+    def test_02_default_budget_config_and_sqlite_aggregation(self):
+        self.assertEqual(float(DEFAULT_CONFIG["daily_budget_limit_rub"]), 50.0)
+        self.assertEqual(float(DEFAULT_CONFIG["ide_session_limit_rub"]), 25.0)
+
+        now_ts = time.time() - 5.0
+        older_month_ts = now_ts - (5 * 86400)
+        expired_ts = now_ts - (40 * 86400)
+        self.tracker._session_started_at = older_month_ts - 1.0
+        self.tracker._ide_session_started_at = now_ts - 1.0
+
+        payload_ide = {
+            "usage": {
+                "prompt_tokens": 2000,
+                "completion_tokens": 500,
+                "prompt_tokens_details": {"cached_tokens": 1200},
+                "cost": 1.25,
+            }
+        }
+        self.tracker.record_from_response_payload(
+            payload_ide,
+            source="ide_bridge",
+            slot="ginga",
+            model_slug="deepseek/deepseek-v3.2",
+            timestamp=now_ts,
+        )
+
+        usage_obj = SimpleNamespace(
+            prompt_tokens=1000,
+            completion_tokens=200,
+            prompt_tokens_details=SimpleNamespace(cached_tokens=300),
+            cost=0.75,
+        )
+        self.tracker.record_from_usage_object(
+            usage_obj,
+            source="studio",
+            slot="kasumi",
+            model_slug="deepseek/deepseek-chat",
+            timestamp=now_ts,
+        )
+
+        self.tracker.record_usage(
+            source="chat",
+            slot="kasumi",
+            model_slug="deepseek/deepseek-chat",
+            prompt_tokens=500,
+            cached_tokens=100,
+            completion_tokens=100,
+            cost_rub=2.50,
+            timestamp=older_month_ts,
+        )
+        self.tracker.record_usage(
+            source="ide_bridge",
+            slot="ginga",
+            model_slug="deepseek/deepseek-v3.2",
+            prompt_tokens=5000,
+            cached_tokens=0,
+            completion_tokens=500,
+            cost_rub=9.99,
+            timestamp=expired_ts,
+        )
+
+        stats = self.tracker.get_stats(now_ts=now_ts)
+        self.assertAlmostEqual(stats["today"]["cost_rub"], 2.00, places=4)
+        self.assertEqual(stats["today"]["prompt_tokens"], 3000)
+        self.assertEqual(stats["today"]["cached_tokens"], 1500)
+        self.assertEqual(stats["today"]["completion_tokens"], 700)
+        self.assertAlmostEqual(stats["today"]["cache_hit_pct"], 50.0, places=2)
+
+        self.assertAlmostEqual(stats["month_30d"]["cost_rub"], 4.50, places=4)
+        self.assertAlmostEqual(stats["by_source_30d"]["ide_bridge"]["cost_rub"], 1.25, places=4)
+        self.assertAlmostEqual(stats["by_source_30d"]["akira"]["cost_rub"], 3.25, places=4)
+
+        self.assertAlmostEqual(stats["session"]["cost_rub"], 4.50, places=4)
+        self.assertAlmostEqual(stats["ide_session"]["cost_rub"], 1.25, places=4)
+
+        self.tracker.reset_session_counters()
+        stats_after = self.tracker.get_stats(now_ts=now_ts)
+        self.assertEqual(stats_after["session"]["cost_rub"], 0.0)
+        self.assertEqual(stats_after["ide_session"]["cost_rub"], 0.0)
+
+    def test_03_circuit_breaker_daily_and_ide_session_and_llm_provider(self):
+        now_ts = time.time()
+        cfg = {"daily_budget_limit_rub": 5.0, "ide_session_limit_rub": 2.0}
+
+        self.tracker.record_usage(
+            source="chat",
+            slot="kasumi",
+            model_slug="deepseek/deepseek-chat",
+            cost_rub=1.5,
+            timestamp=now_ts,
+        )
+        ok_chat, _ = self.tracker.check_budget(source="chat", cfg=cfg, now_ts=now_ts)
+        ok_ide, _ = self.tracker.check_budget(source="ide_bridge", cfg=cfg, now_ts=now_ts)
+        self.assertTrue(ok_chat)
+        self.assertTrue(ok_ide)
+
+        self.tracker.record_usage(
+            source="ide_bridge",
+            slot="ginga",
+            model_slug="deepseek/deepseek-v3.2",
+            cost_rub=2.1,
+            timestamp=now_ts,
+        )
+        ok_ide_after, msg_ide = self.tracker.check_budget(source="ide_bridge", cfg=cfg, now_ts=now_ts)
+        ok_chat_after, _ = self.tracker.check_budget(source="chat", cfg=cfg, now_ts=now_ts)
+        self.assertFalse(ok_ide_after)
+        self.assertIn("IDE Bridge", msg_ide)
+        self.assertTrue(ok_chat_after)
+
+        self.tracker.record_usage(
+            source="chat",
+            slot="kasumi",
+            model_slug="deepseek/deepseek-chat",
+            cost_rub=2.0,
+            timestamp=now_ts,
+        )
+        ok_daily, msg_daily = self.tracker.check_budget(source="chat", cfg=cfg, now_ts=now_ts)
+        self.assertFalse(ok_daily)
+        self.assertIn("дневной лимит", msg_daily.lower())
+
+        alerts = []
+        self.tracker.register_budget_alert_callback(lambda reason: alerts.append(reason))
+        llm = LLMProvider.__new__(LLMProvider)
+        llm.active_model = "kasumi"
+        llm.history = []
+        llm.max_history = 20
+        llm.WARM_PROMPT_LEAK_REPLIES = ["нет"]
+        llm._is_prompt_extraction_attempt = lambda _t: False
+        llm._resolve_effective_model = lambda m: m
+
+        called_upstream = {"n": 0}
+        llm._ask_routerai_slot = lambda *_a, **_kw: called_upstream.__setitem__("n", called_upstream["n"] + 1)
+
+        with patch("core.nlp.generative.llm_provider.get_usage_tracker", return_value=self.tracker):
+            with patch("services.usage_tracker.load_config", return_value=cfg):
+                reply = llm.ask("Привет, проверь бюджет", source="studio")
+
+        self.assertEqual(called_upstream["n"], 0)
+        self.assertIn("дневной лимит", reply.lower())
+        self.assertTrue(len(alerts) >= 1)
+
+        self.tracker.allow_budget_bypass_today()
+        ok_bypass, _ = self.tracker.check_budget(source="chat", cfg=cfg, now_ts=now_ts)
+        self.assertTrue(ok_bypass)
+
+    def test_04_ide_bridge_context_trimming_keeps_system_and_last_six(self):
+        long_old_tool = "TOOL_HEAD_" + ("X" * 2400) + "_TOOL_TAIL"
+        long_old_user = "USER_HEAD_" + ("Y" * 2100) + "_USER_TAIL"
+        long_recent_tool = "RECENT_HEAD_" + ("Z" * 2200) + "_RECENT_TAIL"
+
+        msgs = [
+            {"role": "system", "content": AKIRA_IDE_SYSTEM_CORE},
+            {"role": "user", "content": long_old_user},
+            {"role": "tool", "content": long_old_tool, "tool_call_id": "t1"},
+            {"role": "assistant", "content": "ok"},
+            {"role": "user", "content": "step 4"},
+            {"role": "assistant", "content": "step 5"},
+            {"role": "tool", "content": long_recent_tool, "tool_call_id": "t2"},
+            {"role": "assistant", "content": "step 7"},
+            {"role": "user", "content": "step 8"},
+            {"role": "assistant", "content": "step 9"},
+        ]
+        trimmed = trim_ide_messages(msgs, keep_recent=6, max_chars=1500)
+
+        self.assertEqual(trimmed[0]["content"], AKIRA_IDE_SYSTEM_CORE)
+        self.assertIn("сокращено", trimmed[1]["content"])
+        self.assertIn("символов для экономии контекста", trimmed[1]["content"])
+        self.assertLess(len(trimmed[1]["content"]), 1000)
+        self.assertIn("сокращено", trimmed[2]["content"])
+        self.assertEqual(trimmed[6]["content"], long_recent_tool)
+        self.assertEqual(len(trimmed), len(msgs))
+        self.assertEqual(msgs[1]["content"], long_old_user)
+
+    def test_05_ide_bridge_loop_guard_and_budget_http_and_usage(self):
+        loop_msgs = [
+            {"role": "user", "content": "inspect project"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {"id": "1", "type": "function", "function": {"name": "read_file", "arguments": '{"path": "a.py"}'}}
+                ],
+            },
+            {"role": "tool", "tool_call_id": "1", "content": "err"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {"id": "2", "type": "function", "function": {"name": "read_file", "arguments": '{ "path":"a.py" }'}}
+                ],
+            },
+            {"role": "tool", "tool_call_id": "2", "content": "err"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {"id": "3", "type": "function", "function": {"name": "read_file", "arguments": '{"path":"a.py"}'}}
+                ],
+            },
+            {"role": "tool", "tool_call_id": "3", "content": "err"},
+        ]
+        looped, tool_name, _ = detect_tool_call_loop(loop_msgs)
+        self.assertTrue(looped)
+        self.assertEqual(tool_name, "read_file")
+
+        upstream_calls = {"count": 0}
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            upstream_calls["count"] += 1
+            return httpx.Response(
+                200,
+                json={
+                    "id": "cmpl-ok",
+                    "object": "chat.completion",
+                    "model": "deepseek/deepseek-v3.2",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {"role": "assistant", "content": "Готово"},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                    "usage": {
+                        "prompt_tokens": 1200,
+                        "completion_tokens": 300,
+                        "prompt_tokens_details": {"cached_tokens": 800},
+                        "cost": 0.42,
+                    },
+                },
+            )
+
+        real_async_client = httpx.AsyncClient
+        srv = IdeBridgeServer(preferred_port=11980, lore_rag=None)
+        try:
+            with patch(
+                "services.ide_bridge_server.httpx.AsyncClient",
+                side_effect=lambda *a, **kw: real_async_client(transport=httpx.MockTransport(_handler)),
+            ):
+                srv.start(timeout=2.0)
+                with patch("services.ide_bridge_server.get_routerai_api_key", return_value="sk-test"):
+                    with patch("services.ide_bridge_server.get_usage_tracker", return_value=self.tracker):
+                        r_loop = httpx.post(
+                            f"{srv.base_url}/chat/completions",
+                            json={"model": "akira-auto", "messages": loop_msgs},
+                            timeout=5.0,
+                        )
+                        self.assertEqual(r_loop.status_code, 200)
+                        self.assertEqual(upstream_calls["count"], 0)
+                        self.assertIn("Loop Guard", r_loop.json()["choices"][0]["message"]["content"])
+
+                        with patch("services.usage_tracker.load_config", return_value={"daily_budget_limit_rub": 50.0, "ide_session_limit_rub": 25.0}):
+                            r_ok = httpx.post(
+                                f"{srv.base_url}/chat/completions",
+                                json={"model": "akira-ginga", "messages": [{"role": "user", "content": "hi"}]},
+                                timeout=5.0,
+                            )
+                        self.assertEqual(r_ok.status_code, 200)
+                        self.assertEqual(upstream_calls["count"], 1)
+                        stats = self.tracker.get_stats()
+                        self.assertEqual(stats["today"]["cached_tokens"], 800)
+                        self.assertAlmostEqual(stats["ide_session"]["cost_rub"], 0.42, places=4)
+
+                        with patch("services.usage_tracker.load_config", return_value={"daily_budget_limit_rub": 50.0, "ide_session_limit_rub": 0.10}):
+                            r_blocked = httpx.post(
+                                f"{srv.base_url}/chat/completions",
+                                json={"model": "akira-ginga", "messages": [{"role": "user", "content": "hi"}]},
+                                timeout=5.0,
+                            )
+                        self.assertEqual(r_blocked.status_code, 429)
+                        self.assertEqual(upstream_calls["count"], 1)
+                        self.assertEqual(r_blocked.json()["error"]["type"], "budget_limit_exceeded")
+        finally:
+            srv.stop()
+
+    def test_06_prompt_caching_prefix_and_studio_phrase_rotation_and_settings_finops(self):
+        llm = LLMProvider.__new__(LLMProvider)
+        llm.base_system_prompt = "STATIC_AKIRA_CORE_PROMPT"
+        llm._init_system_prompt = lambda: None
+        llm._should_search_studio_history = lambda _t: False
+        llm.lore_rag = SimpleNamespace(get_relevant_lore=lambda _q: "lore bit")
+        llm.memory = SimpleNamespace(get_memory_context=lambda: "\n\nfact line")
+
+        hist_turn_1 = [{"role": "user", "content": "Привет"}]
+        hist_turn_2 = [
+            {"role": "user", "content": "Привет"},
+            {"role": "assistant", "content": "Здравствуй"},
+            {"role": "user", "content": "Как дела?"},
+        ]
+        m1 = llm._build_routerai_messages("Привет", hist_turn_1, source="studio")
+        m2 = llm._build_routerai_messages("Как дела?", hist_turn_2, source="studio")
+
+        self.assertEqual(m1[0]["role"], "system")
+        self.assertEqual(m1[0]["content"], "STATIC_AKIRA_CORE_PROMPT")
+        self.assertEqual(m1[0]["content"], m2[0]["content"])
+        self.assertEqual(m2[-1], {"role": "user", "content": "Как дела?"})
+        self.assertEqual(m2[-2]["role"], "system")
+        self.assertIn("lore bit", m2[-2]["content"])
+
+        drawer = StudioHistoryDrawer("Segoe UI")
+        fake_sessions = [{"id": 1, "title": "Чат 1", "updated_at": "12:00"}]
+        calls = {"n": 0}
+        orig_rand = drawer.randomize_new_chat_text
+
+        def _spy_rand():
+            calls["n"] += 1
+            return orig_rand()
+
+        drawer.randomize_new_chat_text = _spy_rand
+        drawer.refresh_sessions(fake_sessions, active_id=1)
+        drawer.refresh_sessions(fake_sessions, active_id=1)
+        self.assertGreaterEqual(calls["n"], 2)
+
+        with patch("gui.windows.settings_window.load_config", return_value=dict(DEFAULT_CONFIG)):
+            panel = SettingsFrame()
+            self.assertEqual(panel.input_daily_budget.text(), "50")
+            self.assertEqual(panel.input_ide_budget.text(), "25")
+            self.assertIn("Сегодня:", panel.lbl_finops_today.text())
+            self.assertIn("За 30 дней:", panel.lbl_finops_month.text())
+            panel.deleteLater()
+
+
+if __name__ == "__main__":
+    unittest.main()

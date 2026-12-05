@@ -28,7 +28,7 @@ from core.utils.attachments import (
     serialize_attached_files,
 )
 from core.database.chat_db import studio_db
-from core.nlp.generative.media_provider import media_provider
+from core.nlp.generative.media_provider import media_provider, detect_media_generation_intent
 from gui.widgets.code_formatter import (
     CodeBlockWidget,
     parse_message_blocks,
@@ -64,10 +64,6 @@ SVG_MEDIA_MUSIC = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
 <path d="M9 18V5l12-2v13"/>
 <circle cx="6" cy="18" r="3"/>
 <circle cx="18" cy="16" r="3"/>
-</svg>"""
-
-SVG_SPARKLES = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-<path d="M12 3v3m0 12v3M3 12h3m12 0h3M6.34 6.34l2.12 2.12m7.08 7.08l2.12 2.12M6.34 17.66l2.12-2.12m7.08-7.08l2.12-2.12"/>
 </svg>"""
 
 SVG_PLAY = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="{color}" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -208,14 +204,18 @@ def _render_svg(svg_xml: str, color: str, size: int = 14) -> QIcon:
     return QIcon(pixmap)
 
 class SmoothScrollArea(QScrollArea):
-    """Плавный инерционный скролл колёсиком мыши и мягкая автопрокрутка вниз."""
+    """Плавный инерционный скролл колёсиком мыши и умная автопрокрутка вниз."""
+    BOTTOM_STICK_THRESHOLD = 50
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._current_pos = 0.0
         self._velocity = 0.0
-        self._friction = 0.935
+        self._friction = 0.90
         self._auto_target = None
+        self.user_scrolled_up = False
+        self._internal_scroll = False
 
         self._timer = QTimer(self)
         self._timer.setInterval(12)
@@ -223,14 +223,52 @@ class SmoothScrollArea(QScrollArea):
 
         v_bar = self.verticalScrollBar()
         v_bar.sliderPressed.connect(self._on_slider_pressed)
+        v_bar.sliderReleased.connect(self._on_slider_released)
+        v_bar.valueChanged.connect(self._on_scrollbar_value_changed)
+
+    def is_near_bottom(self, threshold: int | None = None) -> bool:
+        v_bar = self.verticalScrollBar()
+        limit = self.BOTTOM_STICK_THRESHOLD if threshold is None else int(threshold)
+        return (v_bar.maximum() - v_bar.value()) <= limit
+
+    def reset_auto_scroll(self):
+        self.user_scrolled_up = False
+        self.smooth_scroll_to_bottom(force=True)
 
     def _on_slider_pressed(self):
         self._timer.stop()
         self._velocity = 0.0
         self._auto_target = None
         self._current_pos = float(self.verticalScrollBar().value())
+        if self.verticalScrollBar().maximum() > 0 and not self.is_near_bottom():
+            self.user_scrolled_up = True
 
-    def smooth_scroll_to_bottom(self):
+    def _on_slider_released(self):
+        self._current_pos = float(self.verticalScrollBar().value())
+        if self.verticalScrollBar().maximum() > 0:
+            self.user_scrolled_up = not self.is_near_bottom()
+        else:
+            self.user_scrolled_up = False
+
+    def _on_scrollbar_value_changed(self, value: int):
+        if self._internal_scroll:
+            return
+        self._current_pos = float(value)
+        v_bar = self.verticalScrollBar()
+        if v_bar.maximum() <= 0:
+            self.user_scrolled_up = False
+            return
+        if (v_bar.maximum() - value) > self.BOTTOM_STICK_THRESHOLD:
+            self.user_scrolled_up = True
+            self._auto_target = None
+        else:
+            self.user_scrolled_up = False
+
+    def smooth_scroll_to_bottom(self, force: bool = False):
+        if force:
+            self.user_scrolled_up = False
+        elif self.user_scrolled_up:
+            return
         v_bar = self.verticalScrollBar()
         max_val = float(v_bar.maximum())
         if max_val <= 0:
@@ -250,24 +288,32 @@ class SmoothScrollArea(QScrollArea):
             super().wheelEvent(event)
             return
 
+        p_delta = event.pixelDelta().y()
+        a_delta = event.angleDelta().y()
+
+        if p_delta != 0:
+            impulse = -p_delta * 0.22
+            scrolling_up = p_delta > 0
+        elif a_delta != 0:
+            impulse = -(a_delta / 120.0) * 4.5
+            scrolling_up = a_delta > 0
+        else:
+            super().wheelEvent(event)
+            return
+
+        if scrolling_up:
+            self.user_scrolled_up = True
+            self._auto_target = None
+        elif self.is_near_bottom():
+            self.user_scrolled_up = False
+
         self._auto_target = None
         if not self._timer.isActive():
             self._current_pos = float(v_bar.value())
             self._velocity = 0.0
 
-        p_delta = event.pixelDelta().y()
-        a_delta = event.angleDelta().y()
-
-        if p_delta != 0:
-            impulse = -p_delta * 0.45
-        elif a_delta != 0:
-            impulse = -(a_delta / 120.0) * 8.5
-        else:
-            super().wheelEvent(event)
-            return
-
         self._velocity += impulse
-        self._velocity = max(-40.0, min(40.0, self._velocity))
+        self._velocity = max(-18.0, min(18.0, self._velocity))
 
         if not self._timer.isActive():
             self._timer.start()
@@ -280,18 +326,31 @@ class SmoothScrollArea(QScrollArea):
         max_val = float(v_bar.maximum())
 
         if self._auto_target is not None:
+            if self.user_scrolled_up:
+                self._auto_target = None
+                self._timer.stop()
+                return
             target = float(v_bar.maximum())
             diff = target - self._current_pos
             if abs(diff) < 1.0:
                 self._current_pos = target
-                v_bar.setValue(int(round(target)))
+                self._internal_scroll = True
+                try:
+                    v_bar.setValue(int(round(target)))
+                finally:
+                    self._internal_scroll = False
                 self._auto_target = None
                 self._timer.stop()
                 return
             self._current_pos += diff * 0.18
-            v_bar.setValue(int(round(self._current_pos)))
+            self._internal_scroll = True
+            try:
+                v_bar.setValue(int(round(self._current_pos)))
+            finally:
+                self._internal_scroll = False
             return
 
+        vel_before = self._velocity
         self._current_pos += self._velocity
         self._velocity *= self._friction
 
@@ -302,11 +361,22 @@ class SmoothScrollArea(QScrollArea):
             self._current_pos = max_val
             self._velocity = 0.0
 
-        v_bar.setValue(int(round(self._current_pos)))
+        self._internal_scroll = True
+        try:
+            v_bar.setValue(int(round(self._current_pos)))
+        finally:
+            self._internal_scroll = False
+
+        if vel_before > 0 and max_val > 0 and (max_val - self._current_pos) <= self.BOTTOM_STICK_THRESHOLD:
+            self.user_scrolled_up = False
+        elif vel_before < 0 and max_val > 0 and (max_val - self._current_pos) > self.BOTTOM_STICK_THRESHOLD:
+            self.user_scrolled_up = True
 
         if abs(self._velocity) < 0.2:
             self._velocity = 0.0
             self._timer.stop()
+            if max_val > 0 and self.is_near_bottom():
+                self.user_scrolled_up = False
 
 
 class MessageRail(QWidget):
@@ -2246,10 +2316,6 @@ class StudioModelSelector(QPushButton):
             self.studio_frame.installEventFilter(self)
 
     def refresh_models(self):
-        """Синхронизирует список доступных слотов с актуальными ключами в config.json."""
-        if hasattr(self.parent(), "refresh_media_capability"):
-            self.parent().refresh_media_capability()
-
         new_models = _get_available_studio_models()
         if new_models == self.models:
             return
@@ -2364,326 +2430,7 @@ class StudioModelSelector(QPushButton):
         """)
 
 
-class MediaModeRow(QFrame):
-    """Строка выбора режима в MediaModePopup."""
-    clicked = pyqtSignal(str)
-
-    def __init__(self, mode: str, title: str, subtitle: str, svg_xml: str, font_family: str, parent=None):
-        super().__init__(parent)
-        self.mode = mode
-        self.title = title
-        self.subtitle = subtitle
-        self.svg_xml = svg_xml
-        self.font_family = font_family
-        self.current_theme = "dark"
-        self.is_active = False
-        self.is_hovered = False
-        self.hover_color = None
-
-        self.setFixedHeight(34)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-
-        l = QHBoxLayout(self)
-        l.setContentsMargins(8, 2, 8, 2)
-        l.setSpacing(8)
-
-        self.icon_lbl = QLabel(self)
-        self.icon_lbl.setFixedSize(16, 16)
-        l.addWidget(self.icon_lbl)
-
-        text_col = QVBoxLayout()
-        text_col.setContentsMargins(0, 0, 0, 0)
-        text_col.setSpacing(0)
-
-        self.title_lbl = QLabel(title, self)
-        self.title_lbl.setFont(QFont(font_family, 9, QFont.Weight.Bold))
-        text_col.addWidget(self.title_lbl)
-
-        self.sub_lbl = QLabel(subtitle, self)
-        self.sub_lbl.setFont(QFont(font_family, 7))
-        text_col.addWidget(self.sub_lbl)
-
-        l.addLayout(text_col, 1)
-
-        self.check_lbl = QLabel("✓", self)
-        self.check_lbl.setFont(QFont(font_family, 10, QFont.Weight.Bold))
-        self.check_lbl.setFixedWidth(14)
-        l.addWidget(self.check_lbl)
-
-        self.update_style()
-
-    def set_active(self, active: bool):
-        self.is_active = active
-        self.update_style()
-
-    def set_theme(self, theme: str):
-        self.current_theme = theme
-        self.update_style()
-
-    def set_hover_color(self, color: QColor):
-        self.hover_color = color
-        self.update_style()
-
-    def enterEvent(self, event):
-        self.is_hovered = True
-        self.update_style()
-        super().enterEvent(event)
-
-    def leaveEvent(self, event):
-        self.is_hovered = False
-        self.hover_color = None
-        self.update_style()
-        super().leaveEvent(event)
-
-    def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit(self.mode)
-        super().mousePressEvent(event)
-
-    def update_style(self):
-        is_light = (self.current_theme == "light")
-        icon_col = "#1e293b" if is_light else "#ded7c4"
-        text_col = "#111318" if is_light else "#ded7c4"
-        sub_col = "#64748b" if is_light else "#888270"
-
-        if self.is_hovered:
-            accent = self.hover_color.name() if self.hover_color else ("#0284c7" if is_light else "#38bdf8")
-            bg_col = f"rgba({QColor(accent).red()}, {QColor(accent).green()}, {QColor(accent).blue()}, 0.16)"
-            border_col = f"rgba({QColor(accent).red()}, {QColor(accent).green()}, {QColor(accent).blue()}, 0.35)"
-            icon_col = accent
-        elif self.is_active:
-            bg_col = "rgba(15, 23, 42, 0.08)" if is_light else "rgba(255, 255, 255, 0.10)"
-            border_col = "rgba(15, 23, 42, 0.14)" if is_light else "rgba(255, 255, 255, 0.18)"
-        else:
-            bg_col = "transparent"
-            border_col = "transparent"
-
-        self.setStyleSheet(f"""
-            QFrame {{
-                background-color: {bg_col};
-                border: 1px solid {border_col};
-                border-radius: 6px;
-            }}
-        """)
-        self.icon_lbl.setPixmap(_render_svg(self.svg_xml, icon_col, 16).pixmap(16, 16))
-        self.title_lbl.setStyleSheet(f"color: {text_col}; border: none; background: transparent;")
-        self.sub_lbl.setStyleSheet(f"color: {sub_col}; border: none; background: transparent;")
-
-        if self.is_active:
-            check_col = self.hover_color.name() if self.hover_color else ("#0284c7" if is_light else "#38bdf8")
-            self.check_lbl.setStyleSheet(f"color: {check_col}; border: none; background: transparent;")
-        else:
-            self.check_lbl.setStyleSheet("color: transparent; border: none; background: transparent;")
-
-
-class MediaModePopup(QFrame):
-    """Анимированное всплывающее меню переключения режимов генерации (Изображение / Музыка / Текст)."""
-    closed = pyqtSignal()
-    mode_selected = pyqtSignal(str)
-
-    def __init__(self, font_family: str, studio_frame, parent=None):
-        super().__init__(parent)
-        self.font_family = font_family
-        self.studio_frame = studio_frame
-        self.setObjectName("MediaModePopup")
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.hide()
-
-        self.current_theme = "dark"
-        self.active_mode = "text"
-        self.is_open = False
-        self.target_geom = QRect()
-        self.start_y = 0
-        self._anim_progress = 0.0
-
-        layout = QVBoxLayout(self)
-        layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
-        layout.setContentsMargins(6, 6, 6, 6)
-        layout.setSpacing(4)
-
-        self.row_image = MediaModeRow(
-            "image",
-            "Изображение",
-            "Iro",
-            SVG_MEDIA_IMAGE,
-            self.font_family,
-            self
-        )
-        self.row_image.clicked.connect(self._on_row_clicked)
-        layout.addWidget(self.row_image)
-
-        self.row_music = MediaModeRow(
-            "music",
-            "Музыка",
-            "Hibiki",
-            SVG_MEDIA_MUSIC,
-            self.font_family,
-            self
-        )
-        self.row_music.clicked.connect(self._on_row_clicked)
-        layout.addWidget(self.row_music)
-
-        self.rows = [self.row_image, self.row_music]
-
-        self.anim = QVariantAnimation(self)
-        self.anim.setDuration(200)
-        self.anim.valueChanged.connect(self._on_anim_step)
-        self.anim.finished.connect(self._on_anim_finished)
-
-    def set_active_mode(self, mode: str):
-        self.active_mode = mode
-        self.row_image.set_active(mode == "image")
-        self.row_music.set_active(mode == "music")
-
-    def set_theme(self, theme: str):
-        self.current_theme = theme
-        for r in self.rows:
-            r.set_theme(theme)
-        self.update()
-
-    def _on_row_clicked(self, clicked_mode: str):
-        if self.active_mode == clicked_mode:
-            self.mode_selected.emit("text")
-        else:
-            self.mode_selected.emit(clicked_mode)
-        self.close_animated()
-
-    def open_animated(self, target_x: int, btn_y: int):
-        self.is_open = True
-        self.show()
-        self.raise_()
-
-        if self.studio_frame:
-            cur_h = getattr(self.studio_frame, "cur_h", 200.0)
-            cur_s = getattr(self.studio_frame, "cur_s", 180.0)
-            cur_v = getattr(self.studio_frame, "cur_v", 240.0)
-            emo_col = QColor.fromHsv(int(cur_h), int(cur_s), int(cur_v))
-            for r in self.rows:
-                r.set_hover_color(emo_col)
-
-        target_w = 168
-        target_h = 84
-        gap = 12
-        final_y = btn_y - target_h - gap
-
-        self.target_geom = QRect(target_x, final_y, target_w, target_h)
-        self.start_y = btn_y - gap
-
-        self.anim.stop()
-        self.anim.setDuration(200)
-        self.anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self.anim.setStartValue(self._anim_progress)
-        self.anim.setEndValue(1.0)
-        self.anim.start()
-
-    def close_animated(self):
-        if not self.is_open:
-            return
-        self.is_open = False
-        self.anim.stop()
-        self.anim.setDuration(160)
-        self.anim.setEasingCurve(QEasingCurve.Type.InCubic)
-        self.anim.setStartValue(self._anim_progress)
-        self.anim.setEndValue(0.0)
-        self.anim.start()
-
-    def _on_anim_step(self, val):
-        self._anim_progress = float(val)
-        cur_h = max(2, int(self.target_geom.height() * self._anim_progress))
-        cur_y = int(self.start_y - cur_h)
-        self.setGeometry(self.target_geom.x(), cur_y, self.target_geom.width(), cur_h)
-
-    def _on_anim_finished(self):
-        if not self.is_open:
-            self.hide()
-            self.closed.emit()
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        is_light = (self.current_theme == "light")
-
-        rect = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
-        r = min(10.0, max(1.0, self.height() / 2.0))
-        path = QPainterPath()
-        path.addRoundedRect(rect, r, r)
-
-        bg_col = QColor(245, 248, 252, 248) if is_light else QColor(14, 15, 18, 248)
-        border_col = QColor(17, 19, 24, 55) if is_light else QColor(120, 115, 95, 85)
-
-        painter.fillPath(path, bg_col)
-        painter.setPen(QPen(border_col, 1.2))
-        painter.drawPath(path)
-        painter.end()
-
-
-class StudioMediaModeBtn(QPushButton):
-    """Кнопка переключателя режимов генерации (Текст / Изображения / Музыка)."""
-    def __init__(self, studio_frame, parent=None):
-        super().__init__(parent)
-        self.studio_frame = studio_frame
-        self.setObjectName("StudioMediaModeBtn")
-        self.setFixedSize(28, 28)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.media_mode = "text"
-        self.current_theme = "dark"
-        self.update_style()
-
-    def set_mode(self, mode: str):
-        self.media_mode = mode
-        self.update_style()
-
-    def set_theme(self, theme: str):
-        self.current_theme = theme
-        self.update_style()
-
-    def _get_emotion_color(self) -> QColor:
-        if self.studio_frame:
-            cur_h = getattr(self.studio_frame, "cur_h", 200.0)
-            cur_s = getattr(self.studio_frame, "cur_s", 180.0)
-            cur_v = getattr(self.studio_frame, "cur_v", 240.0)
-            return QColor.fromHsv(int(cur_h), int(cur_s), int(cur_v))
-        return QColor("#38bdf8")
-
-    def update_style(self):
-        is_light = (self.current_theme == "light")
-        icon_col = "#1e293b" if is_light else "#ded7c4"
-
-        if self.media_mode == "image":
-            emo_col = self._get_emotion_color()
-            border_col = emo_col.name()
-            bg_col = f"rgba({emo_col.red()}, {emo_col.green()}, {emo_col.blue()}, 0.22)"
-            self.setIcon(_render_svg(SVG_MEDIA_IMAGE, border_col, 16))
-            self.setToolTip("Режим: Изображение (Iro)\nКликните для выбора другого режима")
-        elif self.media_mode == "music":
-            emo_col = self._get_emotion_color()
-            border_col = emo_col.name()
-            bg_col = f"rgba({emo_col.red()}, {emo_col.green()}, {emo_col.blue()}, 0.22)"
-            self.setIcon(_render_svg(SVG_MEDIA_MUSIC, border_col, 16))
-            self.setToolTip("Режим: Музыка (Hibiki)\nКликните для выбора другого режима")
-        else:
-            border_col = "rgba(15, 23, 42, 0.12)" if is_light else "rgba(120, 115, 95, 0.35)"
-            bg_col = "rgba(15, 23, 42, 0.05)" if is_light else "rgba(255, 255, 255, 0.05)"
-            self.setIcon(_render_svg(SVG_SPARKLES, icon_col, 15))
-            self.setToolTip("Режим: Текст\nКликните для выбора Изображения или Музыки")
-
-        bg_hover = "rgba(15, 23, 42, 0.10)" if is_light else "rgba(255, 255, 255, 0.12)"
-        self.setStyleSheet(f"""
-            QPushButton#StudioMediaModeBtn {{
-                background-color: {bg_col};
-                border: 1px solid {border_col};
-                border-radius: 7px;
-            }}
-            QPushButton#StudioMediaModeBtn:hover {{
-                background-color: {bg_hover};
-                border: 1px solid {border_col};
-            }}
-        """)
-
-
 class StudioFloatingDock(QFrame):
-    """Парящий остров ввода внизу студии."""
     submit_requested = pyqtSignal(str, str, str)
     MAX_ATTACHED_FILES = MAX_STUDIO_ATTACHMENTS
 
@@ -2698,7 +2445,6 @@ class StudioFloatingDock(QFrame):
         self.attached_files: list[str] = []
         self._limit_notice_active = False
         self.current_theme = "dark"
-        self.media_mode = "text"
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 6, 10, 6)
@@ -2738,20 +2484,12 @@ class StudioFloatingDock(QFrame):
         self.file_chip.hide()
         layout.addWidget(self.file_chip)
 
-        self.media_popup = MediaModePopup(font_family=self.font_family, studio_frame=parent, parent=parent or self)
-        self.media_popup.mode_selected.connect(self.set_media_mode)
-        self.media_popup.closed.connect(self._on_media_popup_closed)
-
         dock_row = QHBoxLayout()
         dock_row.setContentsMargins(0, 0, 0, 0)
         dock_row.setSpacing(6)
 
         self.model_combo = StudioModelSelector(font_family=self.font_family, studio_frame=parent, parent=self)
         dock_row.addWidget(self.model_combo, alignment=Qt.AlignmentFlag.AlignVCenter)
-
-        self.media_mode_btn = StudioMediaModeBtn(studio_frame=parent, parent=self)
-        self.media_mode_btn.clicked.connect(self._toggle_media_popup)
-        dock_row.addWidget(self.media_mode_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         self.attach_btn = QPushButton()
         self.attach_btn.setObjectName("StudioDockBtn")
@@ -2774,70 +2512,6 @@ class StudioFloatingDock(QFrame):
         dock_row.addWidget(self.send_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         layout.addLayout(dock_row)
-
-        if self.studio_frame and hasattr(self.studio_frame, "installEventFilter"):
-            self.studio_frame.installEventFilter(self)
-
-        self.refresh_media_capability()
-
-    def refresh_media_capability(self):
-        """Проверяет подключение ключа RouterAI и показывает/скрывает кнопку и возможность работы с медиа."""
-        has_routerai = _has_routerai_key()
-        self.media_mode_btn.setVisible(has_routerai)
-        if not has_routerai:
-            if self.media_mode != "text":
-                self.set_media_mode("text")
-            if hasattr(self, "media_popup") and self.media_popup.is_open:
-                self.media_popup.close_animated()
-
-    def _toggle_media_popup(self):
-        if not _has_routerai_key():
-            self.refresh_media_capability()
-            return
-        if self.media_popup.is_open:
-            self.media_popup.close_animated()
-        else:
-            ref_w = self.studio_frame or self
-            pos = self.media_mode_btn.mapTo(ref_w, QPoint(0, 0))
-            popup_x = max(6, pos.x() - 40)
-            self.media_popup.open_animated(popup_x, pos.y())
-
-    def _on_media_popup_closed(self):
-        self.media_mode_btn.update_style()
-
-    def set_media_mode(self, mode: str):
-        self.media_mode = mode
-        self.media_popup.set_active_mode(mode)
-        self.media_mode_btn.set_mode(mode)
-
-        if mode == "image":
-            self.model_combo.setEnabled(False)
-            opacity = QGraphicsOpacityEffect(self.model_combo)
-            opacity.setOpacity(0.45)
-            self.model_combo.setGraphicsEffect(opacity)
-            self.input_edit.setPlaceholderText("Опиши желаемое изображение (стиль, детали, композицию)... 🥰🖼️")
-        elif mode == "music":
-            self.model_combo.setEnabled(False)
-            opacity = QGraphicsOpacityEffect(self.model_combo)
-            opacity.setOpacity(0.45)
-            self.model_combo.setGraphicsEffect(opacity)
-            self.input_edit.setPlaceholderText("Опиши стиль или тему трека (жанр, инструменты, настроение)... 🥰🎵")
-        else:
-            self.model_combo.setEnabled(True)
-            self.model_combo.setGraphicsEffect(None)
-            self.randomize_placeholder()
-
-    def eventFilter(self, obj, event):
-        if obj == self.studio_frame:
-            if event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick):
-                if self.media_popup.isVisible() and self.media_popup.is_open:
-                    pos = event.position().toPoint() if hasattr(event, "position") else event.pos()
-                    if not self.media_popup.geometry().contains(pos):
-                        btn_pos = self.media_mode_btn.mapTo(self.studio_frame, QPoint(0, 0))
-                        btn_rect = QRect(btn_pos, self.media_mode_btn.size())
-                        if not btn_rect.contains(pos):
-                            self.media_popup.close_animated()
-        return super().eventFilter(obj, event)
 
     def randomize_placeholder(self):
         self.input_edit.setPlaceholderText(random.choice(STUDIO_PLACEHOLDERS))
@@ -2983,17 +2657,14 @@ class StudioFloatingDock(QFrame):
         self.input_edit.clear()
         self.input_edit.adjust_height()
         self.clear_attachment()
-        if self.media_mode == "text":
-            self.randomize_placeholder()
+        self.randomize_placeholder()
         self.submit_requested.emit(text, f_path, model)
 
     def set_active(self, enabled: bool):
         self.input_edit.setEnabled(enabled)
         self.send_btn.setEnabled(enabled)
         self._update_attach_controls()
-        if self.media_mode == "text":
-            self.model_combo.setEnabled(enabled)
-        self.media_mode_btn.setEnabled(enabled)
+        self.model_combo.setEnabled(enabled)
         if enabled:
             self.input_edit.setFocus()
 
@@ -3003,9 +2674,6 @@ class StudioFloatingDock(QFrame):
         self.attach_btn.setIcon(_render_svg(SVG_PAPERCLIP, icon_col, 15))
         self.send_btn.setIcon(_render_svg(SVG_SEND, icon_col, 15))
         self.model_combo.set_theme(theme)
-        self.media_mode_btn.set_theme(theme)
-        self.media_popup.set_theme(theme)
-        self.refresh_media_capability()
         self.update()
 
     def paintEvent(self, event):
@@ -3346,6 +3014,7 @@ class StudioHistoryDrawer(QFrame):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.current_theme = "dark"
         self.card_widgets = {}
+        self._last_sessions_sig = None
         self.hide()
 
         layout = QVBoxLayout(self)
@@ -3472,41 +3141,55 @@ class StudioHistoryDrawer(QFrame):
 
     def refresh_sessions(self, sessions: list, active_id: int):
         self.randomize_new_chat_text()
-        self.card_widgets.clear()
-        self.empty_label = None
-
-        while self.list_layout.count():
-            item = self.list_layout.takeAt(0)
-            w = item.widget()
-            if w:
-                w.setParent(None)
-                w.deleteLater()
-
-        if not sessions:
-            self.empty_label = QLabel("Нет сохранённых диалогов\nНачните общение в Студии")
-            self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.empty_label.setFont(QFont(self.font_family, 9))
-            empty_col = "rgba(17, 19, 24, 0.45)" if self.current_theme == "light" else "rgba(222, 215, 196, 0.45)"
-            self.empty_label.setStyleSheet(f"color: {empty_col}; padding-top: 30px; background: transparent; border: none;")
-            self.list_layout.addWidget(self.empty_label)
+        sig = [
+            (s.get("id"), s.get("title"), s.get("model"), s.get("updated_at"), s.get("msg_count"))
+            for s in (sessions or [])
+        ]
+        if sig == self._last_sessions_sig and ((not sessions) or len(self.card_widgets) == len(sessions)):
+            self.update_active_highlight(active_id)
             return
+        self._last_sessions_sig = sig
 
-        for s in sessions:
-            s_id = s["id"]
-            is_active = (s_id == active_id)
-            card = HistorySessionCard(
-                s,
-                font_family=self.font_family,
-                is_active=is_active,
-                theme=self.current_theme,
-                parent=self.list_container
-            )
-            card.clicked.connect(self.session_selected.emit)
-            card.delete_requested.connect(self.session_deleted.emit)
-            card.rename_requested.connect(self.session_renamed.emit)
-            self.list_layout.addWidget(card)
-            card.show()
-            self.card_widgets[s_id] = card
+        self.list_container.setUpdatesEnabled(False)
+        try:
+            self.card_widgets.clear()
+            self.empty_label = None
+
+            while self.list_layout.count():
+                item = self.list_layout.takeAt(0)
+                w = item.widget()
+                if w:
+                    w.setParent(None)
+                    w.deleteLater()
+
+            if not sessions:
+                self.empty_label = QLabel("Нет сохранённых диалогов\nНачните общение в Студии")
+                self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.empty_label.setFont(QFont(self.font_family, 9))
+                empty_col = "rgba(17, 19, 24, 0.45)" if self.current_theme == "light" else "rgba(222, 215, 196, 0.45)"
+                self.empty_label.setStyleSheet(f"color: {empty_col}; padding-top: 30px; background: transparent; border: none;")
+                self.list_layout.addWidget(self.empty_label)
+                return
+
+            for s in sessions:
+                s_id = s["id"]
+                is_active = (s_id == active_id)
+                card = HistorySessionCard(
+                    s,
+                    font_family=self.font_family,
+                    is_active=is_active,
+                    theme=self.current_theme,
+                    parent=self.list_container
+                )
+                card.clicked.connect(self.session_selected.emit)
+                card.delete_requested.connect(self.session_deleted.emit)
+                card.rename_requested.connect(self.session_renamed.emit)
+                self.list_layout.addWidget(card)
+                card.show()
+                self.card_widgets[s_id] = card
+        finally:
+            self.list_container.setUpdatesEnabled(True)
+            self.list_container.adjustSize()
 
     def update_active_highlight(self, active_id: int):
         for s_id, card in self.card_widgets.items():
@@ -3521,6 +3204,7 @@ class StudioFrame(QFrame):
         super().__init__(parent)
         self.setObjectName("StudioFrame")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAutoFillBackground(False)
         self.current_theme = "dark"
         self.main_window = main_window if main_window is not None else parent
         self.current_session_id = None
@@ -3609,17 +3293,19 @@ class StudioFrame(QFrame):
         self.dock.submit_requested.connect(self._on_user_submit)
         layout.addWidget(self.dock)
 
-        # Выдвижное меню истории
         self.drawer = StudioHistoryDrawer(font_family=self.font_family, parent=self)
+        self.drawer.setFixedWidth(self.DRAWER_TARGET_WIDTH)
         self.drawer.close_requested.connect(self.close_drawer)
         self.drawer.new_chat_requested.connect(self.create_new_dialog)
         self.drawer.session_selected.connect(self.load_session)
         self.drawer.session_deleted.connect(self.delete_session)
         self.drawer.session_renamed.connect(self._on_session_renamed)
 
+        self._drawer_progress = 0.0
+        self._drawer_anim_seq = 0
         self.drawer_anim = QVariantAnimation(self)
-        self.drawer_anim.setDuration(260)
-        self.drawer_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.drawer_anim.setDuration(520)
+        self.drawer_anim.setEasingCurve(QEasingCurve.Type.InOutSine)
         self.drawer_anim.valueChanged.connect(self._on_drawer_step)
         self.drawer_anim.finished.connect(self._on_drawer_finished)
         self._is_drawer_open = False
@@ -3629,10 +3315,10 @@ class StudioFrame(QFrame):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAutoFillBackground(False)
         if hasattr(self, 'dock') and hasattr(self.dock, 'model_combo'):
             self.dock.model_combo.refresh_models()
-        if hasattr(self, 'dock') and hasattr(self.dock, 'refresh_media_capability'):
-            self.dock.refresh_media_capability()
 
     def _init_session_from_db(self):
         sessions = studio_db.get_sessions()
@@ -3696,7 +3382,7 @@ class StudioFrame(QFrame):
             idx = self.dock.model_combo.findData(s_model)
             self.dock.model_combo.setCurrentIndex(idx if idx != -1 else 0)
 
-        self._scroll_bottom()
+        self._scroll_bottom(force=True)
         self.drawer.update_active_highlight(session_id)
 
     def delete_session(self, session_id: int):
@@ -3750,9 +3436,6 @@ class StudioFrame(QFrame):
             self.thinking_status.set_accent_color(
                 QColor.fromHsv(int(self.cur_h), int(self.cur_s), int(self.cur_v))
             )
-        if hasattr(self, "dock") and hasattr(self.dock, "media_mode_btn"):
-            if getattr(self.dock, "media_mode", "text") in ("image", "music"):
-                self.dock.media_mode_btn.update_style()
         self.update()
 
     def set_emotion(self, emotion: str):
@@ -3794,49 +3477,63 @@ class StudioFrame(QFrame):
             self.open_drawer()
 
     def open_drawer(self):
+        self._drawer_anim_seq += 1
+        seq = self._drawer_anim_seq
         sessions = studio_db.get_sessions()
         self.drawer.refresh_sessions(sessions, self.current_session_id)
         self._is_drawer_open = True
-        self.drawer.setMaximumWidth(self.DRAWER_TARGET_WIDTH)
+        self.drawer.setFixedWidth(self.DRAWER_TARGET_WIDTH)
+        self._apply_drawer_layout(self._drawer_progress)
         self.drawer.show()
         self.drawer.raise_()
+        self.drawer.ensurePolished()
         self.drawer_anim.stop()
-        self.drawer_anim.setStartValue(self.drawer.width())
-        self.drawer_anim.setEndValue(self.DRAWER_TARGET_WIDTH)
-        self.drawer_anim.start()
+        self.drawer_anim.setDuration(520)
+        self.drawer_anim.setEasingCurve(QEasingCurve.Type.InOutSine)
+        self.drawer_anim.setStartValue(float(self._drawer_progress))
+        self.drawer_anim.setEndValue(1.0)
+
+        def _start_open():
+            if seq == self._drawer_anim_seq and self._is_drawer_open:
+                self.drawer_anim.start()
+
+        QTimer.singleShot(0, _start_open)
 
     def close_drawer(self):
+        self._drawer_anim_seq += 1
         self._is_drawer_open = False
         self.drawer_anim.stop()
-        self.drawer_anim.setStartValue(self.drawer.width())
-        self.drawer_anim.setEndValue(0)
+        self.drawer_anim.setDuration(460)
+        self.drawer_anim.setEasingCurve(QEasingCurve.Type.InOutSine)
+        self.drawer_anim.setStartValue(float(self._drawer_progress))
+        self.drawer_anim.setEndValue(0.0)
         self.drawer_anim.start()
 
+    def _apply_drawer_layout(self, progress: float):
+        p = max(0.0, min(1.0, float(progress)))
+        self._drawer_progress = p
+        cur_x = int(round(-self.DRAWER_TARGET_WIDTH + (self.DRAWER_TARGET_WIDTH + 8) * p))
+        self.drawer.setGeometry(cur_x, 8, self.DRAWER_TARGET_WIDTH, max(0, self.height() - 16))
+
     def _on_drawer_step(self, val):
-        w = int(val)
-        self.drawer.setMaximumWidth(w)
-        self.drawer.setFixedWidth(w)
-        self.drawer.setGeometry(8, 8, w, max(0, self.height() - 16))
+        self._apply_drawer_layout(float(val))
 
     def _on_drawer_finished(self):
         if not self._is_drawer_open:
+            self._apply_drawer_layout(0.0)
             self.drawer.hide()
-            self.drawer.setMaximumWidth(0)
         else:
-            self.drawer.setGeometry(8, 8, self.DRAWER_TARGET_WIDTH, max(0, self.height() - 16))
+            self._apply_drawer_layout(1.0)
             self.drawer.raise_()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if hasattr(self, 'drawer'):
-            w = self.DRAWER_TARGET_WIDTH if self._is_drawer_open else 0
-            self.drawer.setGeometry(8, 8, w, max(0, self.height() - 16))
+            target_p = self._drawer_progress if self.drawer_anim.state() == QVariantAnimation.State.Running else (1.0 if self._is_drawer_open else 0.0)
+            self._apply_drawer_layout(target_p)
         if hasattr(self, 'dock') and hasattr(self.dock, 'model_combo'):
             if self.dock.model_combo.popup.is_open:
                 self.dock.model_combo.popup.close_animated()
-        if hasattr(self, 'dock') and hasattr(self.dock, 'media_popup'):
-            if self.dock.media_popup.is_open:
-                self.dock.media_popup.close_animated()
 
     def _clear_feed(self):
         while self.feed_layout.count():
@@ -3875,9 +3572,9 @@ class StudioFrame(QFrame):
         )
         self.feed_layout.addWidget(u_msg)
 
-        media_mode = getattr(self.dock, "media_mode", "text")
-        if media_mode in ("image", "music"):
-            phrase = "Синтезирую кадр..." if media_mode == "image" else "Сочиняю мелодию..."
+        media_intent = detect_media_generation_intent(text)
+        if media_intent in ("image", "music"):
+            phrase = "Синтезирую кадр..." if media_intent == "image" else "Сочиняю мелодию..."
             accent = QColor.fromHsv(int(self.cur_h), int(self.cur_s), int(self.cur_v))
             self.thinking_status.show_phrase(phrase, accent)
 
@@ -3891,14 +3588,14 @@ class StudioFrame(QFrame):
                 animate=False,
                 parent=self.feed_widget
             )
-            loading_card = akira_stream.add_loading_media_card(media_mode)
+            loading_card = akira_stream.add_loading_media_card(media_intent)
             self.feed_layout.addWidget(akira_stream)
 
             self.dock.set_active(False)
-            self._scroll_bottom()
+            self._scroll_bottom(force=True)
 
             self.media_worker = StudioMediaWorker(
-                media_type=media_mode,
+                media_type=media_intent,
                 prompt=text,
                 attached_file=attached_file,
                 parent=self
@@ -3921,7 +3618,7 @@ class StudioFrame(QFrame):
         self.thinking_cycle_timer.start()
 
         self.dock.set_active(False)
-        self._scroll_bottom()
+        self._scroll_bottom(force=True)
 
         parser = getattr(self.main_window, 'command_parser', None)
         if parser:
@@ -4094,13 +3791,20 @@ class StudioFrame(QFrame):
                 sessions = studio_db.get_sessions()
                 self.drawer.refresh_sessions(sessions, self.current_session_id)
 
-    def _scroll_bottom(self):
-        QTimer.singleShot(40, self.scroll.smooth_scroll_to_bottom)
+    def _scroll_bottom(self, force: bool = False):
+        if force:
+            self.scroll.user_scrolled_up = False
+        QTimer.singleShot(40, lambda f=force: self.scroll.smooth_scroll_to_bottom(force=f))
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         w = self.width()
+        h = self.height()
+
+        clip_path = QPainterPath()
+        clip_path.addRoundedRect(QRectF(0.0, 0.0, float(w), float(h)), 14.0, 14.0)
+        painter.setClipPath(clip_path)
 
         aura = QRadialGradient(w * 0.5, 0, w * 0.72)
         is_light = (self.current_theme == "light")

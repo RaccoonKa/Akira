@@ -108,6 +108,8 @@ DEFAULT_CONFIG = {
         "enabled": True,
         "port": 11435
     },
+    "daily_budget_limit_rub": 50.0,
+    "ide_session_limit_rub": 25.0,
     "api_keys": {
         "gigachat": "",
         "routerai": "",

@@ -8,7 +8,7 @@ import wave
 from PyQt6.QtWidgets import (
     QFrame, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QScrollArea, QWidget, QComboBox, QDialog,
-    QSlider, QProgressBar, QLineEdit, QSizePolicy, QLayout
+    QSlider, QProgressBar, QLineEdit, QTextEdit, QSizePolicy, QLayout
 )
 from PyQt6.QtCore import (
     Qt, QTimer, QRectF, QPoint, QPointF, pyqtSignal,
@@ -1323,9 +1323,48 @@ class SettingsFrame(QFrame):
         self.lbl_portrait_summary.setFont(QFont(self.font_family, 9))
         ps_l.addWidget(self.lbl_portrait_summary)
 
+        self.portrait_summary_editor_box = QWidget(portrait_summary_cell)
+        ps_edit_l = QVBoxLayout(self.portrait_summary_editor_box)
+        ps_edit_l.setContentsMargins(0, 2, 0, 0)
+        ps_edit_l.setSpacing(6)
+        self.edit_portrait_summary = QTextEdit(self.portrait_summary_editor_box)
+        self.edit_portrait_summary.setObjectName("SettingInput")
+        self.edit_portrait_summary.setFont(QFont(self.font_family, 9))
+        self.edit_portrait_summary.setFixedHeight(76)
+        self.edit_portrait_summary.setPlaceholderText("Напиши связный портрет о себе (кем работаешь, интересы, предпочтения)...")
+        ps_edit_l.addWidget(self.edit_portrait_summary)
+
+        ps_edit_btns = QHBoxLayout()
+        ps_edit_btns.setContentsMargins(0, 0, 0, 0)
+        ps_edit_btns.setSpacing(6)
+        self.btn_portrait_save_summary = QPushButton("СОХРАНИТЬ", self.portrait_summary_editor_box)
+        self.btn_portrait_save_summary.setObjectName("BentoActionBtn")
+        self.btn_portrait_save_summary.setProperty("compact", True)
+        self.btn_portrait_save_summary.setFixedHeight(24)
+        self.btn_portrait_save_summary.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_portrait_save_summary.clicked.connect(self._on_save_portrait_summary_clicked)
+        ps_edit_btns.addWidget(self.btn_portrait_save_summary, 1)
+
+        self.btn_portrait_cancel_summary = QPushButton("ОТМЕНА", self.portrait_summary_editor_box)
+        self.btn_portrait_cancel_summary.setObjectName("BentoSecondaryBtn")
+        self.btn_portrait_cancel_summary.setFixedHeight(24)
+        self.btn_portrait_cancel_summary.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_portrait_cancel_summary.clicked.connect(self._on_cancel_portrait_summary_clicked)
+        ps_edit_btns.addWidget(self.btn_portrait_cancel_summary, 1)
+        ps_edit_l.addLayout(ps_edit_btns)
+        self.portrait_summary_editor_box.hide()
+        ps_l.addWidget(self.portrait_summary_editor_box)
+
         portrait_btn_row = QHBoxLayout()
         portrait_btn_row.setContentsMargins(0, 2, 0, 0)
         portrait_btn_row.setSpacing(6)
+        self.btn_portrait_edit_summary = QPushButton("ИЗМЕНИТЬ", portrait_summary_cell)
+        self.btn_portrait_edit_summary.setObjectName("BentoSecondaryBtn")
+        self.btn_portrait_edit_summary.setFixedHeight(24)
+        self.btn_portrait_edit_summary.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_portrait_edit_summary.clicked.connect(self._on_edit_portrait_summary_clicked)
+        portrait_btn_row.addWidget(self.btn_portrait_edit_summary, 1)
+
         self.btn_portrait_refresh = QPushButton("ОБНОВИТЬ", portrait_summary_cell)
         self.btn_portrait_refresh.setObjectName("BentoSecondaryBtn")
         self.btn_portrait_refresh.setFixedHeight(24)
@@ -1333,8 +1372,9 @@ class SettingsFrame(QFrame):
         self.btn_portrait_refresh.clicked.connect(lambda: self.refresh_portrait_ui(reload_disk=True))
         portrait_btn_row.addWidget(self.btn_portrait_refresh, 1)
 
-        self.btn_portrait_clear = QPushButton("ОЧИСТИТЬ ПОРТРЕТ", portrait_summary_cell)
+        self.btn_portrait_clear = QPushButton("ОЧИСТИТЬ", portrait_summary_cell)
         self.btn_portrait_clear.setObjectName("BentoActionBtn")
+        self.btn_portrait_clear.setProperty("compact", True)
         self.btn_portrait_clear.setFixedHeight(24)
         self.btn_portrait_clear.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_portrait_clear.clicked.connect(self._on_clear_portrait_clicked)
@@ -1342,6 +1382,49 @@ class SettingsFrame(QFrame):
         ps_l.addLayout(portrait_btn_row)
 
         self.card_portrait.add_widget(portrait_summary_cell)
+
+        add_fact_cell = QFrame(self.card_portrait.content_widget)
+        add_fact_cell.setObjectName("BentoCell")
+        af_l = QVBoxLayout(add_fact_cell)
+        af_l.setContentsMargins(10, 8, 10, 8)
+        af_l.setSpacing(6)
+
+        lbl_af_hdr = QLabel("ДОБАВИТЬ ФАКТ О СЕБЕ")
+        lbl_af_hdr.setObjectName("BentoCellTitle")
+        lbl_af_hdr.setFont(QFont(self.font_family, 8))
+        af_l.addWidget(lbl_af_hdr)
+
+        self.input_portrait_fact = QLineEdit(add_fact_cell)
+        self.input_portrait_fact.setObjectName("SettingInput")
+        self.input_portrait_fact.setFont(QFont(self.font_family, 9))
+        self.input_portrait_fact.setFixedHeight(28)
+        self.input_portrait_fact.setPlaceholderText("Например: Люблю крепкий кофе и пишу на Python")
+        self.input_portrait_fact.returnPressed.connect(self._on_add_portrait_fact)
+        af_l.addWidget(self.input_portrait_fact)
+
+        af_ctrl_row = QHBoxLayout()
+        af_ctrl_row.setContentsMargins(0, 0, 0, 0)
+        af_ctrl_row.setSpacing(6)
+        self.combo_portrait_category = QComboBox(add_fact_cell)
+        self.combo_portrait_category.setObjectName("SettingCombo")
+        self.combo_portrait_category.setFixedHeight(26)
+        self.combo_portrait_category.setMinimumWidth(0)
+        self.combo_portrait_category.addItem("Авто-категория", "")
+        from core.nlp.generative.memory import CATEGORY_TITLES, MEMORY_CATEGORIES
+        for cat_key in MEMORY_CATEGORIES:
+            self.combo_portrait_category.addItem(CATEGORY_TITLES.get(cat_key, cat_key), cat_key)
+        af_ctrl_row.addWidget(self.combo_portrait_category, 1)
+
+        self.btn_portrait_add_fact = QPushButton("+ ДОБАВИТЬ", add_fact_cell)
+        self.btn_portrait_add_fact.setObjectName("BentoActionBtn")
+        self.btn_portrait_add_fact.setProperty("compact", True)
+        self.btn_portrait_add_fact.setFixedHeight(26)
+        self.btn_portrait_add_fact.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_portrait_add_fact.clicked.connect(self._on_add_portrait_fact)
+        af_ctrl_row.addWidget(self.btn_portrait_add_fact, 0)
+        af_l.addLayout(af_ctrl_row)
+
+        self.card_portrait.add_widget(add_fact_cell)
 
         self.portrait_items_container = QWidget(self.card_portrait.content_widget)
         self.portrait_items_layout = QVBoxLayout(self.portrait_items_container)
@@ -1704,6 +1787,100 @@ class SettingsFrame(QFrame):
         self.btn_ide_bridge_copy.clicked.connect(self._copy_ide_bridge_url)
         self.card_cloud.add_widget(_make_service_cell("IDE BRIDGE (VS CODE / IDE)", "ide_bridge", "ide_bridge", self.lbl_ide_bridge_status, self.btn_ide_bridge_copy))
 
+        finops_cell = QFrame(self.card_cloud.content_widget)
+        finops_cell.setObjectName("BentoCell")
+        finops_cell.setMinimumWidth(0)
+        finops_l = QVBoxLayout(finops_cell)
+        finops_l.setContentsMargins(10, 8, 10, 8)
+        finops_l.setSpacing(6)
+
+        finops_hdr_row = QHBoxLayout()
+        finops_hdr_row.setContentsMargins(0, 0, 0, 0)
+        finops_hdr_row.setSpacing(6)
+        lbl_finops_title = QLabel("КОНТРОЛЬ РАСХОДОВ И БЮДЖЕТА (FINOPS)")
+        lbl_finops_title.setObjectName("BentoTitle")
+        lbl_finops_title.setFont(QFont(self.font_family, 8))
+        finops_hdr_row.addWidget(lbl_finops_title, 1)
+        self.lbl_finops_session = QLabel("Сессия: 0.00 ₽")
+        self.lbl_finops_session.setObjectName("BentoStatusIdle")
+        self.lbl_finops_session.setFont(QFont(self.font_family, 8))
+        finops_hdr_row.addWidget(self.lbl_finops_session)
+        finops_l.addLayout(finops_hdr_row)
+
+        self.lbl_finops_alert = QLabel("")
+        self.lbl_finops_alert.setWordWrap(True)
+        self.lbl_finops_alert.setFont(QFont(self.font_family, 8))
+        self.lbl_finops_alert.setStyleSheet(
+            "color: #ff6b6b; background-color: rgba(255, 107, 107, 0.12);"
+            " border: 1px solid rgba(255, 107, 107, 0.35); border-radius: 6px; padding: 5px 8px;"
+        )
+        self.lbl_finops_alert.hide()
+        finops_l.addWidget(self.lbl_finops_alert)
+
+        self.lbl_finops_today = QLabel("Сегодня: 0.00 ₽ · 0.0 тыс. ток. (кэш 0.0%)")
+        self.lbl_finops_today.setObjectName("BentoStatusActive")
+        self.lbl_finops_today.setWordWrap(True)
+        self.lbl_finops_today.setFont(QFont(self.font_family, 9))
+        finops_l.addWidget(self.lbl_finops_today)
+
+        self.lbl_finops_month = QLabel("За 30 дней: 0.00 ₽ · IDE Bridge: 0.00 ₽ | Акира: 0.00 ₽")
+        self.lbl_finops_month.setObjectName("BentoStatusIdle")
+        self.lbl_finops_month.setWordWrap(True)
+        self.lbl_finops_month.setFont(QFont(self.font_family, 8))
+        finops_l.addWidget(self.lbl_finops_month)
+
+        finops_limits_row = QHBoxLayout()
+        finops_limits_row.setContentsMargins(0, 2, 0, 0)
+        finops_limits_row.setSpacing(6)
+        lbl_daily_lim = QLabel("Лимит/день (₽):")
+        lbl_daily_lim.setObjectName("ToggleLabel")
+        lbl_daily_lim.setFont(QFont(self.font_family, 8))
+        finops_limits_row.addWidget(lbl_daily_lim)
+        self.input_daily_budget = QLineEdit(finops_cell)
+        self.input_daily_budget.setObjectName("ModernInput")
+        self.input_daily_budget.setFixedWidth(64)
+        self.input_daily_budget.setPlaceholderText("50")
+        finops_limits_row.addWidget(self.input_daily_budget)
+
+        lbl_ide_lim = QLabel("IDE сессия (₽):")
+        lbl_ide_lim.setObjectName("ToggleLabel")
+        lbl_ide_lim.setFont(QFont(self.font_family, 8))
+        finops_limits_row.addWidget(lbl_ide_lim)
+        self.input_ide_budget = QLineEdit(finops_cell)
+        self.input_ide_budget.setObjectName("ModernInput")
+        self.input_ide_budget.setFixedWidth(64)
+        self.input_ide_budget.setPlaceholderText("25")
+        finops_limits_row.addWidget(self.input_ide_budget)
+        finops_limits_row.addStretch(1)
+        finops_l.addLayout(finops_limits_row)
+
+        finops_btn_row = QHBoxLayout()
+        finops_btn_row.setContentsMargins(0, 2, 0, 0)
+        finops_btn_row.setSpacing(6)
+        self.btn_finops_reset_session = QPushButton("СБРОСИТЬ СЕССИЮ", finops_cell)
+        self.btn_finops_reset_session.setObjectName("BentoSecondaryBtn")
+        self.btn_finops_reset_session.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_finops_reset_session.clicked.connect(self._on_finops_reset_session_clicked)
+        finops_btn_row.addWidget(self.btn_finops_reset_session)
+
+        self.btn_finops_continue = QPushButton("ПРОДОЛЖИТЬ СЕГОДНЯ", finops_cell)
+        self.btn_finops_continue.setObjectName("BentoActionBtn")
+        self.btn_finops_continue.setProperty("compact", "true")
+        self.btn_finops_continue.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_finops_continue.clicked.connect(self._on_finops_continue_today_clicked)
+        self.btn_finops_continue.hide()
+        finops_btn_row.addWidget(self.btn_finops_continue)
+
+        self.btn_finops_refresh = QPushButton("ОБНОВИТЬ", finops_cell)
+        self.btn_finops_refresh.setObjectName("BentoSecondaryBtn")
+        self.btn_finops_refresh.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_finops_refresh.clicked.connect(self.refresh_finops_ui)
+        finops_btn_row.addWidget(self.btn_finops_refresh)
+        finops_btn_row.addStretch(1)
+        finops_l.addLayout(finops_btn_row)
+
+        self.card_cloud.add_widget(finops_cell)
+
         self.lbl_ya_status = QLabel("НЕ ПРИВЯЗАН")
         self.lbl_ya_status.setObjectName("BentoStatusIdle")
         self.btn_ya_auth = QPushButton("ВОЙТИ")
@@ -1797,6 +1974,8 @@ class SettingsFrame(QFrame):
             self.timer.start(35)
         if hasattr(self, "refresh_portrait_ui"):
             self.refresh_portrait_ui(reload_disk=True)
+        if hasattr(self, "refresh_finops_ui"):
+            self.refresh_finops_ui()
 
     def hideEvent(self, event):
         super().hideEvent(event)
@@ -1814,6 +1993,10 @@ class SettingsFrame(QFrame):
         self.face_rec_toggle.toggled.connect(self.auto_save)
         self.eye_tracking_toggle.toggled.connect(self.auto_save)
         self.gestures_toggle.toggled.connect(self.auto_save)
+        if hasattr(self, "input_daily_budget"):
+            self.input_daily_budget.editingFinished.connect(self.auto_save)
+        if hasattr(self, "input_ide_budget"):
+            self.input_ide_budget.editingFinished.connect(self.auto_save)
 
     def auto_save(self):
         if getattr(self, "_is_loading", False):
@@ -2234,7 +2417,7 @@ class SettingsFrame(QFrame):
 
         if is_light:
             del_css = (
-                "QPushButton#PortraitDeleteBtn {"
+                "QPushButton#PortraitDeleteBtn, QPushButton#PortraitCancelBtn {"
                 " background-color: rgba(17, 19, 24, 0.06);"
                 " color: #111318;"
                 " border: 1px solid rgba(17, 19, 24, 0.22);"
@@ -2242,16 +2425,31 @@ class SettingsFrame(QFrame):
                 " padding: 0px;"
                 " font-size: 10px;"
                 "}"
-                "QPushButton#PortraitDeleteBtn:hover {"
+                "QPushButton#PortraitDeleteBtn:hover, QPushButton#PortraitCancelBtn:hover {"
                 " background-color: rgba(229, 57, 53, 0.14);"
                 " color: #c62828;"
                 " border: 1px solid #e53935;"
                 "}"
             )
+            edit_css = (
+                "QPushButton#PortraitEditBtn, QPushButton#PortraitSaveBtn {"
+                " background-color: rgba(17, 19, 24, 0.06);"
+                " color: #111318;"
+                " border: 1px solid rgba(17, 19, 24, 0.22);"
+                " border-radius: 6px;"
+                " padding: 0px;"
+                " font-size: 10px;"
+                "}"
+                "QPushButton#PortraitEditBtn:hover, QPushButton#PortraitSaveBtn:hover {"
+                " background-color: rgba(2, 132, 199, 0.14);"
+                " color: #0369a1;"
+                " border: 1px solid #0284c7;"
+                "}"
+            )
             div_css = "background-color: rgba(17, 19, 24, 0.10); border: none;"
         else:
             del_css = (
-                "QPushButton#PortraitDeleteBtn {"
+                "QPushButton#PortraitDeleteBtn, QPushButton#PortraitCancelBtn {"
                 " background-color: rgba(120, 115, 95, 0.14);"
                 " color: #ded7c4;"
                 " border: 1px solid rgba(158, 151, 128, 0.40);"
@@ -2259,17 +2457,36 @@ class SettingsFrame(QFrame):
                 " padding: 0px;"
                 " font-size: 10px;"
                 "}"
-                "QPushButton#PortraitDeleteBtn:hover {"
+                "QPushButton#PortraitDeleteBtn:hover, QPushButton#PortraitCancelBtn:hover {"
                 " background-color: rgba(255, 82, 82, 0.18);"
                 " color: #ff8a80;"
                 " border: 1px solid #ff5252;"
                 "}"
             )
+            edit_css = (
+                "QPushButton#PortraitEditBtn, QPushButton#PortraitSaveBtn {"
+                " background-color: rgba(120, 115, 95, 0.14);"
+                " color: #ded7c4;"
+                " border: 1px solid rgba(158, 151, 128, 0.40);"
+                " border-radius: 6px;"
+                " padding: 0px;"
+                " font-size: 10px;"
+                "}"
+                "QPushButton#PortraitEditBtn:hover, QPushButton#PortraitSaveBtn:hover {"
+                " background-color: rgba(222, 215, 196, 0.22);"
+                " color: #ffffff;"
+                " border: 1px solid #ded7c4;"
+                "}"
+            )
             div_css = "background-color: rgba(158, 151, 128, 0.18); border: none;"
 
         if hasattr(self, "portrait_items_container"):
-            for btn in self.portrait_items_container.findChildren(QPushButton, "PortraitDeleteBtn"):
-                btn.setStyleSheet(del_css)
+            for btn_name in ("PortraitDeleteBtn", "PortraitCancelBtn"):
+                for btn in self.portrait_items_container.findChildren(QPushButton, btn_name):
+                    btn.setStyleSheet(del_css)
+            for btn_name in ("PortraitEditBtn", "PortraitSaveBtn"):
+                for btn in self.portrait_items_container.findChildren(QPushButton, btn_name):
+                    btn.setStyleSheet(edit_css)
             for div in self.portrait_items_container.findChildren(QFrame, "PortraitDivider"):
                 div.setStyleSheet(div_css)
             for cnt_lbl in self.portrait_items_container.findChildren(QLabel, "PortraitCatCount"):
@@ -2286,6 +2503,9 @@ class SettingsFrame(QFrame):
         snapshot = mem.get_portrait_snapshot()
         summary = str(snapshot.get("portrait_summary") or "").strip()
         self.lbl_portrait_summary.setText(summary if summary else "Пока нет сохранённых фактов о пользователе.")
+        if hasattr(self, "portrait_summary_editor_box") and not self.portrait_summary_editor_box.isHidden():
+            self.portrait_summary_editor_box.hide()
+            self.lbl_portrait_summary.show()
 
         while self.portrait_items_layout.count():
             child = self.portrait_items_layout.takeAt(0)
@@ -2303,7 +2523,14 @@ class SettingsFrame(QFrame):
             total_facts += len(items)
             self._add_portrait_list_card(
                 CATEGORY_TITLES.get(cat, cat).upper(),
-                [(item_text, lambda _chk=False, c=cat, t=item_text: self._on_delete_portrait_item(c, t)) for item_text in items],
+                [
+                    (
+                        item_text,
+                        lambda _chk=False, c=cat, t=item_text: self._on_delete_portrait_item(c, t),
+                        lambda new_val, c=cat, t=item_text: self._on_update_portrait_item(c, t, new_val),
+                    )
+                    for item_text in items
+                ],
             )
 
         active_loops = mem.get_active_open_loops() if hasattr(mem, "get_active_open_loops") else []
@@ -2336,7 +2563,7 @@ class SettingsFrame(QFrame):
             self.card_portrait._sync_target_height()
             self.card_portrait._schedule_sync()
 
-    def _add_portrait_list_card(self, title: str, rows: list[tuple[str, object]], count_override: str | None = None):
+    def _add_portrait_list_card(self, title: str, rows: list[tuple], count_override: str | None = None):
         group_cell = QFrame(self.portrait_items_container)
         group_cell.setObjectName("BentoCell")
         group_l = QVBoxLayout(group_cell)
@@ -2358,7 +2585,13 @@ class SettingsFrame(QFrame):
         cat_hdr_row.addWidget(cat_cnt)
         group_l.addLayout(cat_hdr_row)
 
-        for idx, (row_text, on_remove) in enumerate(rows):
+        for idx, row_spec in enumerate(rows):
+            if len(row_spec) >= 3:
+                row_text, on_remove, on_edit = row_spec[0], row_spec[1], row_spec[2]
+            else:
+                row_text, on_remove = row_spec[0], row_spec[1]
+                on_edit = None
+
             if idx > 0:
                 divider = QFrame(group_cell)
                 divider.setObjectName("PortraitDivider")
@@ -2368,7 +2601,7 @@ class SettingsFrame(QFrame):
             item_w = QWidget(group_cell)
             item_row = QHBoxLayout(item_w)
             item_row.setContentsMargins(0, 3, 0, 3)
-            item_row.setSpacing(8)
+            item_row.setSpacing(6)
 
             bullet_lbl = QLabel("•", item_w)
             bullet_lbl.setObjectName("ToggleLabel")
@@ -2384,7 +2617,82 @@ class SettingsFrame(QFrame):
             txt_lbl.setStyleSheet("padding-top: 1px; padding-bottom: 3px; background: transparent;")
             item_row.addWidget(txt_lbl, 1)
 
-            if on_remove is not None:
+            if on_edit is not None:
+                edit_input = QLineEdit(row_text, item_w)
+                edit_input.setObjectName("SettingInput")
+                edit_input.setFont(QFont(self.font_family, 9))
+                edit_input.setFixedHeight(24)
+                edit_input.hide()
+                item_row.addWidget(edit_input, 1)
+
+                edit_btn = QPushButton("✎", item_w)
+                edit_btn.setObjectName("PortraitEditBtn")
+                edit_btn.setFixedSize(20, 20)
+                edit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                item_row.addWidget(edit_btn, 0, Qt.AlignmentFlag.AlignTop)
+
+                save_btn = QPushButton("✓", item_w)
+                save_btn.setObjectName("PortraitSaveBtn")
+                save_btn.setFixedSize(20, 20)
+                save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                save_btn.hide()
+                item_row.addWidget(save_btn, 0, Qt.AlignmentFlag.AlignTop)
+
+                cancel_btn = QPushButton("✕", item_w)
+                cancel_btn.setObjectName("PortraitCancelBtn")
+                cancel_btn.setFixedSize(20, 20)
+                cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                cancel_btn.hide()
+                item_row.addWidget(cancel_btn, 0, Qt.AlignmentFlag.AlignTop)
+
+                del_btn = None
+                if on_remove is not None:
+                    del_btn = QPushButton("✕", item_w)
+                    del_btn.setObjectName("PortraitDeleteBtn")
+                    del_btn.setFixedSize(20, 20)
+                    del_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                    del_btn.clicked.connect(on_remove)
+                    item_row.addWidget(del_btn, 0, Qt.AlignmentFlag.AlignTop)
+
+                def _enter_edit(_chk=False, lbl=txt_lbl, inp=edit_input, eb=edit_btn, sb=save_btn, cb=cancel_btn, db=del_btn, orig=row_text):
+                    lbl.hide()
+                    eb.hide()
+                    if db is not None:
+                        db.hide()
+                    inp.setText(orig)
+                    inp.show()
+                    sb.show()
+                    cb.show()
+                    inp.setFocus()
+                    inp.selectAll()
+                    if hasattr(self, "card_portrait"):
+                        self.card_portrait._sync_target_height()
+                        self.card_portrait._schedule_sync()
+
+                def _exit_edit(_chk=False, lbl=txt_lbl, inp=edit_input, eb=edit_btn, sb=save_btn, cb=cancel_btn, db=del_btn):
+                    inp.hide()
+                    sb.hide()
+                    cb.hide()
+                    lbl.show()
+                    eb.show()
+                    if db is not None:
+                        db.show()
+                    if hasattr(self, "card_portrait"):
+                        self.card_portrait._sync_target_height()
+                        self.card_portrait._schedule_sync()
+
+                def _commit_edit(_chk=False, inp=edit_input, cb_edit=on_edit, close_fn=_exit_edit):
+                    val = inp.text().strip()
+                    if val:
+                        cb_edit(val)
+                    else:
+                        close_fn()
+
+                edit_btn.clicked.connect(_enter_edit)
+                cancel_btn.clicked.connect(_exit_edit)
+                save_btn.clicked.connect(_commit_edit)
+                edit_input.returnPressed.connect(_commit_edit)
+            elif on_remove is not None:
                 del_btn = QPushButton("✕", item_w)
                 del_btn.setObjectName("PortraitDeleteBtn")
                 del_btn.setFixedSize(20, 20)
@@ -2394,6 +2702,63 @@ class SettingsFrame(QFrame):
             group_l.addWidget(item_w)
 
         self.portrait_items_layout.addWidget(group_cell)
+
+    def _on_edit_portrait_summary_clicked(self):
+        if not hasattr(self, "portrait_summary_editor_box"):
+            return
+        mem = self._get_memory_manager()
+        snapshot = mem.get_portrait_snapshot()
+        current_summary = str(snapshot.get("portrait_summary") or "").strip()
+        self.edit_portrait_summary.setPlainText(current_summary)
+        self.lbl_portrait_summary.hide()
+        self.portrait_summary_editor_box.show()
+        self.edit_portrait_summary.setFocus()
+        if hasattr(self, "card_portrait"):
+            self.card_portrait._sync_target_height()
+            self.card_portrait._schedule_sync()
+
+    def _on_cancel_portrait_summary_clicked(self):
+        if not hasattr(self, "portrait_summary_editor_box"):
+            return
+        self.portrait_summary_editor_box.hide()
+        self.lbl_portrait_summary.show()
+        if hasattr(self, "card_portrait"):
+            self.card_portrait._sync_target_height()
+            self.card_portrait._schedule_sync()
+
+    def _on_save_portrait_summary_clicked(self):
+        if not hasattr(self, "edit_portrait_summary"):
+            return
+        new_text = self.edit_portrait_summary.toPlainText().strip()
+        mem = self._get_memory_manager()
+        if hasattr(mem, "set_portrait_summary"):
+            mem.set_portrait_summary(new_text)
+        self.refresh_portrait_ui(reload_disk=False)
+
+    def _on_add_portrait_fact(self):
+        if not hasattr(self, "input_portrait_fact"):
+            return
+        text = self.input_portrait_fact.text().strip()
+        if not text:
+            return
+        cat = None
+        if hasattr(self, "combo_portrait_category"):
+            data_val = self.combo_portrait_category.currentData()
+            cat = data_val if data_val else None
+        mem = self._get_memory_manager()
+        mem.add_fact(text, category=cat)
+        self.input_portrait_fact.clear()
+        self.refresh_portrait_ui(reload_disk=False)
+
+    def _on_update_portrait_item(self, category: str, old_text: str, new_text: str):
+        clean_new = str(new_text or "").strip()
+        if not clean_new or clean_new == old_text:
+            self.refresh_portrait_ui(reload_disk=False)
+            return
+        mem = self._get_memory_manager()
+        if hasattr(mem, "update_item"):
+            mem.update_item(old_text, clean_new, category=category)
+        self.refresh_portrait_ui(reload_disk=False)
 
     def _on_close_open_loop(self, loop_id: str):
         mem = self._get_memory_manager()
@@ -2434,6 +2799,78 @@ class SettingsFrame(QFrame):
             clipboard.setText(base_url)
         self.btn_ide_bridge_copy.setText("СКОПИРОВАНО ✓")
         QTimer.singleShot(1800, lambda: self.btn_ide_bridge_copy.setText("КОПИРОВАТЬ"))
+
+    def refresh_finops_ui(self):
+        if not hasattr(self, "lbl_finops_today"):
+            return
+        try:
+            from services.usage_tracker import get_usage_tracker
+            stats = get_usage_tracker().get_stats()
+        except Exception:
+            return
+
+        today = stats.get("today", {})
+        month = stats.get("month_30d", {})
+        sess = stats.get("session", {})
+        ide_sess = stats.get("ide_session", {})
+        by_src_30d = stats.get("by_source_30d", {})
+
+        today_cost = float(today.get("cost_rub", 0.0) or 0.0)
+        today_k = float(today.get("total_tokens", 0) or 0) / 1000.0
+        today_cache = float(today.get("cache_hit_pct", 0.0) or 0.0)
+        self.lbl_finops_today.setText(
+            f"Сегодня: {today_cost:.2f} ₽ · {today_k:.1f} тыс. ток. (кэш {today_cache:.1f}%)"
+        )
+
+        month_cost = float(month.get("cost_rub", 0.0) or 0.0)
+        ide_src = by_src_30d.get("ide_bridge")
+        akira_src = by_src_30d.get("akira")
+        ide_month = float(ide_src.get("cost_rub", 0.0) if isinstance(ide_src, dict) else (ide_src or 0.0))
+        akira_month = float(akira_src.get("cost_rub", 0.0) if isinstance(akira_src, dict) else (akira_src or 0.0))
+        self.lbl_finops_month.setText(
+            f"За 30 дней: {month_cost:.2f} ₽ · IDE Bridge: {ide_month:.2f} ₽ | Акира: {akira_month:.2f} ₽"
+        )
+
+        sess_cost = float(sess.get("cost_rub", 0.0) or 0.0)
+        ide_sess_cost = float(ide_sess.get("cost_rub", 0.0) or 0.0)
+        bypass_tag = " · [разблокировано]" if stats.get("daily_bypass_active") else ""
+        self.lbl_finops_session.setText(
+            f"Сессия: {sess_cost:.2f} ₽ | IDE: {ide_sess_cost:.2f} ₽{bypass_tag}"
+        )
+
+        alert_text = str(stats.get("last_budget_alert") or "").strip()
+        if alert_text:
+            self.lbl_finops_alert.setText(alert_text)
+            self.lbl_finops_alert.show()
+            if hasattr(self, "btn_finops_continue"):
+                self.btn_finops_continue.show()
+        else:
+            self.lbl_finops_alert.hide()
+            if hasattr(self, "btn_finops_continue"):
+                self.btn_finops_continue.hide()
+
+        active_col, idle_col = self._get_status_colors()
+        self.lbl_finops_today.setStyleSheet(f"color: {active_col};")
+        self.lbl_finops_month.setStyleSheet(f"color: {idle_col};")
+        self.lbl_finops_session.setStyleSheet(f"color: {idle_col};")
+
+    def _on_finops_reset_session_clicked(self):
+        try:
+            from services.usage_tracker import get_usage_tracker
+            get_usage_tracker().reset_session_counters()
+        except Exception:
+            pass
+        self.refresh_finops_ui()
+
+    def _on_finops_continue_today_clicked(self):
+        try:
+            from services.usage_tracker import get_usage_tracker
+            tracker = get_usage_tracker()
+            tracker.allow_budget_bypass_today()
+            tracker.reset_session_counters()
+        except Exception:
+            pass
+        self.refresh_finops_ui()
 
     def _update_routerai_status_ui(self):
         active_col, idle_col = self._get_status_colors()
@@ -2566,6 +3003,7 @@ class SettingsFrame(QFrame):
         self._update_spotify_status_ui()
         self._refresh_voiceprint_ui()
         self._update_update_status_ui()
+        self.refresh_finops_ui()
 
     def _apply_button_styles(self):
         if self.current_theme == "light":
@@ -2609,7 +3047,8 @@ class SettingsFrame(QFrame):
                 self.btn_enroll_owner, self.btn_manage_faces, self.pair_btn,
                 self.btn_routerai_auth, self.btn_gigachat_auth, self.btn_ide_bridge_copy,
                 self.btn_ya_auth, self.btn_ya_iot_auth, self.btn_spotify_auth,
-                self.btn_portrait_clear,
+                self.btn_portrait_clear, self.btn_portrait_save_summary, self.btn_portrait_add_fact,
+                self.btn_finops_continue,
             ]
             for btn in action_buttons:
                 btn.setStyleSheet(action_css)
@@ -2617,6 +3056,8 @@ class SettingsFrame(QFrame):
             secondary_buttons = [
                 self.btn_add_friend, self.btn_add_face, self.btn_preview_alarm,
                 self.btn_choose_custom_alarm, self.btn_portrait_refresh,
+                self.btn_portrait_edit_summary, self.btn_portrait_cancel_summary,
+                self.btn_finops_reset_session, self.btn_finops_refresh,
             ]
             for btn in secondary_buttons:
                 btn.setStyleSheet(secondary_css)
@@ -2665,7 +3106,8 @@ class SettingsFrame(QFrame):
                 self.btn_enroll_owner, self.btn_manage_faces, self.pair_btn,
                 self.btn_routerai_auth, self.btn_gigachat_auth, self.btn_ide_bridge_copy,
                 self.btn_ya_auth, self.btn_ya_iot_auth, self.btn_spotify_auth,
-                self.btn_portrait_clear,
+                self.btn_portrait_clear, self.btn_portrait_save_summary, self.btn_portrait_add_fact,
+                self.btn_finops_continue,
             ]
             for btn in action_buttons:
                 btn.setStyleSheet(action_css)
@@ -2673,6 +3115,8 @@ class SettingsFrame(QFrame):
             secondary_buttons = [
                 self.btn_add_friend, self.btn_add_face, self.btn_preview_alarm,
                 self.btn_choose_custom_alarm, self.btn_portrait_refresh,
+                self.btn_portrait_edit_summary, self.btn_portrait_cancel_summary,
+                self.btn_finops_reset_session, self.btn_finops_refresh,
             ]
             for btn in secondary_buttons:
                 btn.setStyleSheet(secondary_css)
@@ -2786,6 +3230,18 @@ class SettingsFrame(QFrame):
         self.update_ide_bridge_status_ui()
         self.refresh_portrait_ui(reload_disk=True)
 
+        if hasattr(self, "input_daily_budget"):
+            daily_val = cfg.get("daily_budget_limit_rub", 50.0)
+            self.input_daily_budget.blockSignals(True)
+            self.input_daily_budget.setText(f"{float(daily_val):g}" if daily_val is not None else "50")
+            self.input_daily_budget.blockSignals(False)
+        if hasattr(self, "input_ide_budget"):
+            ide_val = cfg.get("ide_session_limit_rub", 25.0)
+            self.input_ide_budget.blockSignals(True)
+            self.input_ide_budget.setText(f"{float(ide_val):g}" if ide_val is not None else "25")
+            self.input_ide_budget.blockSignals(False)
+        self.refresh_finops_ui()
+
         self.yandex_music_token = api_keys.get("yandex_music_token", "")
         self._update_yandex_status_ui()
 
@@ -2851,6 +3307,19 @@ class SettingsFrame(QFrame):
         config_data["work_apps"] = self.work_apps
         config_data["rest_apps"] = self.rest_apps
 
+        if hasattr(self, "input_daily_budget"):
+            raw_daily = self.input_daily_budget.text().replace(",", ".").strip()
+            try:
+                config_data["daily_budget_limit_rub"] = max(0.0, float(raw_daily)) if raw_daily else 0.0
+            except ValueError:
+                config_data["daily_budget_limit_rub"] = 50.0
+        if hasattr(self, "input_ide_budget"):
+            raw_ide = self.input_ide_budget.text().replace(",", ".").strip()
+            try:
+                config_data["ide_session_limit_rub"] = max(0.0, float(raw_ide)) if raw_ide else 0.0
+            except ValueError:
+                config_data["ide_session_limit_rub"] = 25.0
+
         config_data["api_keys"]["routerai"] = self.routerai_key
         if not self.routerai_key:
             config_data["api_keys"]["openrouter"] = ""
@@ -2879,6 +3348,7 @@ class SettingsFrame(QFrame):
         try:
             save_config(config_data)
             self._update_telegram_cloud_status_ui()
+            self.refresh_finops_ui()
             if config_data.get("api_keys", {}).get("telegram_admin_id"):
                 from services.telegram.telegram_bot import sync_cloud_profile_to_server
                 sync_cloud_profile_to_server(config_data)
