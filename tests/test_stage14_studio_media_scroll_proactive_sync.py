@@ -9,7 +9,6 @@ import sys
 import tempfile
 import textwrap
 import threading
-import time
 import tokenize
 import unittest
 from pathlib import Path

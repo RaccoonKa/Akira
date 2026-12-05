@@ -358,7 +358,6 @@ class ActivityTracker:
         try:
             from Xlib import X
             from Xlib.display import Display
-            from Xlib.error import ConnectionClosedError
         except ImportError:
             return "", ""
 

@@ -16,3 +16,11 @@ else:
         mute_volume,
         unmute_volume,
     )
+
+__all__ = [
+    "volume_up",
+    "volume_down",
+    "set_volume",
+    "mute_volume",
+    "unmute_volume",
+]

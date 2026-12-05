@@ -1,11 +1,9 @@
-import os
 import math
 import random
 from PyQt6.QtWidgets import QWidget, QHBoxLayout, QPushButton, QLineEdit
 from PyQt6.QtCore import Qt, QPoint, QRectF, QTimer, QVariantAnimation, QEasingCurve, pyqtSignal, QSize, QByteArray, QPointF
-from PyQt6.QtGui import QPainter, QPen, QColor, QLinearGradient, QRadialGradient, QBrush, QPainterPath, QFont, QIcon, QPixmap
+from PyQt6.QtGui import QPainter, QPen, QColor, QLinearGradient, QBrush, QPainterPath, QFont, QIcon, QPixmap
 from PyQt6.QtSvg import QSvgRenderer
-from core.utils.config import get_resource_path
 
 try:
     from gui.components.blur import enable_window_acrylic

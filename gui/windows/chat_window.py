@@ -16,8 +16,8 @@ from services.telegram.telegram_bot import TelegramBotThread
 from services.ide_bridge_server import DEFAULT_IDE_BRIDGE_PORT, IdeBridgeServer
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QTextEdit, QLineEdit, QFrame, QGridLayout,
-    QGraphicsOpacityEffect, QSizePolicy, QApplication
+    QLineEdit, QFrame, QGridLayout,
+    QGraphicsOpacityEffect, QApplication
 )
 from PyQt6.QtCore import (
     Qt, QPoint, QRect, QRectF, QTimer, QPropertyAnimation, QVariantAnimation,
@@ -31,7 +31,7 @@ except Exception:
 from PyQt6.QtGui import (
     QPainter, QPen, QColor, QLinearGradient, QRadialGradient, QGradient,
     QBrush, QPainterPath, QFont, QFontDatabase, QGuiApplication,
-    QIcon, QPixmap, QTextCursor
+    QIcon, QPixmap
 )
 from PyQt6.QtSvg import QSvgRenderer
 from gui.styles import get_main_style
@@ -123,7 +123,7 @@ DWMWA_HAS_ICONIC_BITMAP = 10
 DWMWA_WINDOW_CORNER_PREFERENCE = 33
 DWMWCP_DONOTROUND = 1
 
-from core.utils.text_cleaner import clean_chat_display_text, CHAT_ACTION_TAG_REGEX as ACTION_TAG_REGEX
+from core.utils.text_cleaner import clean_chat_display_text
 
 try:
     from gui.components.blur import enable_window_acrylic, disable_window_acrylic

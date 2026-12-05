@@ -77,7 +77,7 @@ scratch/
 personal_data/activity/
 personal_data/configs/config.json
 personal_data/configs/.secrets.json
-personal_data/configs/pairing_session.json
+personal_data/pairing_session.json
 personal_data/configs/user_memory.json
 logs/
 personal_data/memory/

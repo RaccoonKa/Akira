@@ -6,9 +6,11 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import urlparse
 
 import cv2
 import psutil
@@ -21,7 +23,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from core.nlp.command_parser import CommandParser
 from core.system.actions import SystemActions
-from core.utils.config import get_api_key, get_user_data_path, load_config, save_config
+from core.utils.config import get_api_key, get_hub_base_url, get_hub_ws_url, get_user_data_path, load_config, save_config
 from core.utils.text_cleaner import clean_chat_display_text
 from core.utils.platform_utils import take_screenshot_pil, open_video_capture, subprocess_no_window_kwargs
 
@@ -30,8 +32,9 @@ if sys.platform == "win32":
 else:
     import core.system.platform_linux as _platform_power
 
-SERVER_HOST = "185.79.139.120:8000"
-PAIRING_PATH = Path(get_user_data_path("pairing_session.json"))
+SERVER_HOST = urlparse(get_hub_base_url()).netloc
+DEFAULT_PAIRING_PATH = Path(get_user_data_path("telegram", "pairing_session.json"))
+PAIRING_PATH = DEFAULT_PAIRING_PATH
 DEFAULT_SYNC_STATE_PATH = Path(get_user_data_path("telegram", "telegram_sync_state.json"))
 SYNC_STATE_PATH = DEFAULT_SYNC_STATE_PATH
 
@@ -235,6 +238,37 @@ def sync_cloud_profile_to_server(cfg: dict | None = None) -> bool:
         _enqueue_message(payload)
         return True
     return False
+
+
+def _write_pairing_session(session_data: dict):
+    os.makedirs(PAIRING_PATH.parent, exist_ok=True)
+    with open(PAIRING_PATH, "w", encoding="utf-8") as f:
+        json.dump(session_data, f, ensure_ascii=False, indent=4)
+
+
+def _read_pairing_session() -> dict | None:
+    source_path = PAIRING_PATH
+    migrated_legacy = False
+    legacy_path = Path(get_user_data_path("pairing_session.json"))
+    if not source_path.exists() and PAIRING_PATH == DEFAULT_PAIRING_PATH and legacy_path.exists():
+        source_path = legacy_path
+        migrated_legacy = True
+    if not source_path.exists():
+        return None
+    try:
+        with open(source_path, "r", encoding="utf-8") as f:
+            sess = json.load(f)
+        if not isinstance(sess, dict):
+            return None
+        if migrated_legacy:
+            _write_pairing_session(sess)
+            try:
+                legacy_path.unlink()
+            except Exception:
+                pass
+        return sess
+    except Exception:
+        return None
 
 
 def _load_sync_state() -> dict:
@@ -517,7 +551,12 @@ class TelegramBotThread(QThread):
     async def _client_loop(self):
         global pending_token_registration, outgoing_queue, _initial_pull_completed
         device_id = get_device_uuid()
-        ws_url = f"ws://{SERVER_HOST}/ws/{device_id}"
+        cfg_init = load_config()
+        ws_url = (
+            f"ws://{SERVER_HOST}/ws/{device_id}"
+            if SERVER_HOST != urlparse(get_hub_base_url(cfg_init)).netloc and SERVER_HOST != "185.79.139.120:8000"
+            else get_hub_ws_url(device_id, cfg=cfg_init)
+        )
 
         if outgoing_queue is None:
             outgoing_queue = asyncio.Queue()
@@ -549,10 +588,8 @@ class TelegramBotThread(QThread):
                             "token": pending_token_registration["token"],
                             "expires_at": pending_token_registration["expires_at"]
                         }))
-                    elif PAIRING_PATH.exists():
+                    elif (sess := _read_pairing_session()) is not None:
                         try:
-                            with open(PAIRING_PATH, "r", encoding="utf-8") as f:
-                                sess = json.load(f)
                             if sess.get("status") == "pending" and time.time() < sess.get("expires_at", 0):
                                 await ws.send(json.dumps({
                                     "action": "register_token",
@@ -621,26 +658,22 @@ class TelegramBotThread(QThread):
         if action == "pairing_pending":
             user_id = data.get("user_id")
             user_name = data.get("user_name", "")
-            os.makedirs(PAIRING_PATH.parent, exist_ok=True)
             session_data = {
                 "status": "approval_pending",
                 "user_id": user_id,
                 "user_name": user_name,
             }
-            with open(PAIRING_PATH, "w", encoding="utf-8") as f:
-                json.dump(session_data, f, ensure_ascii=False, indent=4)
+            _write_pairing_session(session_data)
             return
 
         if action == "pairing_rejected":
             user_id = data.get("user_id")
             pending_token_registration = None
-            os.makedirs(PAIRING_PATH.parent, exist_ok=True)
             session_data = {
                 "status": "rejected",
                 "user_id": user_id,
             }
-            with open(PAIRING_PATH, "w", encoding="utf-8") as f:
-                json.dump(session_data, f, ensure_ascii=False, indent=4)
+            _write_pairing_session(session_data)
             return
 
         if action == "pairing_success":
@@ -653,10 +686,8 @@ class TelegramBotThread(QThread):
             cfg["api_keys"]["telegram_admin_id"] = user_id
             save_config(cfg)
 
-            os.makedirs(PAIRING_PATH.parent, exist_ok=True)
             session_data = {"status": "paired", "user_id": user_id, "user_name": user_name}
-            with open(PAIRING_PATH, "w", encoding="utf-8") as f:
-                json.dump(session_data, f, ensure_ascii=False, indent=4)
+            _write_pairing_session(session_data)
             print(f"[TelegramBot]: ПК успешно привязан к {user_name} ({user_id})!", flush=True)
 
             sync_payload = build_cloud_profile_payload(cfg)

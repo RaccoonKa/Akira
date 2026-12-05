@@ -6,7 +6,7 @@ from datetime import datetime
 from PyQt6.QtWidgets import (
     QFrame, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QScrollArea, QWidget, QSizePolicy,
-    QTextEdit, QLineEdit, QGraphicsOpacityEffect, QLayout
+    QTextEdit, QLineEdit, QLayout
 )
 from PyQt6.QtCore import (
     Qt, QTimer, QSize, QRect, QRectF, QPoint, QPointF, pyqtSignal, QThread,
@@ -16,13 +16,13 @@ from PyQt6.QtMultimedia import QMediaPlayer, QAudioOutput
 from PyQt6.QtGui import (
     QPainter, QPen, QColor, QLinearGradient, QRadialGradient, QGradient,
     QBrush, QPainterPath, QFont, QFontMetrics, QFontDatabase, QIcon, QPixmap,
-    QTextCursor, QGuiApplication, QImage
+    QGuiApplication
 )
 from PyQt6.QtSvg import QSvgRenderer
 from core.logger import generate_trace_id, trace_context
 from core.utils.config import get_api_key, get_resource_path, load_config
 from gui.styles import get_main_style
-from gui.ui_helpers import open_file_dialog, open_files_dialog, save_file_dialog
+from gui.ui_helpers import open_files_dialog, save_file_dialog
 from core.utils.attachments import (
     MAX_STUDIO_ATTACHMENTS,
     parse_attached_files,
@@ -37,7 +37,7 @@ from gui.widgets.code_formatter import (
     print_markdown_console,
 )
 
-from core.utils.text_cleaner import clean_chat_display_text, clean_voice_text, CHAT_ACTION_TAG_REGEX as ACTION_TAG_REGEX
+from core.utils.text_cleaner import clean_chat_display_text, clean_voice_text
 
 SVG_SIDEBAR = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
 <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><line x1="9" y1="3" x2="9" y2="21"/>

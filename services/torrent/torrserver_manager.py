@@ -5,7 +5,6 @@ import re
 import json
 import shutil
 import platform
-import urllib.parse
 import subprocess
 import requests
 import tempfile

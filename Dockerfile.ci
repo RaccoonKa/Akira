@@ -49,7 +49,7 @@ RUN python -m pip install --upgrade pip && \
     grep -v -E "^(#|$)|sys_platform == 'win32'|onnxruntime-gpu|onnxruntime-directml|^torch>=|^torchaudio>=" /app/requirements.txt > /tmp/requirements-ci.txt && \
     sed -i "s/^opencv-python>=.*/opencv-python-headless>=4.8.0/" /tmp/requirements-ci.txt && \
     python -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchaudio && \
-    python -m pip install -r /tmp/requirements-ci.txt onnxruntime httpx && \
+    python -m pip install -r /tmp/requirements-ci.txt onnxruntime httpx ruff && \
     rm -f /tmp/requirements-ci.txt && \
     apt-get purge -y --auto-remove build-essential cmake && \
     rm -rf /var/lib/apt/lists/*

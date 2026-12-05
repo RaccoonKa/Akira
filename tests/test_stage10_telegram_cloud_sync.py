@@ -161,6 +161,68 @@ class TestStage10TelegramCloudSync(unittest.TestCase):
             host.deleteLater()
             app.processEvents()
 
+    def test_04_pairing_path_migration_and_unified_hub_url_resolution(self):
+        from core.system.actions import SystemActions
+        from core.utils import config as cfg_mod
+        from services.model_resolver import ModelResolver
+        from services.telegram import telegram_bot as tg_mod
+
+        self.assertTrue(
+            str(tg_mod.DEFAULT_PAIRING_PATH).endswith(os.path.join("telegram", "pairing_session.json"))
+        )
+
+        with tempfile.TemporaryDirectory(prefix="akira_pair_mig_") as tmp:
+            legacy_file = Path(tmp) / "pairing_session.json"
+            target_file = Path(tmp) / "telegram" / "pairing_session.json"
+            payload = {"token": "abc12345", "expires_at": 1999999999.0, "status": "pending"}
+            legacy_file.write_text(json.dumps(payload), encoding="utf-8")
+
+            with patch.object(tg_mod, "DEFAULT_PAIRING_PATH", target_file), \
+                    patch.object(tg_mod, "PAIRING_PATH", target_file), \
+                    patch.object(
+                        tg_mod,
+                        "get_user_data_path",
+                        side_effect=lambda *p: str(Path(tmp).joinpath(*p)),
+                    ):
+                loaded = tg_mod._read_pairing_session()
+                self.assertEqual(loaded, payload)
+                self.assertTrue(target_file.exists())
+                self.assertFalse(legacy_file.exists())
+
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("AKIRA_HUB_URL", None)
+            self.assertEqual(
+                cfg_mod.get_hub_base_url({"hub_url": "http://10.0.0.5:9000/"}),
+                "http://10.0.0.5:9000",
+            )
+            self.assertEqual(
+                cfg_mod.get_hub_ws_url("dev-1", {"hub_url": "http://10.0.0.5:9000"}),
+                "ws://10.0.0.5:9000/ws/dev-1",
+            )
+
+        with patch.dict(os.environ, {"AKIRA_HUB_URL": "https://hub.example.test:8443/"}, clear=False):
+            self.assertEqual(cfg_mod.get_hub_base_url({}), "https://hub.example.test:8443")
+            self.assertEqual(
+                cfg_mod.get_hub_ws_url("dev-2", {}),
+                "wss://hub.example.test:8443/ws/dev-2",
+            )
+            resolver = ModelResolver(cache_path=str(Path(tempfile.gettempdir()) / "unused_mr.json"), auto_sync=False)
+            self.assertEqual(resolver.vps_url, "https://hub.example.test:8443/api/models-config")
+
+            seen_weather_urls = []
+
+            class _OkWeatherResp:
+                status_code = 200
+
+                def json(self):
+                    return {"status": "ok", "daily": [{"date": "2026-12-05", "temp_max": 5, "temp_min": 1, "code": 0}]}
+
+            with patch("core.system.actions.weather_session.get", side_effect=lambda url, timeout=None: (seen_weather_urls.append(url), _OkWeatherResp())[1]):
+                w = SystemActions._fetch_weather_data("Калининград")
+                self.assertIsNotNone(w)
+                self.assertEqual(len(seen_weather_urls), 1)
+                self.assertTrue(seen_weather_urls[0].startswith("https://hub.example.test:8443/api/weather?city="))
+
 
 if __name__ == "__main__":
     unittest.main()

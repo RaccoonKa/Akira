@@ -68,6 +68,37 @@ except ImportError:
 
 PYTHON_EXE = resolve_python(sys.platform, verbose=False)
 
+__all__ = [
+    "BASE_DIR",
+    "DIST_DIR",
+    "ICON_PATH",
+    "MAIN_SCRIPT",
+    "OUTPUT_APP_DIR",
+    "PYTHON_EXE",
+    "apply_runtime_patches",
+    "build_appimage",
+    "build_deb",
+    "build_msi",
+    "build_tarball",
+    "clean_distribution",
+    "copy_runtime_assets",
+    "copy_runtime_assets_linux",
+    "copy_runtime_assets_win",
+    "get_app_version",
+    "main",
+    "package_linux_release",
+    "parse_args",
+    "prepare_dist_folder",
+    "resolve_python",
+    "run_build_linux",
+    "run_build_win",
+    "run_cmd",
+    "run_nuitka",
+    "run_nuitka_linux",
+    "run_nuitka_win",
+    "step",
+]
+
 
 def run_nuitka():
     if sys.platform == "win32":

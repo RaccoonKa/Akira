@@ -413,7 +413,6 @@ class TestStage8EndToEndVerification(unittest.TestCase):
 
     def test_10_all_gui_dialogs_and_real_main_startup_shutdown(self):
         import json
-        from PyQt6.QtCore import QTimer
         from PyQt6.QtWidgets import QApplication
         from core.database import chat_db as cdb
         from core.utils import config as cfg_mod
@@ -428,18 +427,21 @@ class TestStage8EndToEndVerification(unittest.TestCase):
         from gui.dialogs.yandex_iot_auth_dialog import YandexIotAuthDialog
 
         QApplication.instance() or QApplication([])
-        for dlg in (
-            FaceManagerDialog(),
-            VoiceEnrollmentDialog(verifier=MagicMock()),
-            ModeConfigDialog("Режим", []),
-            SpotifyAuthDialog(),
-            YandexAuthDialog(),
-            GigaChatAuthDialog(),
-            TelegramPairDialog("DejaVu Sans"),
-            RouterAiAuthDialog(),
-            YandexIotAuthDialog(),
-        ):
-            dlg.close()
+        with tempfile.TemporaryDirectory(prefix="akira_s8_dialogs_") as dlg_tmp:
+            with patch("gui.dialogs.telegram_pair_dialog.get_user_data_path", side_effect=lambda *p: str(Path(dlg_tmp).joinpath(*p))), \
+                    patch("gui.dialogs.telegram_pair_dialog.register_pairing_token"):
+                for dlg in (
+                    FaceManagerDialog(),
+                    VoiceEnrollmentDialog(verifier=MagicMock()),
+                    ModeConfigDialog("Режим", []),
+                    SpotifyAuthDialog(),
+                    YandexAuthDialog(),
+                    GigaChatAuthDialog(),
+                    TelegramPairDialog("DejaVu Sans"),
+                    RouterAiAuthDialog(),
+                    YandexIotAuthDialog(),
+                ):
+                    dlg.close()
 
         # Verify real end-to-end execution of main.main() in an isolated fresh process
         with tempfile.TemporaryDirectory(prefix="akira_s8_main_") as tmp:
