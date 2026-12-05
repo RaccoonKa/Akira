@@ -309,4 +309,97 @@ class MediaProvider:
         return False
 
 
+_IMAGE_DIRECT_VERBS_RE = re.compile(
+    r"\b(?:нарисуй|рисуй|дорисуй|перерисуй|отрисуй|изобрази|визуализируй|отрендери|"
+    r"draw|paint|sketch|illustrate|render)\b",
+    re.IGNORECASE,
+)
+
+_MEDIA_CREATE_VERBS_RE = re.compile(
+    r"\b(?:нарисуй|рисуй|дорисуй|перерисуй|отрисуй|изобрази|визуализируй|отрендери|"
+    r"сочини|напиши|сгенерируй|сделай|создай|сотвори|сбацай|набросай|придумай|запиши|сыграй|"
+    r"стилизуй|преврати|"
+    r"draw|paint|sketch|illustrate|render|compose|generate|create|make|write|produce)\b",
+    re.IGNORECASE,
+)
+
+_IMAGE_NOUNS_RE = re.compile(
+    r"\b(?:картинк[а-яё]*|арт[а-яё]*|изображен[а-яё]*|фото(?:граф[а-яё]*)?|"
+    r"иллюстрац[а-яё]*|логотип[а-яё]*|лого|обои|аватар[а-яё]*|портрет[а-яё]*|"
+    r"пейзаж[а-яё]*|постер[а-яё]*|обложк[а-яё]*|рисун[а-яё]*|эскиз[а-яё]*|"
+    r"концепт[а-яё]*|стикер[а-яё]*|иконк[а-яё]*|баннер[а-яё]*|превью|"
+    r"image|picture|pic|art|artwork|illustration|logo|wallpaper|avatar|portrait|poster|photo|cover)\b",
+    re.IGNORECASE,
+)
+
+_MUSIC_NOUNS_RE = re.compile(
+    r"\b(?:музык[а-яё]*|трек[а-яё]*|мелод[а-яё]*|песн[а-яё]*|песенк[а-яё]*|"
+    r"бит(?:ок|ы|ов|а|у|ом|е)?|минус(?:овк[а-яё]*)?|саундтрек[а-яё]*|инструментал[а-яё]*|"
+    r"композиц[а-яё]*|аудио(?:трек[а-яё]*)?|синтвейв[а-яё]*|лоуфай[а-яё]*|эмбиент[а-яё]*|"
+    r"synthwave|lo-fi|lofi|ambient|music|track|song|melody|beat|soundtrack|instrumental|audio)\b",
+    re.IGNORECASE,
+)
+
+_NON_MEDIA_CODE_OR_LYRICS_RE = re.compile(
+    r"\b(?:код|скрипт|функци[а-яё]*|класс[а-яё]*|алгоритм[а-яё]*|программ[а-яё]*|"
+    r"mermaid|svg|html|css|python|javascript|typescript|sql|ascii|"
+    r"диаграмм[а-яё]*|блок-?схем[а-яё]*|график[а-яё]*|таблиц[а-яё]*|схем[а-яё]*|"
+    r"текст\s+песни|слова\s+(?:для\s+)?песни|стихи|аккорд[а-яё]*|табулатур[а-яё]*)\b",
+    re.IGNORECASE,
+)
+
+_INFO_OR_PLAYBACK_RE = re.compile(
+    r"^(?:как|почему|зачем|что\s+такое|что\s+на|опиши|объясни|расскажи|прочитай|распознай|"
+    r"переведи|посоветуй|порекомендуй|назови|какая|какой|какие|сколько|"
+    r"включи|поставь|выключи|останови|пауза|стоп|переключи|найди|поищи|скачай|лайк|"
+    r"how\s+to|what\s+is|explain|describe)\b",
+    re.IGNORECASE,
+)
+
+_DIRECT_MUSIC_PHRASE_RE = re.compile(
+    r"^(?:музык[а-яё]*|трек[а-яё]*|песн[а-яё]*|мелод[а-яё]*|бит[а-яё]*|саундтрек[а-яё]*|"
+    r"синтвейв[а-яё]*|эмбиент[а-яё]*|synthwave|lofi|lo-fi|ambient)\s+"
+    r"(?:в\s+стиле|про|о|для|на\s+тему|с|под)\b",
+    re.IGNORECASE,
+)
+
+
+def detect_media_generation_intent(text: str) -> str | None:
+    clean = str(text or "").strip()
+    if not clean or len(clean) < 4:
+        return None
+
+    has_create_verb = bool(_MEDIA_CREATE_VERBS_RE.search(clean))
+    has_direct_image_verb = bool(_IMAGE_DIRECT_VERBS_RE.search(clean))
+    has_image_noun = bool(_IMAGE_NOUNS_RE.search(clean))
+    has_music_noun = bool(_MUSIC_NOUNS_RE.search(clean))
+
+    if _NON_MEDIA_CODE_OR_LYRICS_RE.search(clean):
+        return None
+
+    if _INFO_OR_PLAYBACK_RE.search(clean) and not has_create_verb:
+        return None
+
+    if has_direct_image_verb:
+        if has_music_noun and not has_image_noun:
+            return "music"
+        return "image"
+
+    if has_create_verb and has_image_noun:
+        if has_music_noun and not re.search(r"\b(?:обложк|арт|картинк|иллюстрац|постер|фото)\b", clean, re.IGNORECASE):
+            return "music"
+        return "image"
+
+    if has_create_verb and has_music_noun:
+        return "music"
+
+    if _DIRECT_MUSIC_PHRASE_RE.search(clean) and not _INFO_OR_PLAYBACK_RE.search(clean):
+        return "music"
+
+    if re.search(r"\bсделай\s+в\s+стиле\b", clean, re.IGNORECASE) and not has_music_noun:
+        return "image"
+
+    return None
+
+
 media_provider = MediaProvider()

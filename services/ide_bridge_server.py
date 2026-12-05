@@ -14,11 +14,16 @@ from core.utils.config import (
     load_config,
 )
 from services.model_resolver import get_model_resolver, is_model_unavailable_error
+from services.usage_tracker import get_usage_tracker
 
 DEFAULT_IDE_BRIDGE_HOST = "127.0.0.1"
 DEFAULT_IDE_BRIDGE_PORT = 11435
 PORT_SCAN_LIMIT = 50
 ROUTERAI_CHAT_URL = f"{LLMProvider.ROUTERAI_BASE_URL}/chat/completions"
+IDE_KEEP_RECENT_MESSAGES = 6
+IDE_LONG_MESSAGE_THRESHOLD = 1500
+IDE_TRIM_HEAD_CHARS = 350
+IDE_TRIM_TAIL_CHARS = 350
 
 IDE_MODEL_CATALOG = [
     {
@@ -141,19 +146,190 @@ def resolve_target_routerai_model(requested_model: str, payload: dict[str, Any])
     return model_id
 
 
+def _middle_truncate_text(text: str, max_len: int = IDE_LONG_MESSAGE_THRESHOLD) -> str:
+    if not isinstance(text, str) or len(text) <= max_len:
+        return text
+    head = text[:IDE_TRIM_HEAD_CHARS]
+    tail = text[-IDE_TRIM_TAIL_CHARS:]
+    omitted = max(1, len(text) - len(head) - len(tail))
+    return f"{head}\n[... сокращено {omitted} символов для экономии контекста ...]\n{tail}"
+
+
+def _trim_message_content(content: Any, max_chars: int) -> Any:
+    if isinstance(content, str):
+        return _middle_truncate_text(content, max_chars)
+    if isinstance(content, list):
+        trimmed_parts = []
+        for part in content:
+            if isinstance(part, dict) and isinstance(part.get("text"), str) and len(part["text"]) > max_chars:
+                part_copy = dict(part)
+                part_copy["text"] = _middle_truncate_text(part["text"], max_chars)
+                trimmed_parts.append(part_copy)
+            else:
+                trimmed_parts.append(part)
+        return trimmed_parts
+    return content
+
+
+def trim_ide_messages(
+    messages: list[Any],
+    keep_recent: int = IDE_KEEP_RECENT_MESSAGES,
+    max_chars: int = IDE_LONG_MESSAGE_THRESHOLD,
+) -> list[Any]:
+    clean = [dict(m) for m in (messages or []) if isinstance(m, dict)]
+    if not clean:
+        return []
+
+    prefix_end = 0
+    while prefix_end < len(clean) and str(clean[prefix_end].get("role", "")).lower() == "system":
+        prefix_end += 1
+
+    rest = clean[prefix_end:]
+    if len(rest) <= keep_recent:
+        return clean
+
+    cutoff = len(rest) - keep_recent
+    trimmed_rest = []
+    for idx, msg in enumerate(rest):
+        if idx >= cutoff:
+            trimmed_rest.append(msg)
+            continue
+
+        role = str(msg.get("role", "")).lower()
+        if role in ("tool", "user", "assistant"):
+            trimmed_msg = dict(msg)
+            trimmed_msg["content"] = _trim_message_content(trimmed_msg.get("content"), max_chars)
+            if role == "assistant" and isinstance(trimmed_msg.get("tool_calls"), list):
+                new_tool_calls = []
+                for tc in trimmed_msg["tool_calls"]:
+                    if isinstance(tc, dict) and isinstance(tc.get("function"), dict):
+                        fn = dict(tc["function"])
+                        args_val = fn.get("arguments")
+                        if isinstance(args_val, str) and len(args_val) > max_chars:
+                            fn["arguments"] = _middle_truncate_text(args_val, max_chars)
+                        tc_copy = dict(tc)
+                        tc_copy["function"] = fn
+                        new_tool_calls.append(tc_copy)
+                    else:
+                        new_tool_calls.append(tc)
+                trimmed_msg["tool_calls"] = new_tool_calls
+            trimmed_rest.append(trimmed_msg)
+        else:
+            trimmed_rest.append(msg)
+
+    return [*clean[:prefix_end], *trimmed_rest]
+
+
+def _normalize_tool_arguments(raw_args: Any) -> str:
+    if raw_args is None:
+        return ""
+    if isinstance(raw_args, dict):
+        try:
+            return json.dumps(raw_args, sort_keys=True, ensure_ascii=False)
+        except Exception:
+            return str(raw_args)
+    text = str(raw_args).strip()
+    if not text:
+        return ""
+    try:
+        parsed = json.loads(text)
+        return json.dumps(parsed, sort_keys=True, ensure_ascii=False)
+    except Exception:
+        return text
+
+
+def detect_tool_call_loop(messages: list[Any], threshold: int = 3) -> tuple[bool, str, str]:
+    sequence: list[tuple[str, str]] = []
+    for msg in messages or []:
+        if not isinstance(msg, dict):
+            continue
+        if str(msg.get("role", "")).lower() != "assistant":
+            continue
+        tool_calls = msg.get("tool_calls")
+        if not isinstance(tool_calls, list):
+            continue
+        for tc in tool_calls:
+            if not isinstance(tc, dict):
+                continue
+            fn = tc.get("function")
+            if isinstance(fn, dict):
+                name = str(fn.get("name", "")).strip()
+                args = _normalize_tool_arguments(fn.get("arguments"))
+            else:
+                name = str(tc.get("name", "")).strip()
+                args = _normalize_tool_arguments(tc.get("arguments"))
+            if name:
+                sequence.append((name, args))
+
+    if len(sequence) < threshold:
+        return False, "", ""
+
+    tail = sequence[-threshold:]
+    first = tail[0]
+    if all(item == first for item in tail):
+        return True, first[0], first[1]
+    return False, "", ""
+
+
+def build_loop_guard_message(tool_name: str) -> str:
+    return (
+        f"[Loop Guard Акиры] Обнаружено зацикливание: инструмент `{tool_name}` был вызван "
+        "3 раза подряд с абсолютно идентичными аргументами. Запрос к модели остановлен до отправки "
+        "для защиты бюджета. Пожалуйста, смени стратегию, проверь параметры или уточни задачу."
+    )
+
+
+def build_loop_guard_completion(model_name: str, tool_name: str) -> dict[str, Any]:
+    msg = build_loop_guard_message(tool_name)
+    return {
+        "id": f"chatcmpl-akira-loop-{int(time.time())}",
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": model_name or "akira-auto",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": msg},
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+    }
+
+
+def _insert_dynamic_context_before_last_user(messages: list[dict[str, Any]], dynamic_content: str) -> list[dict[str, Any]]:
+    if not dynamic_content:
+        return messages
+    dynamic_msg = {"role": "system", "content": dynamic_content}
+    last_user_idx = -1
+    for idx in range(len(messages) - 1, -1, -1):
+        if str(messages[idx].get("role", "")).lower() == "user":
+            last_user_idx = idx
+            break
+    if last_user_idx > 0:
+        return [*messages[:last_user_idx], dynamic_msg, *messages[last_user_idx:]]
+    return [*messages, dynamic_msg]
+
+
 def build_augmented_messages(
     original_messages: list[Any],
     lore_rag: LoreRAG | None = None,
 ) -> list[Any]:
-    clean_messages = [m for m in (original_messages or []) if isinstance(m, dict)]
+    clean_messages = [dict(m) for m in (original_messages or []) if isinstance(m, dict)]
     last_user_text = get_last_user_message_text(clean_messages)
 
     system_parts = [AKIRA_IDE_SYSTEM_CORE]
+    dynamic_lore_block = ""
     if lore_rag is not None and last_user_text:
         try:
-            lore_chunk = lore_rag.search_lore(last_user_text)
-            if lore_chunk:
-                system_parts.append(f"Релевантный контекст из манифеста Акиры:\n{lore_chunk}")
+            if hasattr(lore_rag, "get_relevant_lore"):
+                lore_chunk = lore_rag.get_relevant_lore(last_user_text)
+                if lore_chunk:
+                    dynamic_lore_block = f"Релевантный контекст из манифеста Акиры:\n{lore_chunk}"
+            elif hasattr(lore_rag, "search_lore"):
+                lore_chunk = lore_rag.search_lore(last_user_text)
+                if lore_chunk:
+                    system_parts.append(f"Релевантный контекст из манифеста Акиры:\n{lore_chunk}")
         except Exception:
             pass
 
@@ -161,7 +337,11 @@ def build_augmented_messages(
         "role": "system",
         "content": "\n\n".join(system_parts),
     }
-    return [injected_system, *clean_messages]
+    trimmed_clean = trim_ide_messages(clean_messages)
+    combined = [injected_system, *trimmed_clean]
+    if dynamic_lore_block:
+        combined = _insert_dynamic_context_before_last_user(combined, dynamic_lore_block)
+    return combined
 
 
 def get_routerai_api_key() -> str:
@@ -460,12 +640,71 @@ class IdeBridgeServer:
 
         requested_model = payload.get("model", "akira-auto")
         target_slot, target_model = resolve_target_slot_and_model(requested_model, payload)
+        raw_messages = payload.get("messages", [])
+        is_stream = bool(payload.get("stream", False))
+
+        loop_detected, loop_tool_name, _ = detect_tool_call_loop(raw_messages)
+        if loop_detected:
+            if is_stream:
+                loop_msg = build_loop_guard_message(loop_tool_name)
+                chunk_payload = json.dumps(
+                    {
+                        "id": f"chatcmpl-akira-loop-{int(time.time())}",
+                        "object": "chat.completion.chunk",
+                        "created": int(time.time()),
+                        "model": requested_model or target_model,
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": {"role": "assistant", "content": loop_msg},
+                                "finish_reason": None,
+                            }
+                        ],
+                    },
+                    ensure_ascii=False,
+                )
+                stop_payload = json.dumps(
+                    {
+                        "id": f"chatcmpl-akira-loop-{int(time.time())}",
+                        "object": "chat.completion.chunk",
+                        "created": int(time.time()),
+                        "model": requested_model or target_model,
+                        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                    },
+                    ensure_ascii=False,
+                )
+                await self._send_sse_headers(writer)
+                writer.write(f"data: {chunk_payload}\n\ndata: {stop_payload}\n\ndata: [DONE]\n\n".encode("utf-8"))
+                await writer.drain()
+                return
+            await self._send_json(
+                writer,
+                200,
+                build_loop_guard_completion(str(requested_model or target_model), loop_tool_name),
+            )
+            return
+
+        tracker = get_usage_tracker()
+        budget_ok, budget_reason = tracker.check_budget(source="ide_bridge")
+        if not budget_ok:
+            tracker.notify_budget_alert(budget_reason)
+            await self._send_json(
+                writer,
+                429,
+                {
+                    "error": {
+                        "message": budget_reason,
+                        "type": "budget_limit_exceeded",
+                    }
+                },
+            )
+            return
+
         lore_rag = self._get_lore_rag()
-        augmented_messages = build_augmented_messages(payload.get("messages", []), lore_rag=lore_rag)
+        augmented_messages = build_augmented_messages(raw_messages, lore_rag=lore_rag)
 
         base_forward = dict(payload)
         base_forward["messages"] = augmented_messages
-        is_stream = bool(base_forward.get("stream", False))
 
         upstream_headers = {
             "Authorization": f"Bearer {api_key}",
@@ -496,7 +735,7 @@ class IdeBridgeServer:
                 return None, None
 
             try:
-                resp, _ = await resolver.async_execute_with_recovery(
+                resp, used_model = await resolver.async_execute_with_recovery(
                     target_slot,
                     api_key,
                     _post_once,
@@ -506,6 +745,18 @@ class IdeBridgeServer:
                 await self._send_json(writer, 502, {"error": {"message": f"Upstream error: {exc}"}})
                 return
 
+            if resp.status_code < 400 and resp.content:
+                try:
+                    parsed_resp = json.loads(resp.content.decode("utf-8", errors="ignore"))
+                    tracker.record_from_response_payload(
+                        parsed_resp,
+                        source="ide_bridge",
+                        slot=target_slot,
+                        model_slug=str(used_model or target_model),
+                    )
+                except Exception:
+                    pass
+
             content_type = resp.headers.get("content-type", "application/json; charset=utf-8")
             await self._send_raw(writer, resp.status_code, content_type, resp.content)
             return
@@ -513,6 +764,8 @@ class IdeBridgeServer:
         async def _open_stream_attempt(model_id: str):
             req_payload = dict(base_forward)
             req_payload["model"] = model_id
+            if "stream_options" not in req_payload:
+                req_payload["stream_options"] = {"include_usage": True}
             ctx = self._http_client.stream(
                 "POST",
                 ROUTERAI_CHAT_URL,
@@ -534,13 +787,17 @@ class IdeBridgeServer:
             return None, None
 
         active_ctx = None
+        used_stream_model = target_model
+        latest_stream_usage = None
         try:
-            opened, _ = await resolver.async_execute_with_recovery(
+            opened, resolved_model = await resolver.async_execute_with_recovery(
                 target_slot,
                 api_key,
                 _open_stream_attempt,
                 result_error_inspector=_inspect_stream_open,
             )
+            if resolved_model:
+                used_stream_model = resolved_model
             if opened[0] == "error":
                 _, st_code, ct, err_body = opened
                 await self._send_raw(writer, st_code, ct, err_body)
@@ -550,14 +807,34 @@ class IdeBridgeServer:
             await self._send_sse_headers(writer)
             saw_done = False
             async for line in resp.aiter_lines():
-                if line.strip() == "data: [DONE]":
+                stripped = line.strip()
+                if stripped == "data: [DONE]":
                     saw_done = True
+                elif stripped.startswith("data:"):
+                    raw_data = stripped[5:].strip()
+                    if raw_data and raw_data != "[DONE]":
+                        try:
+                            chunk_obj = json.loads(raw_data)
+                            if isinstance(chunk_obj, dict) and chunk_obj.get("usage"):
+                                latest_stream_usage = chunk_obj.get("usage")
+                        except Exception:
+                            pass
                 writer.write((line + "\n").encode("utf-8"))
                 if line == "":
                     await writer.drain()
             if not saw_done:
                 writer.write(b"\ndata: [DONE]\n\n")
             await writer.drain()
+            if latest_stream_usage is not None:
+                try:
+                    tracker.record_from_usage_object(
+                        latest_stream_usage,
+                        source="ide_bridge",
+                        slot=target_slot,
+                        model_slug=str(used_stream_model or target_model),
+                    )
+                except Exception:
+                    pass
         except Exception as exc:
             err_event = json.dumps({"error": {"message": f"Stream error: {exc}", "type": "upstream_error"}})
             try:

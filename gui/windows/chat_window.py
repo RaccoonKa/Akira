@@ -119,6 +119,8 @@ else:
 WM_DWMSENDICONICTHUMBNAIL = 0x0323
 DWMWA_FORCE_ICONIC_REPRESENTATION = 7
 DWMWA_HAS_ICONIC_BITMAP = 10
+DWMWA_WINDOW_CORNER_PREFERENCE = 33
+DWMWCP_DONOTROUND = 1
 
 from core.utils.text_cleaner import clean_chat_display_text, CHAT_ACTION_TAG_REGEX as ACTION_TAG_REGEX
 
@@ -1285,18 +1287,21 @@ class ChatHistoryFeed(SmoothScrollArea):
         self.verticalScrollBar().rangeChanged.connect(self._on_range_changed)
 
     def _on_range_changed(self, _min_v: int, max_v: int):
-        if self._auto_stick_bottom and max_v > 0 and self.isVisible():
+        if self._auto_stick_bottom and not self.user_scrolled_up and max_v > 0 and self.isVisible():
             self.smooth_scroll_to_bottom()
 
     def wheelEvent(self, event):
         if event.angleDelta().y() > 0 or event.pixelDelta().y() > 0:
             self._auto_stick_bottom = False
         super().wheelEvent(event)
+        if not self.user_scrolled_up:
+            self._auto_stick_bottom = True
 
     def showEvent(self, event):
         super().showEvent(event)
         if self._entries:
             self._auto_stick_bottom = True
+            self.user_scrolled_up = False
             self._schedule_scroll_bottom()
 
     def _get_user_name(self) -> str:
@@ -1344,7 +1349,8 @@ class ChatHistoryFeed(SmoothScrollArea):
 
     def _schedule_scroll_bottom(self):
         self._auto_stick_bottom = True
-        QTimer.singleShot(35, self.smooth_scroll_to_bottom)
+        self.user_scrolled_up = False
+        QTimer.singleShot(35, lambda: self.smooth_scroll_to_bottom(force=True))
 
     def add_user_message(self, text: str, attached_file: str = None, is_voice: bool = False):
         clean = (text or "").strip()
@@ -2266,6 +2272,7 @@ class ThemeRevealOverlay(QWidget):
 class MainWindow(QWidget):
     _ny_preview_requested = pyqtSignal()
     _ny_stop_requested = pyqtSignal()
+    _budget_alert_requested = pyqtSignal(str)
 
     def __init__(self, config):
         super().__init__()
@@ -2390,6 +2397,14 @@ class MainWindow(QWidget):
 
         self._ny_preview_requested.connect(self._on_ny_preview_signal, Qt.ConnectionType.QueuedConnection)
         self._ny_stop_requested.connect(self._on_ny_stop_signal, Qt.ConnectionType.QueuedConnection)
+        self._budget_alert_requested.connect(self._on_budget_alert_signal, Qt.ConnectionType.QueuedConnection)
+        try:
+            from services.usage_tracker import get_usage_tracker
+            get_usage_tracker().register_budget_alert_callback(
+                lambda reason: self._budget_alert_requested.emit(str(reason or ""))
+            )
+        except Exception:
+            pass
         register_holiday_audio_hooks(
             is_playing_fn=self._is_holiday_song_active,
             stop_fn=self._stop_holiday_song_threadsafe,
@@ -2404,9 +2419,11 @@ class MainWindow(QWidget):
         if _DwmSetWindowAttribute and hasattr(self, "winId"):
             try:
                 hwnd = int(self.winId())
-                val_true = wintypes.BOOL(True)
+                val_true = ctypes.c_int(1)
                 _DwmSetWindowAttribute(hwnd, DWMWA_FORCE_ICONIC_REPRESENTATION, ctypes.byref(val_true), ctypes.sizeof(val_true))
                 _DwmSetWindowAttribute(hwnd, DWMWA_HAS_ICONIC_BITMAP, ctypes.byref(val_true), ctypes.sizeof(val_true))
+                val_corner = ctypes.c_int(DWMWCP_DONOTROUND)
+                _DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ctypes.byref(val_corner), ctypes.sizeof(val_corner))
             except Exception:
                 pass
 
@@ -2530,6 +2547,27 @@ class MainWindow(QWidget):
             self.studio_panel.set_emotion("surprise")
         self.right_panel.set_emotion("surprise")
 
+    def _on_budget_alert_signal(self, reason: str):
+        clean_reason = str(reason or "").strip()
+        if not clean_reason:
+            return
+        try:
+            from PyQt6.QtWidgets import QSystemTrayIcon
+            tray = self.findChild(QSystemTrayIcon)
+            if tray is not None and QSystemTrayIcon.supportsMessages():
+                tray.showMessage(
+                    "Akira — Контроль бюджета",
+                    clean_reason,
+                    QSystemTrayIcon.MessageIcon.Warning,
+                    6000,
+                )
+        except Exception:
+            pass
+        if hasattr(self, "settings_panel") and hasattr(self.settings_panel, "refresh_finops_ui"):
+            self.settings_panel.refresh_finops_ui()
+        if "IDE Bridge" in clean_reason and hasattr(self, "chat_history"):
+            self.chat_history.append(f"Акира (FinOps): {clean_reason}\n")
+
     def _on_alarm_fired(self, task):
         msg = "Будильник! Пора просыпаться ⏰ (Скажи 'Стоп' или 'Отложи')"
         self.chat_history.append(f"Акира: {msg}\n")
@@ -2573,8 +2611,18 @@ class MainWindow(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        if self._uses_stationary_expand_linux():
+        if sys.platform == "win32":
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+            self.setAutoFillBackground(False)
+            self._init_dwm_iconic_thumbnail()
+            self._sync_windows_rounded_frame()
+        elif self._uses_stationary_expand_linux():
             self._apply_x11_northeast_gravity()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if sys.platform == "win32":
+            self._sync_windows_rounded_frame()
 
     def _apply_x11_northeast_gravity(self):
         """Устанавливает NorthEastGravity в X11, чтобы ресайз 380<->880 держал пиксели прижатыми к правому краю."""
@@ -3021,14 +3069,35 @@ class MainWindow(QWidget):
             self.toggle_settings()
         self.settings_panel.scroll_to_bottom()
 
+    def _build_rounded_window_region(self, x: int, y: int, width: int, height: int, radius: float = 16.0):
+        from PyQt6.QtGui import QRegion
+        w = max(1, int(width))
+        h = max(1, int(height))
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(float(x), float(y), float(w), float(h)), radius, radius)
+        return QRegion(path.toFillPolygon().toPolygon())
+
+    def _sync_windows_rounded_frame(self):
+        if sys.platform != "win32":
+            return
+        if hasattr(self, "bg_frame") and self.bg_frame._reveal_width is not None:
+            cur_w = int(self.bg_frame._reveal_width)
+        elif getattr(self, "window_mode", "normal") == "extended":
+            cur_w = self.EXTENDED_WIDTH
+        else:
+            cur_w = self.NORMAL_WIDTH
+        if cur_w < self.EXTENDED_WIDTH or getattr(self, "_is_mode_animating", False):
+            self._update_click_mask(cur_w)
+        else:
+            self.clearMask()
+
     def _update_click_mask(self, width: int):
-        """Оставляет активной для мыши только видимую часть корпуса Акиры."""
         if sys.platform != "win32":
             self.clearMask()
             return
-        from PyQt6.QtGui import QRegion
-        x_local = self.EXTENDED_WIDTH - width
-        self.setMask(QRegion(x_local, 0, width, self.WINDOW_HEIGHT))
+        w = max(1, min(self.EXTENDED_WIDTH, int(width)))
+        x_local = self.EXTENDED_WIDTH - w
+        self.setMask(self._build_rounded_window_region(x_local, 0, w, self.WINDOW_HEIGHT, radius=16.0))
 
     def _prepare_linux_expand_window(self, on_ready=None):
         """Единоразово расширяет единое окно X11 до EXTENDED_WIDTH без сдвига правой панели перед плавным reveal."""
@@ -3059,8 +3128,14 @@ class MainWindow(QWidget):
     def _on_expand_step(self, val):
         w = int(round(val))
         if sys.platform == "win32":
+            prev_w = self.bg_frame._reveal_width if self.bg_frame._reveal_width is not None else self.NORMAL_WIDTH
             self.bg_frame.set_reveal_width(w, anchor_right=True)
-            self._update_click_mask(w)
+            if w >= prev_w:
+                self.bg_frame.repaint()
+                self._update_click_mask(w)
+            else:
+                self._update_click_mask(w)
+                self.bg_frame.repaint()
         elif self._uses_stationary_expand_linux():
             self.bg_frame.set_reveal_width(w, anchor_right=True)
             self.clearMask()
@@ -3078,8 +3153,9 @@ class MainWindow(QWidget):
 
     def _apply_collapsed_geometry(self, on_done=None):
         if sys.platform == "win32":
-            self.bg_frame.set_reveal_width(self.NORMAL_WIDTH, anchor_right=True)
             self._update_click_mask(self.NORMAL_WIDTH)
+            self.bg_frame.set_reveal_width(self.NORMAL_WIDTH, anchor_right=True)
+            self.bg_frame.repaint()
             if on_done is not None:
                 on_done()
         elif self._uses_stationary_expand_linux():
@@ -3105,6 +3181,7 @@ class MainWindow(QWidget):
     def _apply_expanded_geometry(self):
         if sys.platform == "win32":
             self.bg_frame.set_reveal_width(self.EXTENDED_WIDTH, anchor_right=True)
+            self.bg_frame.repaint()
             self.clearMask()
         elif self._uses_stationary_expand_linux():
             if self.width() != self.EXTENDED_WIDTH:
@@ -3186,6 +3263,8 @@ class MainWindow(QWidget):
 
             def on_fade_out_finished():
                 self.studio_panel.hide()
+                if sys.platform == "win32":
+                    self._update_click_mask(self.EXTENDED_WIDTH)
 
                 try:
                     self.expand_anim.finished.disconnect()
@@ -3572,7 +3651,8 @@ class MainWindow(QWidget):
         self.setFont(self.custom_font)
 
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAutoFillBackground(False)
 
         # На Windows окно ОС зафиксировано на EXTENDED_WIDTH (Zero-Move + DwmSetIconicThumbnail, без перестройки layout и без моргания);
         # на Linux единое окно имеет компактную ширину NORMAL_WIDTH и на X11 раскрывается без дёргания за счёт reveal-слоя.

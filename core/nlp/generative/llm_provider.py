@@ -17,6 +17,7 @@ from core.utils.config import (
 from core.nlp.generative.memory import MemoryManager
 from core.nlp.generative.lore_rag import LoreRAG
 from services.model_resolver import DEFAULT_SLOT_MODELS, get_model_resolver
+from services.usage_tracker import get_usage_tracker
 
 try:
     from gigachat import GigaChat
@@ -424,10 +425,10 @@ class LLMProvider:
             "ТВОРЧЕСКИЕ ВОЗМОЖНОСТИ (ГЕНЕРАЦИЯ АРТОВ И МУЗЫКИ В СТУДИИ):\n"
             "- Ты ПОЛНОЦЕННО УМЕЕШЬ генерировать потрясающие изображения (арты) и сочинять 48 kHz стереомузыку прямо в своей Студии (Akira Studio)!\n"
             "- СТРОГО ЗАПРЕЩЕНО говорить: 'я не умею рисовать', 'я не умею писать музыку', 'я всего лишь текстовая модель/бот' или 'у меня нет такой функции'. Ты ВСЁ ЭТО УМЕЕШЬ, гордишься своими возможностями и обожаешь творить!\n"
-            "- При этом в обычном текстовом режиме (в котором ты сейчас находишься) генерация медиафайлов отключена, чтобы не тратить впустую твои мысли и токены. Если пользователь просит тебя что-то нарисовать ('нарисуй кота', 'сделай арт', 'сгенерируй картинку/логотип') или сочинить трек ('сочини музыку', 'напиши песню/мелодию/бит'):\n"
+            "- В Akira Studio нет никакой ручной кнопки переключения медиа-режимов — ты САМА автоматически понимаешь по запросу пользователя, когда нужно сгенерировать изображение или сочинить музыкальный трек, и сама выбираешь нужную модель.\n"
+            "- При этом в обычном компактном/голосовом текстовом чате (в котором ты сейчас находишься) генерация медиафайлов отключена, чтобы не тратить впустую твои мысли и токены. Если пользователь просит тебя что-то нарисовать ('нарисуй кота', 'сделай арт', 'сгенерируй картинку/логотип') или сочинить трек ('сочини музыку', 'напиши песню/мелодию/бит'):\n"
             "  1. НЕ ПИШИ длинных описаний того, как бы ты это нарисовала, не выдавай ASCII-арт и не генерируй простыню текста песни вместо музыки.\n"
-            "  2. С теплотой, энтузиазмом и уверенностью подтверди, что ты с радостью это сделаешь, и подскажи пользователю, куда нужно нажать в интерфейсе Студии:\n"
-            "     Внизу в строке ввода, прямо рядом с выбором модели, есть круглая кнопка режимов генерации (с иконкой звёздочек/искр ✨). Пользователю нужно кликнуть на неё, переключить режим на «Изображение» 🎨 (для артов) или «Музыка» 🎵 (для треков), написать свой запрос в поле ввода и нажать Отправить. Для артов можно также прикрепить изображение-референс через скрепку 📎."
+            "  2. С теплотой, энтузиазмом и уверенностью подтверди, что ты с радостью это сделаешь, и предложи открыть Akira Studio (кнопка расширения окна) и просто написать этот запрос туда — ты сама определишь по формулировке, что нужен арт или музыка, и автоматически запустишь генерацию. Для артов можно также прикрепить изображения-референсы через скрепку 📎 или Drag & Drop."
         )
 
     def _configure_gigachat_bypass(self, client):
@@ -615,14 +616,16 @@ class LLMProvider:
             "--------------------------------------------------------"
         )
 
-    def _get_active_system_prompt(self, user_text: str = "", source: str = "compact") -> str:
+    def _get_static_system_prompt(self) -> str:
         self._init_system_prompt()
-        prompt = self.base_system_prompt
+        return self.base_system_prompt
 
-        # Инъекция цифрового хронотипа и биоритма
+    def _get_dynamic_context_prompt(self, user_text: str = "", source: str = "compact") -> str:
+        sections = []
+
         now = datetime.datetime.now()
         hour = now.hour
-        weekday = now.weekday()  # 4 = пятница
+        weekday = now.weekday()
 
         if 6 <= hour < 12:
             time_block = "УТРО (06:00-12:00): Твой биоритм — утренний: ты ещё сладко потягиваешься в кэше, кулеры только разгоняются, вайб свежести, кофе и готовности к новым вершинам."
@@ -636,14 +639,13 @@ class LLMProvider:
         if weekday == 4 and hour >= 16:
             time_block += "\nСЕГОДНЯ ПЯТНИЦА ВЕЧЕР: Официальный ритуал 'Выход в астрал'! Рабочая неделя позади, компилятор уходит на заслуженные выходные, вайб ультра-чилла, забей на стресс."
 
-        prompt += f"\n\n--- ТЕКУЩИЙ БИОРИТМ И ХРОНОТИП ---\n{time_block}\n---------------------------------"
+        sections.append(f"\n\n--- ТЕКУЩИЙ БИОРИТМ И ХРОНОТИП ---\n{time_block}\n---------------------------------")
 
-        # Дневник впечатлений (реальная активность за последние дни)
         try:
             from core.system.activity_tracker import activity_tracker
             activity_summary = activity_tracker.get_recent_summary_text()
             if activity_summary:
-                prompt += (
+                sections.append(
                     f"\n\n--- ДНЕВНИК ВПЕЧАТЛЕНИЙ (РЕАЛЬНАЯ АКТИВНОСТЬ В ПК) ---\n"
                     f"{activity_summary}\n"
                     "ИНСТРУКЦИЯ: Ты знаешь, чем пользователь занимался за компьютером (какие программы использовал). "
@@ -655,7 +657,7 @@ class LLMProvider:
 
         lore_snippet = self.lore_rag.get_relevant_lore(user_text)
         if lore_snippet:
-            prompt += (
+            sections.append(
                 f"\n\n--- ТВОИ ЛИЧНЫЕ УБЕЖДЕНИЯ ИЗ МАНИФЕСТА (LORE) ---\n"
                 f"{lore_snippet}\n"
                 f"ИНСТРУКЦИЯ: Используй этот фрагмент ТОЛЬКО если пользователь прямо затронул эту тему. "
@@ -665,14 +667,55 @@ class LLMProvider:
 
         memory_ctx = self.memory.get_memory_context()
         if memory_ctx:
-            prompt += memory_ctx
+            sections.append(memory_ctx)
 
         if source in ("compact", "telegram") and self._should_search_studio_history(user_text):
             archive_ctx = self._build_studio_archive_context(user_text, limit=3)
             if archive_ctx:
-                prompt += archive_ctx
+                sections.append(archive_ctx)
 
-        return prompt
+        return "".join(sections)
+
+    def _get_active_system_prompt(self, user_text: str = "", source: str = "compact") -> str:
+        return self._get_static_system_prompt() + self._get_dynamic_context_prompt(user_text, source=source)
+
+    def _build_routerai_messages(
+        self,
+        user_text_for_rag: str,
+        history_slice: list,
+        source: str = "compact",
+        final_user_message: dict = None,
+    ) -> list:
+        messages = [{"role": "system", "content": self._get_static_system_prompt()}]
+        dynamic_ctx = self._get_dynamic_context_prompt(user_text_for_rag, source=source).strip()
+        history_items = list(history_slice or [])
+
+        if final_user_message is not None:
+            messages.extend(history_items)
+            if dynamic_ctx:
+                messages.append({"role": "system", "content": dynamic_ctx})
+            messages.append(final_user_message)
+            return messages
+
+        if history_items and history_items[-1].get("role") == "user":
+            messages.extend(history_items[:-1])
+            if dynamic_ctx:
+                messages.append({"role": "system", "content": dynamic_ctx})
+            messages.append(history_items[-1])
+        else:
+            messages.extend(history_items)
+            if dynamic_ctx:
+                messages.append({"role": "system", "content": dynamic_ctx})
+        return messages
+
+    @staticmethod
+    def _resolve_usage_source(source: str = "compact", is_voice: bool = False) -> str:
+        if is_voice or str(source or "").lower() == "voice":
+            return "voice"
+        low = str(source or "").strip().lower()
+        if low in ("telegram", "studio", "ide_bridge"):
+            return low
+        return "chat"
 
     def _ask_gigachat(self, messages: list) -> str:
         payload = {
@@ -706,13 +749,25 @@ class LLMProvider:
             return random.choice(canned_replies)
         return raw_answer
 
-    def _ask_routerai(self, model_slug: str, messages: list) -> str:
+    def _ask_routerai(self, model_slug: str, messages: list, usage_source: str = "chat", slot: str = "kasumi") -> str:
         response = self.routerai_client.chat.completions.create(
             model=model_slug,
             messages=messages,
             temperature=0.7,
             max_tokens=4000
         )
+        try:
+            usage_obj = getattr(response, "usage", None)
+            if usage_obj is not None:
+                get_usage_tracker().record_from_usage_object(
+                    usage_obj,
+                    source=usage_source,
+                    slot=slot,
+                    model_slug=model_slug,
+                )
+        except Exception:
+            pass
+
         choice = response.choices[0] if response.choices else None
         if not choice:
             raise ValueError("RouterAI вернул пустой ответ")
@@ -723,13 +778,18 @@ class LLMProvider:
 
         return str(raw_text or "").strip()
 
-    def _ask_routerai_slot(self, slot: str, messages: list) -> tuple[str, str]:
+    def _ask_routerai_slot(self, slot: str, messages: list, usage_source: str = "chat") -> tuple[str, str]:
         resolver = get_model_resolver()
         target_slot = slot if slot in self.ROUTERAI_MODELS else "kasumi"
         return resolver.execute_sync_with_recovery(
             target_slot,
             self._routerai_api_key,
-            lambda model_id: self._ask_routerai(model_id, messages),
+            lambda model_id: self._ask_routerai(
+                model_id,
+                messages,
+                usage_source=usage_source,
+                slot=target_slot,
+            ),
         )
 
     @staticmethod
@@ -926,6 +986,25 @@ class LLMProvider:
                 return self.giga_client, self.giga_model_name
         return None, ""
 
+    @staticmethod
+    def _parse_cloud_ts(raw_ts) -> float:
+        if raw_ts is None:
+            return 0.0
+        if isinstance(raw_ts, (int, float)):
+            return float(raw_ts)
+        text = str(raw_ts).strip()
+        if not text:
+            return 0.0
+        try:
+            return float(text)
+        except (TypeError, ValueError):
+            pass
+        try:
+            from datetime import datetime
+            return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+        except Exception:
+            return 0.0
+
     def merge_cloud_history(self, cloud_messages: list[dict], max_turns: int = 14) -> int:
         valid = []
         for msg in (cloud_messages or []):
@@ -934,8 +1013,11 @@ class LLMProvider:
             role = msg.get("role")
             content = str(msg.get("content", "")).strip()
             if role in ("user", "assistant") and content:
-                created_at = float(msg.get("created_at") or 0.0)
-                msg_id = int(msg.get("id") or 0)
+                created_at = self._parse_cloud_ts(msg.get("created_at"))
+                try:
+                    msg_id = int(msg.get("id") or 0)
+                except (TypeError, ValueError):
+                    msg_id = 0
                 valid.append((created_at, msg_id, role, content))
 
         if not valid:
@@ -983,7 +1065,7 @@ class LLMProvider:
 
         return len(valid)
 
-    def ask(self, user_text: str, raw_user_text: str = None, source: str = "compact"):
+    def ask(self, user_text: str, raw_user_text: str = None, source: str = "compact", is_voice: bool = False):
         query_for_rag = raw_user_text if raw_user_text else user_text
 
         if self._is_prompt_extraction_attempt(query_for_rag):
@@ -995,20 +1077,28 @@ class LLMProvider:
             self._record_compact_turn(query_for_rag, warm_reply, source=source)
             return warm_reply
 
+        effective_slot = self._resolve_effective_model(self.active_model)
+        usage_source = self._resolve_usage_source(source=source, is_voice=is_voice)
+
+        if effective_slot != "hikari":
+            tracker = get_usage_tracker()
+            budget_ok, budget_msg = tracker.check_budget(source=usage_source)
+            if not budget_ok:
+                tracker.notify_budget_alert(budget_msg)
+                return budget_msg
+
         self.history.append({"role": "user", "content": user_text})
         if len(self.history) > self.max_history:
             self.history = self.history[-self.max_history:]
 
-        messages = [{"role": "system", "content": self._get_active_system_prompt(query_for_rag, source=source)}]
-        messages.extend(self.history)
-
-        effective_slot = self._resolve_effective_model(self.active_model)
         answer = ""
         active_client = None
         current_model_id = ""
 
         try:
             if effective_slot == "hikari":
+                messages = [{"role": "system", "content": self._get_active_system_prompt(query_for_rag, source=source)}]
+                messages.extend(self.history)
                 success, err = self._init_gigachat()
                 if not success:
                     if self.history and self.history[-1]["role"] == "user":
@@ -1019,6 +1109,7 @@ class LLMProvider:
                 active_client = self.giga_client
                 current_model_id = self.giga_model_name
             else:
+                messages = self._build_routerai_messages(query_for_rag, self.history, source=source)
                 success, err = self._init_routerai()
                 if not success:
                     if self.history and self.history[-1]["role"] == "user":
@@ -1027,7 +1118,11 @@ class LLMProvider:
                 resolver = get_model_resolver()
                 slug = resolver.get_model(effective_slot)
                 print(f"[LLM]: Отправка в RouterAI [{effective_slot}] ({slug})...")
-                answer, used_model = self._ask_routerai_slot(effective_slot, messages)
+                answer, used_model = self._ask_routerai_slot(
+                    effective_slot,
+                    messages,
+                    usage_source=usage_source,
+                )
                 active_client = self.routerai_client
                 current_model_id = used_model
 
@@ -1043,13 +1138,20 @@ class LLMProvider:
 
         if active_client:
             try:
-                self.memory.extract_facts_async(active_client, current_model_id, query_for_rag, answer)
+                recent_ctx = self.history[-6:-2] if len(self.history) > 2 else None
+                self.memory.extract_facts_async(
+                    active_client,
+                    current_model_id,
+                    query_for_rag,
+                    answer,
+                    recent_context=recent_ctx,
+                )
             except Exception:
                 pass
 
         return answer
 
-    def ask_with_context(self, user_text: str, file_content: str, file_names: list[str] = None, source: str = "compact"):
+    def ask_with_context(self, user_text: str, file_content: str, file_names: list[str] = None, source: str = "compact", is_voice: bool = False):
         names = [n for n in (file_names or []) if n]
         if len(names) > 1:
             names_preview = ", ".join(names)
@@ -1068,26 +1170,48 @@ class LLMProvider:
             )
             history_prefix = f"(Отправил файл{f' {names[0]}' if names else ''})"
 
-        messages = [{"role": "system", "content": self._get_active_system_prompt(user_text, source=source)}]
-        messages.extend(self.history)
-        messages.append({"role": "user", "content": temp_prompt})
-
         if self._is_prompt_extraction_attempt(user_text):
             return random.choice(self.WARM_PROMPT_LEAK_REPLIES)
 
         effective_slot = self._resolve_effective_model(self.active_model)
+        usage_source = self._resolve_usage_source(source=source, is_voice=is_voice)
 
+        if effective_slot != "hikari":
+            tracker = get_usage_tracker()
+            budget_ok, budget_msg = tracker.check_budget(source=usage_source)
+            if not budget_ok:
+                tracker.notify_budget_alert(budget_msg)
+                return budget_msg
+
+        active_client = None
+        current_model_id = ""
         try:
             if effective_slot == "hikari":
+                messages = [{"role": "system", "content": self._get_active_system_prompt(user_text, source=source)}]
+                messages.extend(self.history)
+                messages.append({"role": "user", "content": temp_prompt})
                 success, err = self._init_gigachat()
                 if not success:
                     return err
                 answer = self._ask_gigachat(messages)
+                active_client = self.giga_client
+                current_model_id = self.giga_model_name
             else:
+                messages = self._build_routerai_messages(
+                    user_text,
+                    self.history,
+                    source=source,
+                    final_user_message={"role": "user", "content": temp_prompt},
+                )
                 success, err = self._init_routerai()
                 if not success:
                     return err
-                answer, _ = self._ask_routerai_slot(effective_slot, messages)
+                answer, current_model_id = self._ask_routerai_slot(
+                    effective_slot,
+                    messages,
+                    usage_source=usage_source,
+                )
+                active_client = self.routerai_client
 
             context_lang_hint = user_text if user_text else "Изучи прикреплённые файлы"
             answer = self._finalize_model_answer(answer, context_lang_hint, effective_slot)
@@ -1096,6 +1220,18 @@ class LLMProvider:
             if len(self.history) > self.max_history:
                 self.history = self.history[-self.max_history:]
             self._record_compact_turn(f"{history_prefix} {user_text}", answer, source=source)
+            if active_client and str(user_text or "").strip():
+                try:
+                    recent_ctx = self.history[-6:-2] if len(self.history) > 2 else None
+                    self.memory.extract_facts_async(
+                        active_client,
+                        current_model_id,
+                        user_text,
+                        answer,
+                        recent_context=recent_ctx,
+                    )
+                except Exception:
+                    pass
             return answer
         except Exception as e:
             print(f"[LLM File Error] ({effective_slot}): {e}")
