@@ -1787,100 +1787,6 @@ class SettingsFrame(QFrame):
         self.btn_ide_bridge_copy.clicked.connect(self._copy_ide_bridge_url)
         self.card_cloud.add_widget(_make_service_cell("IDE BRIDGE (VS CODE / IDE)", "ide_bridge", "ide_bridge", self.lbl_ide_bridge_status, self.btn_ide_bridge_copy))
 
-        finops_cell = QFrame(self.card_cloud.content_widget)
-        finops_cell.setObjectName("BentoCell")
-        finops_cell.setMinimumWidth(0)
-        finops_l = QVBoxLayout(finops_cell)
-        finops_l.setContentsMargins(10, 8, 10, 8)
-        finops_l.setSpacing(6)
-
-        finops_hdr_row = QHBoxLayout()
-        finops_hdr_row.setContentsMargins(0, 0, 0, 0)
-        finops_hdr_row.setSpacing(6)
-        lbl_finops_title = QLabel("КОНТРОЛЬ РАСХОДОВ И БЮДЖЕТА (FINOPS)")
-        lbl_finops_title.setObjectName("BentoTitle")
-        lbl_finops_title.setFont(QFont(self.font_family, 8))
-        finops_hdr_row.addWidget(lbl_finops_title, 1)
-        self.lbl_finops_session = QLabel("Сессия: 0.00 ₽")
-        self.lbl_finops_session.setObjectName("BentoStatusIdle")
-        self.lbl_finops_session.setFont(QFont(self.font_family, 8))
-        finops_hdr_row.addWidget(self.lbl_finops_session)
-        finops_l.addLayout(finops_hdr_row)
-
-        self.lbl_finops_alert = QLabel("")
-        self.lbl_finops_alert.setWordWrap(True)
-        self.lbl_finops_alert.setFont(QFont(self.font_family, 8))
-        self.lbl_finops_alert.setStyleSheet(
-            "color: #ff6b6b; background-color: rgba(255, 107, 107, 0.12);"
-            " border: 1px solid rgba(255, 107, 107, 0.35); border-radius: 6px; padding: 5px 8px;"
-        )
-        self.lbl_finops_alert.hide()
-        finops_l.addWidget(self.lbl_finops_alert)
-
-        self.lbl_finops_today = QLabel("Сегодня: 0.00 ₽ · 0.0 тыс. ток. (кэш 0.0%)")
-        self.lbl_finops_today.setObjectName("BentoStatusActive")
-        self.lbl_finops_today.setWordWrap(True)
-        self.lbl_finops_today.setFont(QFont(self.font_family, 9))
-        finops_l.addWidget(self.lbl_finops_today)
-
-        self.lbl_finops_month = QLabel("За 30 дней: 0.00 ₽ · IDE Bridge: 0.00 ₽ | Акира: 0.00 ₽")
-        self.lbl_finops_month.setObjectName("BentoStatusIdle")
-        self.lbl_finops_month.setWordWrap(True)
-        self.lbl_finops_month.setFont(QFont(self.font_family, 8))
-        finops_l.addWidget(self.lbl_finops_month)
-
-        finops_limits_row = QHBoxLayout()
-        finops_limits_row.setContentsMargins(0, 2, 0, 0)
-        finops_limits_row.setSpacing(6)
-        lbl_daily_lim = QLabel("Лимит/день (₽):")
-        lbl_daily_lim.setObjectName("ToggleLabel")
-        lbl_daily_lim.setFont(QFont(self.font_family, 8))
-        finops_limits_row.addWidget(lbl_daily_lim)
-        self.input_daily_budget = QLineEdit(finops_cell)
-        self.input_daily_budget.setObjectName("ModernInput")
-        self.input_daily_budget.setFixedWidth(64)
-        self.input_daily_budget.setPlaceholderText("50")
-        finops_limits_row.addWidget(self.input_daily_budget)
-
-        lbl_ide_lim = QLabel("IDE сессия (₽):")
-        lbl_ide_lim.setObjectName("ToggleLabel")
-        lbl_ide_lim.setFont(QFont(self.font_family, 8))
-        finops_limits_row.addWidget(lbl_ide_lim)
-        self.input_ide_budget = QLineEdit(finops_cell)
-        self.input_ide_budget.setObjectName("ModernInput")
-        self.input_ide_budget.setFixedWidth(64)
-        self.input_ide_budget.setPlaceholderText("25")
-        finops_limits_row.addWidget(self.input_ide_budget)
-        finops_limits_row.addStretch(1)
-        finops_l.addLayout(finops_limits_row)
-
-        finops_btn_row = QHBoxLayout()
-        finops_btn_row.setContentsMargins(0, 2, 0, 0)
-        finops_btn_row.setSpacing(6)
-        self.btn_finops_reset_session = QPushButton("СБРОСИТЬ СЕССИЮ", finops_cell)
-        self.btn_finops_reset_session.setObjectName("BentoSecondaryBtn")
-        self.btn_finops_reset_session.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_finops_reset_session.clicked.connect(self._on_finops_reset_session_clicked)
-        finops_btn_row.addWidget(self.btn_finops_reset_session)
-
-        self.btn_finops_continue = QPushButton("ПРОДОЛЖИТЬ СЕГОДНЯ", finops_cell)
-        self.btn_finops_continue.setObjectName("BentoActionBtn")
-        self.btn_finops_continue.setProperty("compact", "true")
-        self.btn_finops_continue.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_finops_continue.clicked.connect(self._on_finops_continue_today_clicked)
-        self.btn_finops_continue.hide()
-        finops_btn_row.addWidget(self.btn_finops_continue)
-
-        self.btn_finops_refresh = QPushButton("ОБНОВИТЬ", finops_cell)
-        self.btn_finops_refresh.setObjectName("BentoSecondaryBtn")
-        self.btn_finops_refresh.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_finops_refresh.clicked.connect(self.refresh_finops_ui)
-        finops_btn_row.addWidget(self.btn_finops_refresh)
-        finops_btn_row.addStretch(1)
-        finops_l.addLayout(finops_btn_row)
-
-        self.card_cloud.add_widget(finops_cell)
-
         self.lbl_ya_status = QLabel("НЕ ПРИВЯЗАН")
         self.lbl_ya_status.setObjectName("BentoStatusIdle")
         self.btn_ya_auth = QPushButton("ВОЙТИ")
@@ -1924,6 +1830,128 @@ class SettingsFrame(QFrame):
 
         scroll_layout.addWidget(self.card_cloud)
 
+        self.card_finops = BentoCard("КОНТРОЛЬ РАСХОДОВ И БЮДЖЕТА", self.font_family, self, expanded=False)
+
+        stats_cell = QFrame(self.card_finops.content_widget)
+        stats_cell.setObjectName("BentoCell")
+        stats_cell.setMinimumWidth(0)
+        stats_l = QVBoxLayout(stats_cell)
+        stats_l.setContentsMargins(10, 8, 10, 8)
+        stats_l.setSpacing(5)
+
+        lbl_stats_hdr = QLabel("СТАТИСТИКА РАСХОДОВ И КЭША")
+        lbl_stats_hdr.setObjectName("BentoCellTitle")
+        lbl_stats_hdr.setFont(QFont(self.font_family, 8))
+        stats_l.addWidget(lbl_stats_hdr)
+
+        self.lbl_finops_alert = QLabel("")
+        self.lbl_finops_alert.setWordWrap(True)
+        self.lbl_finops_alert.setMinimumWidth(0)
+        self.lbl_finops_alert.setFont(QFont(self.font_family, 8))
+        self.lbl_finops_alert.setStyleSheet(
+            "color: #ff6b6b; background-color: rgba(255, 107, 107, 0.12);"
+            " border: 1px solid rgba(255, 107, 107, 0.35); border-radius: 6px; padding: 5px 8px;"
+        )
+        self.lbl_finops_alert.hide()
+        stats_l.addWidget(self.lbl_finops_alert)
+
+        self.lbl_finops_today = QLabel("Сегодня: 0.00 ₽ · 0.0 тыс. ток. (кэш 0.0%)")
+        self.lbl_finops_today.setObjectName("BentoStatusActive")
+        self.lbl_finops_today.setWordWrap(True)
+        self.lbl_finops_today.setMinimumWidth(0)
+        self.lbl_finops_today.setFont(QFont(self.font_family, 9))
+        stats_l.addWidget(self.lbl_finops_today)
+
+        self.lbl_finops_month = QLabel("За 30 дней: 0.00 ₽ · IDE Bridge: 0.00 ₽ | Акира: 0.00 ₽")
+        self.lbl_finops_month.setObjectName("BentoStatusIdle")
+        self.lbl_finops_month.setWordWrap(True)
+        self.lbl_finops_month.setMinimumWidth(0)
+        self.lbl_finops_month.setFont(QFont(self.font_family, 8))
+        stats_l.addWidget(self.lbl_finops_month)
+
+        self.lbl_finops_session = QLabel("Текущая сессия: 0.00 ₽ | IDE: 0.00 ₽")
+        self.lbl_finops_session.setObjectName("BentoStatusIdle")
+        self.lbl_finops_session.setWordWrap(True)
+        self.lbl_finops_session.setMinimumWidth(0)
+        self.lbl_finops_session.setFont(QFont(self.font_family, 8))
+        stats_l.addWidget(self.lbl_finops_session)
+
+        self.card_finops.add_widget(stats_cell)
+
+        limits_cell = QFrame(self.card_finops.content_widget)
+        limits_cell.setObjectName("BentoCell")
+        limits_cell.setMinimumWidth(0)
+        limits_l = QVBoxLayout(limits_cell)
+        limits_l.setContentsMargins(10, 8, 10, 8)
+        limits_l.setSpacing(6)
+
+        lbl_lim_hdr = QLabel("ЛИМИТЫ БЮДЖЕТА")
+        lbl_lim_hdr.setObjectName("BentoCellTitle")
+        lbl_lim_hdr.setFont(QFont(self.font_family, 8))
+        limits_l.addWidget(lbl_lim_hdr)
+
+        daily_row = QHBoxLayout()
+        daily_row.setContentsMargins(0, 0, 0, 0)
+        daily_row.setSpacing(8)
+        lbl_daily_lim = QLabel("Дневной лимит (₽):")
+        lbl_daily_lim.setObjectName("ToggleLabel")
+        lbl_daily_lim.setFont(QFont(self.font_family, 9))
+        daily_row.addWidget(lbl_daily_lim, 1)
+        self.input_daily_budget = QLineEdit(limits_cell)
+        self.input_daily_budget.setObjectName("SettingInput")
+        self.input_daily_budget.setFont(QFont(self.font_family, 9))
+        self.input_daily_budget.setFixedSize(78, 26)
+        self.input_daily_budget.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.input_daily_budget.setPlaceholderText("50")
+        daily_row.addWidget(self.input_daily_budget, 0)
+        limits_l.addLayout(daily_row)
+
+        ide_row = QHBoxLayout()
+        ide_row.setContentsMargins(0, 0, 0, 0)
+        ide_row.setSpacing(8)
+        lbl_ide_lim = QLabel("Лимит сессии IDE (₽):")
+        lbl_ide_lim.setObjectName("ToggleLabel")
+        lbl_ide_lim.setFont(QFont(self.font_family, 9))
+        ide_row.addWidget(lbl_ide_lim, 1)
+        self.input_ide_budget = QLineEdit(limits_cell)
+        self.input_ide_budget.setObjectName("SettingInput")
+        self.input_ide_budget.setFont(QFont(self.font_family, 9))
+        self.input_ide_budget.setFixedSize(78, 26)
+        self.input_ide_budget.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.input_ide_budget.setPlaceholderText("25")
+        ide_row.addWidget(self.input_ide_budget, 0)
+        limits_l.addLayout(ide_row)
+
+        finops_btn_row = QHBoxLayout()
+        finops_btn_row.setContentsMargins(0, 2, 0, 0)
+        finops_btn_row.setSpacing(6)
+        self.btn_finops_reset_session = QPushButton("СБРОСИТЬ СЕССИЮ", limits_cell)
+        self.btn_finops_reset_session.setObjectName("BentoSecondaryBtn")
+        self.btn_finops_reset_session.setFixedHeight(24)
+        self.btn_finops_reset_session.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_finops_reset_session.clicked.connect(self._on_finops_reset_session_clicked)
+        finops_btn_row.addWidget(self.btn_finops_reset_session, 1)
+
+        self.btn_finops_refresh = QPushButton("ОБНОВИТЬ", limits_cell)
+        self.btn_finops_refresh.setObjectName("BentoSecondaryBtn")
+        self.btn_finops_refresh.setFixedHeight(24)
+        self.btn_finops_refresh.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_finops_refresh.clicked.connect(self.refresh_finops_ui)
+        finops_btn_row.addWidget(self.btn_finops_refresh, 1)
+        limits_l.addLayout(finops_btn_row)
+
+        self.btn_finops_continue = QPushButton("ПРОДОЛЖИТЬ СЕГОДНЯ", limits_cell)
+        self.btn_finops_continue.setObjectName("BentoActionBtn")
+        self.btn_finops_continue.setProperty("compact", "true")
+        self.btn_finops_continue.setFixedHeight(26)
+        self.btn_finops_continue.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_finops_continue.clicked.connect(self._on_finops_continue_today_clicked)
+        self.btn_finops_continue.hide()
+        limits_l.addWidget(self.btn_finops_continue)
+
+        self.card_finops.add_widget(limits_cell)
+        scroll_layout.addWidget(self.card_finops)
+
         self.card_upd = BentoCard("СИСТЕМНОЕ ОБНОВЛЕНИЕ", self.font_family, self, expanded=False)
         row_upd = QHBoxLayout()
         self.lbl_current_ver = QLabel(f"v{CURRENT_VERSION}")
@@ -1962,6 +1990,7 @@ class SettingsFrame(QFrame):
             self.card_modes,
             self.card_bio,
             self.card_cloud,
+            self.card_finops,
             self.card_upd,
         ]
 
@@ -2853,6 +2882,9 @@ class SettingsFrame(QFrame):
         self.lbl_finops_today.setStyleSheet(f"color: {active_col};")
         self.lbl_finops_month.setStyleSheet(f"color: {idle_col};")
         self.lbl_finops_session.setStyleSheet(f"color: {idle_col};")
+        if hasattr(self, "card_finops"):
+            self.card_finops._sync_target_height()
+            self.card_finops._schedule_sync()
 
     def _on_finops_reset_session_clicked(self):
         try:
