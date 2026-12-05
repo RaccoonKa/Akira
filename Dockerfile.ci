@@ -20,6 +20,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libsndfile1 \
     libportaudio2 \
     libpulse0 \
+    libasound2 \
+    libva2 \
+    libva-drm2 \
+    libvlc5 \
+    vlc-plugin-base \
     libx11-6 \
     libxext6 \
     libxrender1 \
