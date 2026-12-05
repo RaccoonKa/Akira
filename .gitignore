@@ -76,8 +76,10 @@ scratch/
 # Персональные данные и токены
 personal_data/activity/
 personal_data/configs/config.json
+personal_data/configs/.secrets.json
 personal_data/configs/pairing_session.json
 personal_data/configs/user_memory.json
+logs/
 personal_data/memory/
 personal_data/user_memory.json
 personal_data/models_cache.json

@@ -20,7 +20,7 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtSvg import QSvgRenderer
 from PyQt6.QtMultimedia import QSoundEffect
-from core.utils.config import load_config, save_config, get_user_data_path, get_resource_path
+from core.utils.config import get_api_key, load_config, save_config, get_user_data_path, get_resource_path
 from core.utils.updater import CURRENT_VERSION, DownloaderThread, apply_update_and_restart
 from gui.dialogs.voice_enrollment_dialog import VoiceEnrollmentDialog
 from core.nlp.speaker_verifier import SpeakerVerifier
@@ -3214,8 +3214,8 @@ class SettingsFrame(QFrame):
         self._update_modes_status_ui()
 
         self.routerai_key = (
-            api_keys.get("routerai", "").strip()
-            or api_keys.get("openrouter", "").strip()
+            get_api_key("routerai", cfg=cfg)
+            or get_api_key("openrouter", cfg=cfg)
         )
         self._update_routerai_status_ui()
 
@@ -3225,7 +3225,7 @@ class SettingsFrame(QFrame):
             self.telegram_cloud_toggle.blockSignals(False)
         self._update_telegram_cloud_status_ui()
 
-        self.gigachat_key = api_keys.get("gigachat", "")
+        self.gigachat_key = get_api_key("gigachat", cfg=cfg)
         self._update_gigachat_status_ui()
         self.update_ide_bridge_status_ui()
         self.refresh_portrait_ui(reload_disk=True)
@@ -3242,10 +3242,10 @@ class SettingsFrame(QFrame):
             self.input_ide_budget.blockSignals(False)
         self.refresh_finops_ui()
 
-        self.yandex_music_token = api_keys.get("yandex_music_token", "")
+        self.yandex_music_token = get_api_key("yandex_music_token", cfg=cfg)
         self._update_yandex_status_ui()
 
-        self.yandex_iot_token = api_keys.get("yandex_iot_token", "")
+        self.yandex_iot_token = get_api_key("yandex_iot_token", cfg=cfg)
         self._update_yandex_iot_status_ui()
 
         self._update_spotify_status_ui()

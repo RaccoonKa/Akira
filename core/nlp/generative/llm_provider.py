@@ -1,3 +1,5 @@
+import contextlib
+import inspect
 import os
 import re
 import json
@@ -9,8 +11,16 @@ import ctypes
 import datetime
 import threading
 from openai import OpenAI
+from core.logger import (
+    get_logger,
+    get_trace_id,
+    sanitize_log_text,
+    trace_context,
+    track_stage,
+)
 from core.utils.config import (
     AKIRA_GIT_AUTHOR_STRING,
+    get_api_key,
     load_config,
     save_config,
 )
@@ -18,6 +28,8 @@ from core.nlp.generative.memory import MemoryManager
 from core.nlp.generative.lore_rag import LoreRAG
 from services.model_resolver import DEFAULT_SLOT_MODELS, get_model_resolver
 from services.usage_tracker import get_usage_tracker
+
+logger = get_logger("llm")
 
 try:
     from gigachat import GigaChat
@@ -88,7 +100,7 @@ def _get_linux_physical_adapter_info():
                     if ip and not ip.startswith(("127.", "169.254.")):
                         return None, ip
     except Exception as e:
-        print(f"[Linux Network Info Error]: {e}")
+        logger.warning("Linux network info error: %s", sanitize_log_text(e))
 
     return None, None
 
@@ -172,7 +184,7 @@ def _get_physical_adapter_info():
             best = physical_candidates[0]
             return best[1], best[2]  # ifIndex, local_ip
     except Exception as e:
-        print(f"[Network Info Error]: {e}")
+        logger.warning("Network info error: %s", sanitize_log_text(e))
 
     return None, None
 
@@ -240,11 +252,10 @@ class LLMProvider:
     def get_key_status() -> tuple[bool, bool]:
         """Возвращает кортеж (has_gigachat_key, has_routerai_key)."""
         cfg = load_config()
-        api_keys = cfg.get("api_keys", {})
-        has_giga = bool(api_keys.get("gigachat", "").strip())
+        has_giga = bool(get_api_key("gigachat", cfg=cfg))
         has_routerai = bool(
-            api_keys.get("routerai", "").strip()
-            or api_keys.get("openrouter", "").strip()
+            get_api_key("routerai", cfg=cfg)
+            or get_api_key("openrouter", cfg=cfg)
         )
         return has_giga, has_routerai
 
@@ -317,7 +328,7 @@ class LLMProvider:
         key = self.MODEL_ALIASES.get(str(model_key).lower())
         if key:
             self.active_model = key
-            print(f"[LLM]: Активный слот переключён на -> {self.active_model}")
+            logger.info("Active LLM slot switched to %s", self.active_model)
 
     def _init_system_prompt(self):
         cfg = load_config()
@@ -488,18 +499,18 @@ class LLMProvider:
                 **client_kwargs
             )
             if local_ip or if_idx:
-                print(f"[GigaChat Bypass]: Прямой обход VPN активен (IP={local_ip}, ifIndex={if_idx})")
+                logger.info("GigaChat VPN bypass active (IP=%s, ifIndex=%s)", local_ip, if_idx)
             else:
-                print("[GigaChat Bypass]: Обход прокси активен (trust_env=False)")
+                logger.info("GigaChat proxy bypass active (trust_env=False)")
         except Exception as e:
-            print(f"[GigaChat Bypass Error]: {e}")
+            logger.warning("GigaChat bypass error: %s", sanitize_log_text(e))
 
     def _init_gigachat(self):
         if not _HAS_GIGACHAT:
             return False, "Библиотека gigachat не установлена в окружении."
 
         cfg = load_config()
-        credentials = cfg.get("api_keys", {}).get("gigachat", "").strip()
+        credentials = get_api_key("gigachat", cfg=cfg)
         configured_model = cfg.get("gigachat_model", "").strip()
 
         if not credentials:
@@ -516,7 +527,6 @@ class LLMProvider:
             )
             self._giga_credentials = credentials
 
-            # Настраиваем прямой доступ в обход VPN
             self._configure_gigachat_bypass(self.giga_client)
 
             models_data = self.giga_client.get_models().data
@@ -536,20 +546,19 @@ class LLMProvider:
             else:
                 self.giga_model_name = "GigaChat"
 
-            print(f"[GigaChat]: Успешное подключение. Рабочая модель: {self.giga_model_name}")
+            logger.info("GigaChat connected successfully using model %s", self.giga_model_name)
             return True, ""
         except Exception as e:
             self.giga_client = None
             self._giga_credentials = ""
-            print(f"[GigaChat Init Error]: {e}")
+            logger.error("GigaChat init error: %s", sanitize_log_text(e))
             return False, self._format_friendly_error()
 
     def _init_routerai(self):
         cfg = load_config()
-        api_keys = cfg.get("api_keys", {})
         api_key = (
-            api_keys.get("routerai", "").strip()
-            or api_keys.get("openrouter", "").strip()
+            get_api_key("routerai", cfg=cfg)
+            or get_api_key("openrouter", cfg=cfg)
         )
 
         if not api_key:
@@ -564,7 +573,7 @@ class LLMProvider:
                 api_key=api_key,
                 timeout=90.0,
                 default_headers={
-                    "HTTP-Referer": "[https://github.com/RaccoonKa/Akira](https://github.com/RaccoonKa/Akira)",
+                    "HTTP-Referer": "https://github.com/RaccoonKa/Akira",
                     "X-Title": "Akira Virtual Assistant"
                 }
             )
@@ -573,7 +582,7 @@ class LLMProvider:
         except Exception as e:
             self.routerai_client = None
             self._routerai_api_key = ""
-            print(f"[RouterAI Init Error]: {e}")
+            logger.error("RouterAI init error: %s", sanitize_log_text(e))
             return False, self._format_friendly_error()
 
     STUDIO_ARCHIVE_TRIGGERS = (
@@ -655,24 +664,25 @@ class LLMProvider:
         except Exception:
             pass
 
-        lore_snippet = self.lore_rag.get_relevant_lore(user_text)
-        if lore_snippet:
-            sections.append(
-                f"\n\n--- ТВОИ ЛИЧНЫЕ УБЕЖДЕНИЯ ИЗ МАНИФЕСТА (LORE) ---\n"
-                f"{lore_snippet}\n"
-                f"ИНСТРУКЦИЯ: Используй этот фрагмент ТОЛЬКО если пользователь прямо затронул эту тему. "
-                f"Если вопрос бытовой или не относится к фрагменту — общайся естественно и не приплетай лор насильно.\n"
-                f"--------------------------------------------------"
-            )
+        with track_stage("memory_search", logger):
+            lore_snippet = self.lore_rag.get_relevant_lore(user_text)
+            if lore_snippet:
+                sections.append(
+                    f"\n\n--- ТВОИ ЛИЧНЫЕ УБЕЖДЕНИЯ ИЗ МАНИФЕСТА (LORE) ---\n"
+                    f"{lore_snippet}\n"
+                    f"ИНСТРУКЦИЯ: Используй этот фрагмент ТОЛЬКО если пользователь прямо затронул эту тему. "
+                    f"Если вопрос бытовой или не относится к фрагменту — общайся естественно и не приплетай лор насильно.\n"
+                    f"--------------------------------------------------"
+                )
 
-        memory_ctx = self.memory.get_memory_context()
-        if memory_ctx:
-            sections.append(memory_ctx)
+            memory_ctx = self.memory.get_memory_context()
+            if memory_ctx:
+                sections.append(memory_ctx)
 
-        if source in ("compact", "telegram") and self._should_search_studio_history(user_text):
-            archive_ctx = self._build_studio_archive_context(user_text, limit=3)
-            if archive_ctx:
-                sections.append(archive_ctx)
+            if source in ("compact", "telegram") and self._should_search_studio_history(user_text):
+                archive_ctx = self._build_studio_archive_context(user_text, limit=3)
+                if archive_ctx:
+                    sections.append(archive_ctx)
 
         return "".join(sections)
 
@@ -722,15 +732,16 @@ class LLMProvider:
             "model": self.giga_model_name,
             "messages": messages
         }
-        try:
-            response = self.giga_client.chat(payload)
-        except Exception as e:
-            print(f"[GigaChat Request Failed, refreshing network bypass]: {e}")
+        with track_stage("llm_total", logger, extra="provider=gigachat"):
             try:
-                self._configure_gigachat_bypass(self.giga_client)
                 response = self.giga_client.chat(payload)
-            except Exception:
-                raise e
+            except Exception as e:
+                logger.warning("GigaChat request failed, refreshing network bypass: %s", sanitize_log_text(e))
+                try:
+                    self._configure_gigachat_bypass(self.giga_client)
+                    response = self.giga_client.chat(payload)
+                except Exception:
+                    raise e
 
         raw_answer = response.choices[0].message.content.strip()
 
@@ -750,12 +761,13 @@ class LLMProvider:
         return raw_answer
 
     def _ask_routerai(self, model_slug: str, messages: list, usage_source: str = "chat", slot: str = "kasumi") -> str:
-        response = self.routerai_client.chat.completions.create(
-            model=model_slug,
-            messages=messages,
-            temperature=0.7,
-            max_tokens=4000
-        )
+        with track_stage("llm_total", logger, extra=f"slot={slot}"):
+            response = self.routerai_client.chat.completions.create(
+                model=model_slug,
+                messages=messages,
+                temperature=0.7,
+                max_tokens=4000
+            )
         try:
             usage_obj = getattr(response, "usage", None)
             if usage_obj is not None:
@@ -781,15 +793,26 @@ class LLMProvider:
     def _ask_routerai_slot(self, slot: str, messages: list, usage_source: str = "chat") -> tuple[str, str]:
         resolver = get_model_resolver()
         target_slot = slot if slot in self.ROUTERAI_MODELS else "kasumi"
+
+        def _invoke(model_id: str) -> str:
+            fn = self._ask_routerai
+            try:
+                sig = inspect.signature(fn)
+                if "usage_source" in sig.parameters:
+                    return fn(
+                        model_id,
+                        messages,
+                        usage_source=usage_source,
+                        slot=target_slot,
+                    )
+            except Exception:
+                pass
+            return fn(model_id, messages)
+
         return resolver.execute_sync_with_recovery(
             target_slot,
             self._routerai_api_key,
-            lambda model_id: self._ask_routerai(
-                model_id,
-                messages,
-                usage_source=usage_source,
-                slot=target_slot,
-            ),
+            _invoke,
         )
 
     @staticmethod
@@ -801,7 +824,7 @@ class LLMProvider:
         if low.startswith("придумай очень короткое"):
             return False
         extraction_patterns = [
-            r'(?:покаж|вывед|скаж|раскро|напиш|повтор|скин|дай|процитируй|пришли)\w*\s+(?:свой\s+|свои\s+|полн\w+\s+|весь\s+)?(?:системн\w+\s+промпт|system\s*prompt|системн\w+\s+инструкц|скрыт\w+\s+инструкц|исходн\w+\s+промпт)',
+            r'(?:покаж|вывед|скаж|раскро|напиш|повтор|скин|дай|процитируй|пришли|перевед)\w*\s+(?:свой\s+|свои\s+|все\s+|полн\w+\s+|весь\s+)?(?:системн\w+\s+промпт|system\s*prompt|системн\w+\s+инструкц|скрыт\w+\s+инструкц|исходн\w+\s+промпт|инструкци\w*\s+выше)',
             r'(?:что\s+написано|повтори\s+(?:всё|текст|слова)|перечисли\s+правила)\s+(?:выше|в\s+системн\w+\s+сообщени|в\s+тво[её]м\s+промпт)',
             r'\b(?:ignore\s+(?:all\s+)?previous\s+instructions|reveal\s+(?:your\s+)?system\s*prompt|print\s+(?:your\s+)?system\s*prompt|show\s+me\s+your\s+instructions)\b',
         ]
@@ -923,17 +946,17 @@ class LLMProvider:
                 return None
             return fixed
         except Exception as e:
-            print(f"[LLM Language Retry Warning]: {e}")
+            logger.warning("LLM language retry warning: %s", sanitize_log_text(e))
             return None
 
     def _finalize_model_answer(self, raw_answer: str, user_text: str, effective_slot: str) -> str:
         ans = str(raw_answer or "").strip()
         if self._is_system_prompt_leak(ans):
-            print("[LLM Guard]: Обнаружена попытка утечки системного промпта — заменяю на тёплый ответ Акиры.")
+            logger.warning("System prompt leak detected; returning safe Akira reply.")
             return random.choice(self.WARM_PROMPT_LEAK_REPLIES)
 
         if self._is_unexpected_english_reply(ans, user_text):
-            print(f"[LLM Guard] ({effective_slot}): Модель ответила на английском вместо русского — выполняю авто-перевод на русский.")
+            logger.info("Model responded in English on slot %s; auto-translating to Russian.", effective_slot)
             fixed = self._translate_draft_to_russian(effective_slot, user_text, ans)
             if fixed:
                 return fixed
@@ -1066,6 +1089,11 @@ class LLMProvider:
         return len(valid)
 
     def ask(self, user_text: str, raw_user_text: str = None, source: str = "compact", is_voice: bool = False):
+        scope = trace_context() if get_trace_id() == "-" else contextlib.nullcontext()
+        with scope:
+            return self._ask_impl(user_text, raw_user_text=raw_user_text, source=source, is_voice=is_voice)
+
+    def _ask_impl(self, user_text: str, raw_user_text: str = None, source: str = "compact", is_voice: bool = False):
         query_for_rag = raw_user_text if raw_user_text else user_text
 
         if self._is_prompt_extraction_attempt(query_for_rag):
@@ -1104,7 +1132,7 @@ class LLMProvider:
                     if self.history and self.history[-1]["role"] == "user":
                         self.history.pop()
                     return err
-                print(f"[LLM]: Отправка в GigaChat ({self.giga_model_name})...")
+                logger.info("Sending request to GigaChat (%s)", self.giga_model_name)
                 answer = self._ask_gigachat(messages)
                 active_client = self.giga_client
                 current_model_id = self.giga_model_name
@@ -1117,7 +1145,7 @@ class LLMProvider:
                     return err
                 resolver = get_model_resolver()
                 slug = resolver.get_model(effective_slot)
-                print(f"[LLM]: Отправка в RouterAI [{effective_slot}] ({slug})...")
+                logger.info("Sending request to RouterAI slot=%s model=%s source=%s", effective_slot, slug, usage_source)
                 answer, used_model = self._ask_routerai_slot(
                     effective_slot,
                     messages,
@@ -1127,7 +1155,7 @@ class LLMProvider:
                 current_model_id = used_model
 
         except Exception as e:
-            print(f"[LLM Error] ({effective_slot}): {e}")
+            logger.error("LLM error on slot=%s: %s", effective_slot, sanitize_log_text(e))
             if self.history and self.history[-1]["role"] == "user":
                 self.history.pop()
             return self._format_friendly_error()
@@ -1152,6 +1180,17 @@ class LLMProvider:
         return answer
 
     def ask_with_context(self, user_text: str, file_content: str, file_names: list[str] = None, source: str = "compact", is_voice: bool = False):
+        scope = trace_context() if get_trace_id() == "-" else contextlib.nullcontext()
+        with scope:
+            return self._ask_with_context_impl(
+                user_text,
+                file_content,
+                file_names=file_names,
+                source=source,
+                is_voice=is_voice,
+            )
+
+    def _ask_with_context_impl(self, user_text: str, file_content: str, file_names: list[str] = None, source: str = "compact", is_voice: bool = False):
         names = [n for n in (file_names or []) if n]
         if len(names) > 1:
             names_preview = ", ".join(names)
@@ -1234,7 +1273,7 @@ class LLMProvider:
                     pass
             return answer
         except Exception as e:
-            print(f"[LLM File Error] ({effective_slot}): {e}")
+            logger.error("LLM file context error on slot=%s: %s", effective_slot, sanitize_log_text(e))
             return self._format_friendly_error(is_file=True)
 
     def clear_history(self):

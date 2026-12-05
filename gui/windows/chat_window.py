@@ -11,6 +11,7 @@ import ctypes
 import struct
 import numpy as np
 import psutil
+from core.logger import generate_trace_id, trace_context
 from services.telegram.telegram_bot import TelegramBotThread
 from services.ide_bridge_server import DEFAULT_IDE_BRIDGE_PORT, IdeBridgeServer
 from PyQt6.QtWidgets import (
@@ -490,21 +491,23 @@ class AudioVisualizerWorker(QThread):
 class CommandWorker(QThread):
     result_ready = pyqtSignal(object)
 
-    def __init__(self, parser, text, audio_data=None, is_voice=False, attached_file=None, parent=None):
+    def __init__(self, parser, text, audio_data=None, is_voice=False, attached_file=None, parent=None, trace_id=None):
         super().__init__(parent)
         self.parser = parser
         self.text = text
         self.audio_data = audio_data
         self.is_voice = is_voice
         self.attached_file = attached_file
+        self.trace_id = str(trace_id or "").strip() or generate_trace_id()
 
     def run(self):
-        response = self.parser.process_command(
-            self.text,
-            audio_data=self.audio_data,
-            is_voice=self.is_voice,
-            attached_file=self.attached_file
-        )
+        with trace_context(self.trace_id):
+            response = self.parser.process_command(
+                self.text,
+                audio_data=self.audio_data,
+                is_voice=self.is_voice,
+                attached_file=self.attached_file
+            )
         self.result_ready.emit(response)
 
 
@@ -4746,9 +4749,9 @@ class MainWindow(QWidget):
 
             SystemActions.shutdown_pc("спокойной ночи")
 
-    def speak_reply(self, text, is_whisper=False):
+    def speak_reply(self, text, is_whisper=False, trace_id=None):
         if text and not getattr(self, 'is_muted', False):
-            self.tts_thread.say(text, is_whisper=is_whisper)
+            self.tts_thread.say(text, is_whisper=is_whisper, trace_id=trace_id)
 
     def on_speech_recognized(self, text, audio_data=None):
         if not self.ui_revealed or getattr(self, 'is_game_mode', False):
@@ -4772,7 +4775,15 @@ class MainWindow(QWidget):
         if hasattr(self, 'mini_window'):
             self.mini_window.mini_mic.set_processing(True)
 
-        self.voice_worker = CommandWorker(self.command_parser, text, audio_data=audio_data, is_voice=True, parent=self)
+        voice_trace_id = getattr(self.stt_thread, "last_trace_id", None) or generate_trace_id()
+        self.voice_worker = CommandWorker(
+            self.command_parser,
+            text,
+            audio_data=audio_data,
+            is_voice=True,
+            parent=self,
+            trace_id=voice_trace_id,
+        )
         self.voice_worker.result_ready.connect(self.on_voice_command_finished)
         if hasattr(self, 'right_panel'):
             self.right_panel.start_thinking(has_file=False)
@@ -4837,7 +4848,8 @@ class MainWindow(QWidget):
                         self.toggle_chat()
 
             if voice_text:
-                self.speak_reply(voice_text, is_whisper=is_whisper)
+                voice_trace_id = getattr(self.voice_worker, "trace_id", None) if hasattr(self, "voice_worker") else None
+                self.speak_reply(voice_text, is_whisper=is_whisper, trace_id=voice_trace_id)
             else:
                 self.left_panel.set_processing(False)
                 if hasattr(self, 'mini_window'):

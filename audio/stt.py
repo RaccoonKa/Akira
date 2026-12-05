@@ -8,9 +8,12 @@ import numpy as np
 import sounddevice as sd
 import vosk
 from PyQt6.QtCore import QThread, pyqtSignal
+from core.logger import generate_trace_id, get_logger, trace_context
 from core.nlp.speech.asr_corrector import ASRCorrector
 from core.utils.config import load_config, get_resource_path
 from core.system.actions import ym_manager
+
+logger = get_logger("stt")
 
 if sys.platform == "win32":
     try:
@@ -96,6 +99,7 @@ class STTThread(QThread):
         self.audio_queue = queue.Queue()
         self.manual_trigger_flag = False
         self.is_speaking = False
+        self.last_trace_id = ""
         self.corrector = None
         self.model_path = model_path if model_path else get_resource_path("optimized_models", "model_vosk")
 
@@ -359,7 +363,7 @@ class STTThread(QThread):
 
         current_mic_id, current_mic_name = self._get_default_mic_info()
         if current_mic_name:
-            print(f"[STT]: Активный микрофон: {current_mic_name}", flush=True)
+            logger.info("Active microphone: %s", current_mic_name)
 
         stream = self._open_stream()
         if stream is None:
@@ -367,6 +371,7 @@ class STTThread(QThread):
 
         active_mode = False
         active_start_time = 0.0
+        utterance_start = None
         utterance_buffer = bytearray()
         wake_signaled = False
         device_check_counter = 0
@@ -412,7 +417,7 @@ class STTThread(QThread):
                             retry_threshold = 15
                             current_mic_id = new_mic_id
                             current_mic_name = new_mic_name
-                            print(f"[STT]: Микрофон переключен на: {current_mic_name}", flush=True)
+                            logger.info("Microphone switched to: %s", current_mic_name)
                         else:
                             retry_threshold = min(75, retry_threshold * 2)
 
@@ -459,12 +464,16 @@ class STTThread(QThread):
                 except queue.Empty:
                     continue
 
+                if not utterance_buffer:
+                    utterance_start = time.perf_counter()
                 utterance_buffer.extend(data)
 
                 if recognizer.AcceptWaveform(data):
                     result = json.loads(recognizer.Result())
                     text = result.get("text", "").strip()
                     phrase_audio = bytes(utterance_buffer)
+                    stt_ms = (time.perf_counter() - utterance_start) * 1000.0 if utterance_start else 0.0
+                    utterance_start = None
                     utterance_buffer.clear()
                     wake_signaled = False
 
@@ -477,6 +486,10 @@ class STTThread(QThread):
                         is_alarm_ringing = main_win.command_parser.reminder_manager.is_ringing
 
                     if is_alarm_ringing:
+                        tid = generate_trace_id()
+                        self.last_trace_id = tid
+                        with trace_context(tid):
+                            logger.info("stage=stt duration_ms=%.2f mode=alarm", stt_ms)
                         self.text_recognized.emit(text, phrase_audio)
                         continue
 
@@ -496,6 +509,10 @@ class STTThread(QThread):
 
                             ym_manager.duck()
                             command = self._smart_correct(raw_command)
+                            tid = generate_trace_id()
+                            self.last_trace_id = tid
+                            with trace_context(tid):
+                                logger.info("stage=stt duration_ms=%.2f mode=wake", stt_ms)
                             self.text_recognized.emit(command, phrase_audio)
                             active_mode = False
                             self.listening_state_changed.emit(False)
@@ -513,6 +530,10 @@ class STTThread(QThread):
                             continue
 
                         command = self._smart_correct(text)
+                        tid = generate_trace_id()
+                        self.last_trace_id = tid
+                        with trace_context(tid):
+                            logger.info("stage=stt duration_ms=%.2f mode=followup", stt_ms)
                         self.text_recognized.emit(command, phrase_audio)
                         active_mode = False
                         self.listening_state_changed.emit(False)

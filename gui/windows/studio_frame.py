@@ -19,7 +19,8 @@ from PyQt6.QtGui import (
     QTextCursor, QGuiApplication, QImage
 )
 from PyQt6.QtSvg import QSvgRenderer
-from core.utils.config import get_resource_path, load_config
+from core.logger import generate_trace_id, trace_context
+from core.utils.config import get_api_key, get_resource_path, load_config
 from gui.styles import get_main_style
 from gui.ui_helpers import open_file_dialog, open_files_dialog, save_file_dialog
 from core.utils.attachments import (
@@ -162,24 +163,20 @@ STUDIO_NEW_CHAT_PHRASES = [
 
 
 def _has_routerai_key() -> bool:
-    """Проверяет наличие активного ключа RouterAI или OpenRouter в config.json."""
     try:
         cfg = load_config()
-        api_keys = cfg.get("api_keys", {})
         return bool(
-            api_keys.get("routerai", "").strip()
-            or api_keys.get("openrouter", "").strip()
+            get_api_key("routerai", cfg=cfg)
+            or get_api_key("openrouter", cfg=cfg)
         )
     except Exception:
         return False
 
 
 def _get_available_studio_models() -> list[tuple[str, str]]:
-    """Возвращает доступные слоты моделей в зависимости от настроенных ключей."""
     try:
         cfg = load_config()
-        api_keys = cfg.get("api_keys", {})
-        has_giga = bool(api_keys.get("gigachat", "").strip())
+        has_giga = bool(get_api_key("gigachat", cfg=cfg))
         has_routerai = _has_routerai_key()
     except Exception:
         has_giga, has_routerai = True, False
@@ -408,27 +405,29 @@ class MessageRail(QWidget):
 class StudioWorker(QThread):
     result_ready = pyqtSignal(object)
 
-    def __init__(self, parser, text, attached_file=None, model="hikari", parent=None):
+    def __init__(self, parser, text, attached_file=None, model="hikari", parent=None, trace_id=None):
         super().__init__(parent)
         self.parser = parser
         self.text = text
         self.attached_file = attached_file
         self.model = model
+        self.trace_id = str(trace_id or "").strip() or generate_trace_id()
 
     def run(self):
-        if hasattr(self.parser, 'llm') and hasattr(self.parser.llm, 'set_model'):
-            try:
-                self.parser.llm.set_model(self.model)
-            except Exception:
-                pass
+        with trace_context(self.trace_id):
+            if hasattr(self.parser, 'llm') and hasattr(self.parser.llm, 'set_model'):
+                try:
+                    self.parser.llm.set_model(self.model)
+                except Exception:
+                    pass
 
-        response = self.parser.process_command(
-            self.text,
-            is_voice=False,
-            attached_file=self.attached_file,
-            source="studio"
-        )
-        self.result_ready.emit(response)
+            response = self.parser.process_command(
+                self.text,
+                is_voice=False,
+                attached_file=self.attached_file,
+                source="studio"
+            )
+            self.result_ready.emit(response)
 
 
 class StudioTitleWorker(QThread):
