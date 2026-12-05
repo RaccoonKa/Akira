@@ -183,12 +183,21 @@ if "core.nlp.asr_corrector" not in sys.modules:
     sys.modules['core.nlp.asr_corrector'] = _dummy_asr_mod
 
 # Логирование критических ошибок запуска в crash.log и нативное диалоговое окно ошибки
+def _get_main_logger():
+    try:
+        from core.logger import get_logger
+        return get_logger("akira.main")
+    except Exception:
+        return None
+
+
 def _global_exception_handler(exc_type, exc_value, exc_traceback):
     if issubclass(exc_type, KeyboardInterrupt):
         sys.__excepthook__(exc_type, exc_value, exc_traceback)
         return
     import traceback
     err_text = "".join(traceback.format_exception(exc_type, exc_value, exc_traceback))
+    startup_logger = _get_main_logger()
     try:
         from datetime import datetime
         from core.utils.platform_utils import get_default_user_data_dir
@@ -196,14 +205,18 @@ def _global_exception_handler(exc_type, exc_value, exc_traceback):
         os.makedirs(os.path.dirname(crash_log_path), exist_ok=True)
         with open(crash_log_path, "a", encoding="utf-8") as f:
             f.write(f"\n[{datetime.now()}] CRITICAL STARTUP ERROR:\n{err_text}\n")
-    except Exception:
-        pass
+    except Exception as log_exc:
+        if startup_logger is not None:
+            startup_logger.warning("Failed to write crash.log: %s", log_exc)
+        else:
+            print(f"[CrashLog Warning]: {log_exc}", file=sys.stderr)
     if sys.platform == "win32":
         try:
             import ctypes
             ctypes.windll.user32.MessageBoxW(0, f"Ошибка запуска Akira:\n\n{err_text[:1200]}", "Akira Error", 0x10)
-        except Exception:
-            pass
+        except Exception as mb_exc:
+            if startup_logger is not None:
+                startup_logger.debug("Win32 MessageBox fallback failed: %s", mb_exc)
     else:
         shown = False
         try:
@@ -211,8 +224,9 @@ def _global_exception_handler(exc_type, exc_value, exc_traceback):
             if QApplication.instance() is not None:
                 QMessageBox.critical(None, "Akira Error", f"Ошибка запуска Akira:\n\n{err_text[:1200]}")
                 shown = True
-        except Exception:
-            pass
+        except Exception as qt_err:
+            if startup_logger is not None:
+                startup_logger.debug("Qt crash dialog unavailable: %s", qt_err)
         if not shown:
             try:
                 import shutil
@@ -229,8 +243,9 @@ def _global_exception_handler(exc_type, exc_value, exc_traceback):
                         [kdialog_exe, "--error", f"Ошибка запуска Akira:\n\n{err_text[:800]}", "--title", "Akira Error"],
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                     )
-            except Exception:
-                pass
+            except Exception as popup_exc:
+                if startup_logger is not None:
+                    startup_logger.debug("Linux crash popup unavailable: %s", popup_exc)
     sys.__excepthook__(exc_type, exc_value, exc_traceback)
 
 sys.excepthook = _global_exception_handler
@@ -250,18 +265,26 @@ except ImportError:
 
 os.environ["QT_LOGGING_RULES"] = "qt.qpa.window=false"
 
+logger = _get_main_logger()
+
 from PyQt6.QtCore import qInstallMessageHandler, QtMsgType
 
 def _qt_message_handler(msg_type, context, message):
-    # Подавляем диагностические сообщения завершения QThreadStorage
     if "QThreadStorage" in message:
         return
     if "qt.qpa" in getattr(context, "category", ""):
         return
+    log = logger or _get_main_logger()
     if msg_type == QtMsgType.QtFatalMsg:
-        print(f"[Qt Fatal]: {message}", file=sys.stderr)
+        if log is not None:
+            log.critical("[Qt Fatal]: %s", message)
+        else:
+            print(f"[Qt Fatal]: {message}", file=sys.stderr)
     elif msg_type == QtMsgType.QtCriticalMsg:
-        print(f"[Qt Critical]: {message}", file=sys.stderr)
+        if log is not None:
+            log.error("[Qt Critical]: %s", message)
+        else:
+            print(f"[Qt Critical]: {message}", file=sys.stderr)
 
 qInstallMessageHandler(_qt_message_handler)
 
@@ -346,8 +369,9 @@ def apply_native_linux_icon(win_id: int, icon_path: str):
             disp.sync()
         finally:
             disp.close()
-    except Exception:
-        pass
+    except Exception as exc:
+        if logger is not None:
+            logger.debug("Linux X11 native icon skipped: %s", exc)
 
 
 def apply_native_windows_icon(hwnd, icon_path):
@@ -404,8 +428,9 @@ def _check_linux_qt_x11_prereqs():
         from core.utils.platform_utils import is_wayland
         if is_wayland():
             return
-    except Exception:
-        pass
+    except Exception as exc:
+        if logger is not None:
+            logger.debug("Wayland probe skipped in X11 prereq check: %s", exc)
 
     try:
         ctypes.CDLL("libxcb-cursor.so.0")
@@ -415,7 +440,10 @@ def _check_linux_qt_x11_prereqs():
             "Установите её в терминале Linux Mint / Ubuntu командой:\n"
             "sudo apt update && sudo apt install -y libxcb-cursor0 vlc libvlc5 xdotool scrot"
         )
-        print(f"[Startup Error]: {msg}", file=sys.stderr, flush=True)
+        if logger is not None:
+            logger.critical("[Startup Error]: %s", msg)
+        else:
+            print(f"[Startup Error]: {msg}", file=sys.stderr, flush=True)
         try:
             import shutil
             import subprocess
@@ -425,8 +453,9 @@ def _check_linux_qt_x11_prereqs():
                 subprocess.Popen([zenity_exe, "--error", "--title=Akira — не хватает пакетов", f"--text={msg}"])
             elif kdialog_exe:
                 subprocess.Popen([kdialog_exe, "--error", msg, "--title", "Akira — не хватает пакетов"])
-        except Exception:
-            pass
+        except Exception as popup_exc:
+            if logger is not None:
+                logger.debug("Linux missing-package dialog unavailable: %s", popup_exc)
         sys.exit(1)
 
 
@@ -435,8 +464,9 @@ def main():
         myappid = 'svetozar.akira.voiceassistant.5.2.0'
         try:
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(myappid)
-        except Exception:
-            pass
+        except Exception as exc:
+            if logger is not None:
+                logger.debug("Win32 SetCurrentProcessExplicitAppUserModelID skipped: %s", exc)
     else:
         _sanitize_linux_qt_env()
         _check_linux_qt_x11_prereqs()
