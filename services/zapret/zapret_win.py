@@ -3,7 +3,10 @@ import time
 import psutil
 import ctypes
 import re
+from core.logger import get_logger
 from core.utils.config import load_config
+
+logger = get_logger("zapret_win")
 
 
 class ZapretManager:
@@ -74,7 +77,8 @@ class ZapretManager:
                         parent = os.path.dirname(root)
                         if any(os.path.exists(os.path.join(parent, s)) for s in self.STRATEGIES):
                             return parent
-            except Exception:
+            except Exception as e:
+                logger.debug("Zapret dir walk skipped (%s): %s", s_dir, e)
                 continue
 
         return None
@@ -86,7 +90,8 @@ class ZapretManager:
                 with open(bat_path, "r", encoding=enc) as f:
                     content = f.read()
                 break
-            except Exception:
+            except Exception as e:
+                logger.debug("Zapret bat read failed (%s): %s", enc, e)
                 continue
 
         if not content:
@@ -119,7 +124,8 @@ class ZapretManager:
             with open(silent_bat_path, "w", encoding="cp1251", errors="ignore") as f:
                 f.write("\n".join(cleaned))
             return silent_bat_path
-        except Exception:
+        except Exception as e:
+            logger.warning("Failed to write silent zapret bat, using original: %s", e)
             return bat_path
 
     def get_strategies_menu(self):
@@ -170,6 +176,7 @@ class ZapretManager:
                 0
             )
         except Exception as e:
+            logger.warning("Zapret ShellExecute launch failed: %s", e)
             return f"Ошибка при запуске: {e}"
 
         for _ in range(15):

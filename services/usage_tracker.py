@@ -7,9 +7,11 @@ import threading
 import time
 from typing import Any, Callable
 
-from core.logger import get_trace_id
+from core.logger import get_logger, get_trace_id
 from core.utils.config import get_user_data_path, load_config
 from core.utils.platform_utils import get_default_user_data_dir
+
+logger = get_logger("usage_tracker")
 
 DEFAULT_DAILY_BUDGET_LIMIT_RUB = 50.0
 DEFAULT_IDE_SESSION_LIMIT_RUB = 25.0
@@ -535,8 +537,8 @@ class UsageTracker:
         for cb in callbacks:
             try:
                 cb(reason)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Budget alert callback failed: %s", exc)
 
     @staticmethod
     def get_budget_limits(cfg: dict | None = None) -> tuple[float, float]:

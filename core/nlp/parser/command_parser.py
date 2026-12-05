@@ -206,7 +206,8 @@ class CommandParser:
             is_noise_whisper = (zcr > 0.20 and peak < 12000)
 
             return bool(is_ratio_whisper or is_noise_whisper)
-        except Exception:
+        except Exception as exc:
+            logger.debug("Whisper acoustic detection skipped: %s", exc)
             return False
 
     def get_emotion(self, text):
@@ -1468,8 +1469,8 @@ class CommandParser:
                     alt_title = re.sub(r'[\'\"«»\.]', '', alt_title).strip()
                     if alt_title and alt_title.lower() != target_movie.lower():
                         results = search_torrents(alt_title, limit=4, is_series=is_series_request)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Alternative movie title torrent search failed: %s", exc)
 
             if not results:
                 ans = f"Не нашла раздач по запросу «{target_movie}»."

@@ -42,8 +42,8 @@ class LoreRAG:
             self.models_dir = get_user_data_path("models", "lore_rag")
             try:
                 os.makedirs(self.models_dir, exist_ok=True)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("[LoreRAG Dir Error]: %s", e)
 
         embeddings_dir = get_user_data_path("embeddings")
         os.makedirs(embeddings_dir, exist_ok=True)
@@ -53,8 +53,8 @@ class LoreRAG:
         if os.path.exists(old_cache) and not os.path.exists(self.cache_path):
             try:
                 shutil.move(old_cache, self.cache_path)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("[LoreRAG Cache Move Warning]: %s", e)
         self.chunks = []
         self.chunk_titles = []
         self.embeddings = None
@@ -146,14 +146,14 @@ class LoreRAG:
     def _parse_bible(self):
         """Разбивает манифест на компактные подразделы (#####) для точного поиска."""
         if not os.path.exists(self.bible_path):
-            print(f"[LoreRAG Warning]: Файл манифеста не найден по пути: {self.bible_path}")
+            logger.warning("[LoreRAG Warning]: Файл манифеста не найден по пути: %s", self.bible_path)
             return []
 
         try:
             with open(self.bible_path, "r", encoding="utf-8") as f:
                 content = f.read().strip()
         except Exception as e:
-            print(f"[LoreRAG Error]: Ошибка чтения манифеста: {e}")
+            logger.error("[LoreRAG Error]: Ошибка чтения манифеста: %s", e)
             return []
 
         raw_sections = re.split(r'(?=^#{3,5}\s+)', content, flags=re.MULTILINE)
@@ -197,10 +197,10 @@ class LoreRAG:
 
                 if cached_mtime >= bible_mtime and cached_vectors is not None and len(cached_vectors) == len(self.chunks):
                     self.embeddings = cached_vectors
-                    print(f"[LoreRAG]: Загружен кэш эмбеддингов ({len(self.chunks)} разделов)")
+                    logger.info("[LoreRAG]: Загружен кэш эмбеддингов (%s разделов)", len(self.chunks))
                     return
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("[LoreRAG Cache Read Warning]: %s", e)
 
         self._build_embeddings(bible_mtime)
 
@@ -209,7 +209,7 @@ class LoreRAG:
         if self.model is None:
             return
 
-        print(f"[LoreRAG]: Вычисление ONNX-эмбеддингов для {len(self.chunks)} разделов...")
+        logger.info("[LoreRAG]: Вычисление ONNX-эмбеддингов для %s разделов...", len(self.chunks))
         try:
             vectors_gen = self.model.embed(self.chunks)
             vectors_list = list(vectors_gen)
@@ -217,9 +217,9 @@ class LoreRAG:
 
             os.makedirs(os.path.dirname(self.cache_path), exist_ok=True)
             np.savez_compressed(self.cache_path, vectors=self.embeddings, mtime=bible_mtime)
-            print("[LoreRAG]: Эмбеддинги успешно сохранены в локальный кэш.")
+            logger.info("[LoreRAG]: Эмбеддинги успешно сохранены в локальный кэш.")
         except Exception as e:
-            print(f"[LoreRAG Build Warning]: {e}")
+            logger.warning("[LoreRAG Build Warning]: %s", e)
             self.embeddings = None
 
     # Базовый набор стоп-слов, которые не должны влиять на поиск по лору

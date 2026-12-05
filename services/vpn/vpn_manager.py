@@ -3,7 +3,10 @@ import sys
 import re
 import shutil
 import psutil
+from core.logger import get_logger
 from core.utils.config import load_config, save_config
+
+logger = get_logger("vpn_manager")
 from services.vpn.adapters.core_adapter import CoreAdapter
 from services.vpn.adapters.gui_adapter import GuiAdapter
 
@@ -96,22 +99,22 @@ class VpnManager:
         try:
             if self.gui._find_browsec_target() or self.is_process_running(browsec_procs):
                 installed.append("browsec")
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Browsec VPN detection skipped: %s", e)
 
         # 2. Sota
         try:
             if self.gui._find_sota_target() or self.is_process_running(sota_procs):
                 installed.append("sota")
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Sota VPN detection skipped: %s", e)
 
         # 3. Happ
         try:
             if self.gui._find_happ_target() or self.is_process_running(happ_procs):
                 installed.append("happ")
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Happ VPN detection skipped: %s", e)
 
         if is_win:
             # 4. V2Ray / Xray (только Windows)
@@ -121,8 +124,8 @@ class VpnManager:
                         or shutil.which("xray.exe")
                         or self.is_process_running(["v2ray.exe", "xray.exe"])):
                     installed.append("v2ray")
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("V2Ray VPN detection skipped: %s", e)
 
             # 5. WireGuard (только Windows)
             try:
@@ -132,8 +135,8 @@ class VpnManager:
                         or shutil.which("wireguard.exe")
                         or self.is_process_running(["wireguard.exe"])):
                     installed.append("wireguard")
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("WireGuard VPN detection skipped: %s", e)
 
         return installed
 
@@ -175,7 +178,7 @@ class VpnManager:
         try:
             save_config(cfg)
         except Exception as e:
-            print(f"[VpnManager Save Error]: {e}")
+            logger.error("[VpnManager Save Error]: %s", e)
 
     def parse_vpn_name(self, text: str) -> str:
         text_low = text.lower().strip()

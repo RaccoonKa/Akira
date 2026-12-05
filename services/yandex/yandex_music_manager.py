@@ -12,7 +12,10 @@ import xml.etree.ElementTree as ET
 from collections import deque
 import requests
 import webbrowser
+from core.logger import get_logger
 from core.utils.config import load_config
+
+logger = get_logger("yandex_music")
 
 if sys.platform == "win32":
     vlc_paths = [
@@ -23,8 +26,8 @@ if sys.platform == "win32":
         if os.path.exists(p):
             try:
                 os.add_dll_directory(p)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("add_dll_directory skipped (%s): %s", p, e)
             os.environ["PATH"] = p + os.pathsep + os.environ.get("PATH", "")
             plugins_dir = os.path.join(p, "plugins")
             if os.path.exists(plugins_dir):
@@ -40,7 +43,8 @@ else:
 try:
     import vlc
     HAS_VLC = True
-except Exception:
+except Exception as e:
+    logger.debug("python-vlc initial import unavailable: %s", e)
     vlc = None
     HAS_VLC = False
 
@@ -80,7 +84,8 @@ class YandexMusicManager:
                 import vlc as _vlc
                 vlc = _vlc
                 HAS_VLC = True
-            except Exception:
+            except Exception as e:
+                logger.debug("python-vlc reinit import unavailable: %s", e)
                 HAS_VLC = False
 
         if not HAS_VLC or vlc is None:
@@ -95,8 +100,8 @@ class YandexMusicManager:
                 if p is not None:
                     try:
                         p.stop()
-                    except Exception:
-                        pass
+                    except Exception as stop_err:
+                        logger.debug("Old VLC player stop skipped: %s", stop_err)
 
             self.vlc_instance = vlc.Instance(*self._build_vlc_args())
             if not self.vlc_instance:
@@ -114,7 +119,7 @@ class YandexMusicManager:
                 return True
             return False
         except Exception as e:
-            print(f"[YandexMusic Init VLC Warning]: {e}")
+            logger.warning("[YandexMusic Init VLC Warning]: %s", e)
             self.vlc_instance = None
             self.player = None
             self._standby_player = None
@@ -179,7 +184,7 @@ class YandexMusicManager:
             self.client = Client(token).init()
             return True
         except Exception as e:
-            print(f"[YandexMusic Init Error]: {e}")
+            logger.error("[YandexMusic Init Error]: %s", e)
             return False
 
     def _get_direct_stream_url(self, track):
@@ -207,7 +212,7 @@ class YandexMusicManager:
                             return direct
                     except Exception as e:
                         if attempt == 1:
-                            print(f"[YandexMusic get_direct_link Warning]: {e}")
+                            logger.warning("[YandexMusic get_direct_link Warning]: %s", e)
                         else:
                             time.sleep(0.2)
 
@@ -234,11 +239,11 @@ class YandexMusicManager:
                                 return f"https://{host}/get-mp3/{md5_hash}/{ts}{path}"
                     except Exception as e:
                         if attempt == 1:
-                            print(f"[YandexMusic Stream Fetch Retry Error]: {e}")
+                            logger.warning("[YandexMusic Stream Fetch Retry Error]: %s", e)
                         else:
                             time.sleep(0.2)
         except Exception as e:
-            print(f"[YandexMusic Stream Error]: {e}")
+            logger.error("[YandexMusic Stream Error]: %s", e)
         return None
 
     def _effective_volume(self, base_volume: int | None = None) -> int:
@@ -253,7 +258,8 @@ class YandexMusicManager:
             return False
         try:
             return isinstance(player.get_state(), vlc.State)
-        except Exception:
+        except Exception as e:
+            logger.debug("VLC player state check failed: %s", e)
             return False
 
     def _can_crossfade(self, old_player, standby_player) -> bool:
@@ -264,7 +270,8 @@ class YandexMusicManager:
         try:
             state = old_player.get_state()
             return state in (vlc.State.Playing, vlc.State.Buffering)
-        except Exception:
+        except Exception as e:
+            logger.debug("VLC crossfade state check failed: %s", e)
             return False
 
     @staticmethod
@@ -328,8 +335,8 @@ class YandexMusicManager:
                         hold_deadline = time.perf_counter() + 0.45
                     elif time.perf_counter() >= hold_deadline:
                         break
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Single-deck audio poll exception: %s", e)
             time.sleep(0.025)
         self.is_transitioning = False
         return True
@@ -356,13 +363,13 @@ class YandexMusicManager:
         try:
             if not player.audio_get_mute():
                 player.audio_set_mute(True)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("VLC mute clamp skipped: %s", e)
         try:
             if player.audio_get_volume() != 0:
                 player.audio_set_volume(0)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("VLC zero volume clamp skipped: %s", e)
 
     def _crossfade_to_track(
         self,
@@ -381,14 +388,14 @@ class YandexMusicManager:
                 return False
             try:
                 new_player.stop()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Standby pre-play stop skipped: %s", e)
             media = self.vlc_instance.media_new(stream_url)
             new_player.set_media(media)
             try:
                 new_player.audio_set_mute(True)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Standby pre-play mute skipped: %s", e)
             new_player.audio_set_volume(0)
             new_player.play()
 
@@ -404,8 +411,8 @@ class YandexMusicManager:
                         try:
                             new_player.stop()
                             new_player.audio_set_mute(False)
-                        except Exception:
-                            pass
+                        except Exception as e:
+                            logger.debug("Cancelled crossfade cleanup skipped: %s", e)
                     if my_seq == self._play_seq:
                         self.is_transitioning = False
                 return False
@@ -421,7 +428,8 @@ class YandexMusicManager:
                         time.sleep(0.008)
                     started_ok = True
                     break
-            except Exception:
+            except Exception as e:
+                logger.debug("Crossfade start wait error: %s", e)
                 break
             time.sleep(0.008)
 
@@ -431,8 +439,8 @@ class YandexMusicManager:
                     try:
                         new_player.stop()
                         new_player.audio_set_mute(False)
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        logger.debug("Failed crossfade standby reset skipped: %s", e)
             return self._play_single_deck(track, stream_url, my_seq)
 
         # Подстраиваем длительность кроссфейда под фактический остаток старого трека
@@ -441,7 +449,8 @@ class YandexMusicManager:
         try:
             old_state = old_player.get_state()
             old_still_active = old_state not in (vlc.State.Ended, vlc.State.Stopped, vlc.State.Error)
-        except Exception:
+        except Exception as e:
+            logger.debug("Old player state probe failed: %s", e)
             old_still_active = False
 
         if is_auto:
@@ -456,8 +465,8 @@ class YandexMusicManager:
                         actual_fade = min(actual_fade, 1.2)
                 elif not old_still_active:
                     actual_fade = min(actual_fade, 1.2)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Crossfade remaining length probe failed: %s", e)
 
         with self._play_lock:
             if my_seq != self._play_seq or self.stop_watcher:
@@ -465,15 +474,16 @@ class YandexMusicManager:
                     try:
                         new_player.stop()
                         new_player.audio_set_mute(False)
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        logger.debug("Interrupted crossfade cleanup skipped: %s", e)
                 if my_seq == self._play_seq:
                     self.is_transitioning = False
                 return False
 
             try:
                 old_start_raw = int(old_player.audio_get_volume())
-            except Exception:
+            except Exception as e:
+                logger.debug("Old player volume probe failed: %s", e)
                 old_start_raw = self._effective_volume()
             old_start_vol = old_start_raw if old_start_raw > 0 else self._effective_volume()
 
@@ -488,8 +498,8 @@ class YandexMusicManager:
                 new_player.audio_set_volume(0)
                 new_player.audio_set_mute(False)
                 new_player.audio_set_volume(0)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("New player initial unmute skipped: %s", e)
 
         step_dt = 0.04
         steps = max(10, int(round(actual_fade / step_dt)))
@@ -500,8 +510,8 @@ class YandexMusicManager:
             try:
                 if new_player.get_state() == vlc.State.Paused:
                     break
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Crossfade pause check skipped: %s", e)
 
             progress = idx / steps
             desired_target = float(self._effective_volume())
@@ -523,14 +533,14 @@ class YandexMusicManager:
                 if new_player.audio_get_mute():
                     new_player.audio_set_mute(False)
                 new_player.audio_set_volume(in_vol)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Crossfade fade-in volume update skipped: %s", e)
 
             try:
                 if old_player.get_state() not in (vlc.State.Ended, vlc.State.Stopped, vlc.State.Error):
                     old_player.audio_set_volume(out_vol)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Crossfade fade-out volume update skipped: %s", e)
 
             time.sleep(step_dt)
 
@@ -539,15 +549,15 @@ class YandexMusicManager:
                 try:
                     new_player.audio_set_mute(False)
                     new_player.audio_set_volume(self._effective_volume())
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug("Crossfade final volume restore skipped: %s", e)
                 if old_player is not self.player:
                     try:
                         old_player.audio_set_volume(0)
                         old_player.stop()
                         old_player.audio_set_mute(False)
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        logger.debug("Old standby stop after crossfade skipped: %s", e)
                 self.is_fading = False
         return True
 
@@ -591,7 +601,7 @@ class YandexMusicManager:
 
             return self._play_single_deck(track, stream_url, my_seq)
         except Exception as e:
-            print(f"[YandexMusic Play Error]: {e}")
+            logger.error("[YandexMusic Play Error]: %s", e)
             self.is_transitioning = False
             self.is_fading = False
             return False
@@ -625,8 +635,8 @@ class YandexMusicManager:
                 vlc_dir = os.path.dirname(vlc_exe)
                 try:
                     os.add_dll_directory(vlc_dir)
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug("VLC runtime add_dll_directory skipped (%s): %s", vlc_dir, e)
                 os.environ["PATH"] = vlc_dir + os.pathsep + os.environ.get("PATH", "")
                 plugins_dir = os.path.join(vlc_dir, "plugins")
                 if os.path.exists(plugins_dir):
@@ -683,8 +693,8 @@ class YandexMusicManager:
             if batch_id:
                 kwargs["batch_id"] = batch_id
             self.client.rotor_station_feedback(station, event_type, **kwargs)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("YandexMusic rotor feedback skipped (%s): %s", event_type, e)
 
     def _fetch_wave_tracks(self, station: str = "user:onyourwave", queue_track_id: str | None = None) -> list:
         raw_items = []
@@ -711,7 +721,7 @@ class YandexMusicManager:
                             cur_queue = last_id
                             continue
             except Exception as e:
-                print(f"[YandexMusic Rotor Station Warning]: {e}")
+                logger.warning("[YandexMusic Rotor Station Warning]: %s", e)
                 break
 
         if raw_items:
@@ -730,7 +740,7 @@ class YandexMusicManager:
                     random.shuffle(filtered_likes)
                     return filtered_likes
         except Exception as e:
-            print(f"[YandexMusic Likes Warning]: {e}")
+            logger.warning("[YandexMusic Likes Warning]: %s", e)
 
         # 3. Fallback на популярные треки чарта
         try:
@@ -742,7 +752,7 @@ class YandexMusicManager:
                     random.shuffle(filtered_chart)
                     return filtered_chart
         except Exception as e:
-            print(f"[YandexMusic Chart Warning]: {e}")
+            logger.warning("[YandexMusic Chart Warning]: %s", e)
 
         return []
 
@@ -798,7 +808,7 @@ class YandexMusicManager:
                 else:
                     self.is_transitioning = False
             except Exception as e:
-                print(f"[YandexMusic Play Error]: {e}")
+                logger.error("[YandexMusic Play Error]: %s", e)
                 self.is_transitioning = False
 
         threading.Thread(target=_async_play, daemon=True).start()
@@ -829,8 +839,8 @@ class YandexMusicManager:
                 try:
                     if self._standby_player.audio_get_volume() > target:
                         self._standby_player.audio_set_volume(target)
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug("Standby duck volume adjustment skipped: %s", e)
         else:
             self._duck_factor = min(self._duck_factor, factor)
             target = self._effective_volume()
@@ -858,13 +868,14 @@ class YandexMusicManager:
 
             try:
                 cur_vol = max(0, int(player.audio_get_volume()))
-            except Exception:
+            except Exception as e:
+                logger.debug("Unduck volume read skipped: %s", e)
                 cur_vol = 0
             if cur_vol >= restore_vol or restore_vol <= 0:
                 try:
                     player.audio_set_volume(restore_vol)
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug("Direct unduck volume restore skipped: %s", e)
                 return
 
             def _smooth_restore():
@@ -879,13 +890,15 @@ class YandexMusicManager:
                             break
                         if st in (vlc.State.Stopped, vlc.State.Ended, vlc.State.Error):
                             return
-                    except Exception:
+                    except Exception as e:
+                        logger.debug("Smooth restore state wait failed: %s", e)
                         return
                     time.sleep(0.04)
 
                 try:
                     start_v = int(player.audio_get_volume())
-                except Exception:
+                except Exception as e:
+                    logger.debug("Smooth restore initial volume probe failed: %s", e)
                     start_v = -1
                 base_v = cur_vol if start_v < 0 else max(0, min(restore_vol, start_v))
 
@@ -902,7 +915,8 @@ class YandexMusicManager:
                         player.audio_set_mute(False)
                         v = int(round(base_v + (restore_vol - base_v) * (idx / steps)))
                         player.audio_set_volume(v)
-                    except Exception:
+                    except Exception as e:
+                        logger.debug("Smooth restore step failed: %s", e)
                         return
                     time.sleep(0.035)
 
@@ -942,7 +956,7 @@ class YandexMusicManager:
 
                 self._start_first_playable_track(track_items)
             except Exception as e:
-                print(f"[YandexMusic Wave Error]: {e}")
+                logger.error("[YandexMusic Wave Error]: %s", e)
                 self.is_transitioning = False
 
         threading.Thread(target=_async_wave, daemon=True).start()
@@ -968,7 +982,7 @@ class YandexMusicManager:
             raw_likes = list(likes.tracks) if likes and hasattr(likes, "tracks") else (list(likes) if likes else [])
             tracks = self._resolve_playlist_tracks(raw_likes)
         except Exception as e:
-            print(f"[YandexMusic Favorites Error]: {e}")
+            logger.error("[YandexMusic Favorites Error]: %s", e)
             return "Не удалось загрузить твой плейлист «Мне нравится» из Яндекс Музыки."
 
         if not tracks:
@@ -985,7 +999,7 @@ class YandexMusicManager:
             try:
                 self._start_first_playable_track(chosen)
             except Exception as e:
-                print(f"[YandexMusic Favorites Play Error]: {e}")
+                logger.error("[YandexMusic Favorites Play Error]: %s", e)
                 self.is_transitioning = False
 
         threading.Thread(target=_async_fav, daemon=True).start()
@@ -1020,7 +1034,7 @@ class YandexMusicManager:
                     best_score = score
                     best_pl = pl
         except Exception as e:
-            print(f"[YandexMusic User Playlists Warning]: {e}")
+            logger.warning("[YandexMusic User Playlists Warning]: %s", e)
 
         if best_pl is not None and best_score >= 0.60:
             return best_pl
@@ -1036,7 +1050,7 @@ class YandexMusicManager:
                 if pls and getattr(pls, "results", None):
                     return pls.results[0]
         except Exception as e:
-            print(f"[YandexMusic Search Playlist Warning]: {e}")
+            logger.warning("[YandexMusic Search Playlist Warning]: %s", e)
 
         return None
 
@@ -1075,7 +1089,7 @@ class YandexMusicManager:
                     raw_tracks = list(full_pl.tracks)
             tracks = self._resolve_playlist_tracks(raw_tracks)
         except Exception as e:
-            print(f"[YandexMusic Playlist Fetch Error]: {e}")
+            logger.error("[YandexMusic Playlist Fetch Error]: %s", e)
             return None
 
         if not tracks:
@@ -1093,7 +1107,7 @@ class YandexMusicManager:
             try:
                 self._start_first_playable_track(chosen)
             except Exception as e:
-                print(f"[YandexMusic Playlist Play Error]: {e}")
+                logger.error("[YandexMusic Playlist Play Error]: %s", e)
                 self.is_transitioning = False
 
         threading.Thread(target=_async_pl, daemon=True).start()
@@ -1109,12 +1123,12 @@ class YandexMusicManager:
                 if self._standby_player:
                     try:
                         self._standby_player.stop()
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        logger.debug("Toggle pause standby stop skipped: %s", e)
                 try:
                     self.player.audio_set_volume(self._effective_volume())
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug("Toggle pause volume restore skipped: %s", e)
         if self.player.is_playing():
             self.player.pause()
         else:
@@ -1134,8 +1148,8 @@ class YandexMusicManager:
         if standby is not None:
             try:
                 standby.stop()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Stop standby stop skipped: %s", e)
 
         if HAS_VLC and primary:
             if self._is_real_vlc_player(primary) and primary.is_playing() and self.crossfade_stop_sec > 0:
@@ -1145,14 +1159,14 @@ class YandexMusicManager:
                         for idx in range(5, -1, -1):
                             primary.audio_set_volume(int(round(start_vol * (idx / 6.0))))
                             time.sleep(self.crossfade_stop_sec / 6.0)
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug("Stop fade-out skipped: %s", e)
             primary.stop()
             if self._is_real_vlc_player(primary):
                 try:
                     primary.audio_set_volume(self._effective_volume())
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug("Stop volume reset skipped: %s", e)
 
         self.stop_watcher = True
         self.current_track = None
@@ -1199,7 +1213,7 @@ class YandexMusicManager:
                 if url and self._track_id_str(self.current_track) == for_track_id:
                     self._preloaded_next = (for_track_id, candidate, url)
             except Exception as e:
-                print(f"[YandexMusic Prefetch Warning]: {e}")
+                logger.warning("[YandexMusic Prefetch Warning]: %s", e)
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -1257,7 +1271,7 @@ class YandexMusicManager:
 
                 self.is_transitioning = False
             except Exception as e:
-                print(f"[YandexMusic Next Track Error]: {e}")
+                logger.error("[YandexMusic Next Track Error]: %s", e)
                 self.is_transitioning = False
 
         threading.Thread(target=_async_next, daemon=True).start()
@@ -1286,7 +1300,7 @@ class YandexMusicManager:
             try:
                 self.client.users_likes_tracks_add(self.current_track.id)
             except Exception as e:
-                print(f"[YandexMusic Like Error]: {e}")
+                logger.error("[YandexMusic Like Error]: %s", e)
 
         threading.Thread(target=_async_like, daemon=True).start()
 
@@ -1297,7 +1311,7 @@ class YandexMusicManager:
             try:
                 self.client.users_likes_tracks_remove(self.current_track.id)
             except Exception as e:
-                print(f"[YandexMusic Unlike Error]: {e}")
+                logger.error("[YandexMusic Unlike Error]: %s", e)
 
         threading.Thread(target=_async_unlike, daemon=True).start()
 
@@ -1316,7 +1330,8 @@ class YandexMusicManager:
             player = self.player
             try:
                 state = player.get_state()
-            except Exception:
+            except Exception as e:
+                logger.debug("Watcher player state poll skipped: %s", e)
                 continue
 
             if state in (vlc.State.Ended, vlc.State.Error):
@@ -1333,15 +1348,16 @@ class YandexMusicManager:
                         cur_vol = player.audio_get_volume()
                         if cur_vol is not None and 0 <= cur_vol < max(1, expected_vol - 5):
                             player.audio_set_volume(expected_vol)
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug("Watcher volume keepalive skipped: %s", e)
                 cur_id = self._track_id_str(self.current_track)
                 if not cur_id:
                     continue
                 try:
                     total_ms = player.get_length()
                     cur_ms = player.get_time()
-                except Exception:
+                except Exception as e:
+                    logger.debug("Watcher track time probe skipped: %s", e)
                     continue
                 if total_ms is None or cur_ms is None or total_ms < 15000 or cur_ms < 0:
                     continue

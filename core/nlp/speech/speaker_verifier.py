@@ -2,8 +2,11 @@ import os
 import json
 import numpy as np
 import onnxruntime as ort
+from core.logger import get_logger
 from core.utils.config import get_resource_path, get_user_data_path
 from core.utils.onnx_runtime import create_onnx_session
+
+logger = get_logger("speaker_verifier")
 
 
 def _get_mel_filters(sr=16000, n_fft=512, n_mels=80, fmin=20.0, fmax=7600.0):
@@ -92,11 +95,14 @@ class SpeakerVerifier:
                 )
                 self.input_name = self.session.get_inputs()[0].name
                 self.input_shape = self.session.get_inputs()[0].shape
-                print(f"[SpeakerVerifier]: ECAPA загружена (вход: {self.input_name}, форма: {self.input_shape})",
-                      flush=True)
+                logger.info(
+                    "[SpeakerVerifier]: ECAPA загружена (вход: %s, форма: %s)",
+                    self.input_name,
+                    self.input_shape,
+                )
                 return True
             except Exception as e:
-                print(f"[SpeakerVerifier Init Error]: {e}", flush=True)
+                logger.error("[SpeakerVerifier Init Error]: %s", e)
         return False
 
     def _load_profiles(self):
@@ -104,8 +110,8 @@ class SpeakerVerifier:
             try:
                 with open(self.profiles_path, "r", encoding="utf-8") as f:
                     return json.load(f)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("[SpeakerVerifier Load Error]: %s", e)
         return {"owner": None, "users": {}}
 
     def _save_profiles(self):
@@ -114,7 +120,7 @@ class SpeakerVerifier:
             with open(self.profiles_path, "w", encoding="utf-8") as f:
                 json.dump(self.profiles, f, ensure_ascii=False, indent=2)
         except Exception as e:
-            print(f"[SpeakerVerifier Save Error]: {e}", flush=True)
+            logger.error("[SpeakerVerifier Save Error]: %s", e)
 
     def is_enrolled(self) -> bool:
         return bool(self.profiles.get("owner"))
@@ -177,7 +183,7 @@ class SpeakerVerifier:
                 emb = emb / norm
             return emb
         except Exception as e:
-            print(f"[SpeakerVerifier Extract Error]: {e}", flush=True)
+            logger.error("[SpeakerVerifier Extract Error]: %s", e)
             return None
 
     def start_enrollment(self):

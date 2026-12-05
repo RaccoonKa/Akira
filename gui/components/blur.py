@@ -1,5 +1,8 @@
 import os
 import sys
+from core.logger import get_logger
+
+logger = get_logger("blur")
 
 if sys.platform == "win32":
     import ctypes
@@ -44,7 +47,8 @@ if sys.platform == "win32":
                 sizeof(pref),
             )
             return res == 0
-        except Exception:
+        except Exception as e:
+            logger.debug("DwmSetWindowAttribute corner preference skipped: %s", e)
             return False
 
     def _apply_accent_policy(hwnd: int, accent_state: int, accent_flags: int = 0, color_int: int = 0) -> bool:
@@ -69,7 +73,8 @@ if sys.platform == "win32":
 
             res = set_window_composition_attribute(c_void_p(hwnd), byref(data))
             return bool(res)
-        except Exception:
+        except Exception as e:
+            logger.debug("SetWindowCompositionAttribute acrylic skipped: %s", e)
             return False
 else:
     from core.utils.platform_utils import is_wayland
@@ -102,7 +107,8 @@ def _apply_linux_kde_blur(win_id: int, enable: bool) -> bool:
             return True
         finally:
             disp.close()
-    except Exception:
+    except Exception as e:
+        logger.debug("KDE X11 blur setup skipped: %s", e)
         return False
 
 

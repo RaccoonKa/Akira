@@ -2,9 +2,12 @@ import os
 import json
 import numpy as np
 import onnxruntime as ort
+from core.logger import get_logger
 from core.nlp.fast_tokenizer import load_fast_tokenizer
 from core.utils.config import get_resource_path
 from core.utils.onnx_runtime import create_onnx_session
+
+logger = get_logger("joint_nlu")
 
 
 class JointNLU:
@@ -24,7 +27,8 @@ class JointNLU:
         if os.path.isfile(onnx_model_path) and os.path.getsize(onnx_model_path) > 1024:
             try:
                 self.session, _ = create_onnx_session(onnx_model_path, ort_module=ort, prefer_gpu=True)
-            except Exception:
+            except Exception as e:
+                logger.warning("[JointNLU] ONNX session init failed, using fallback: %s", e)
                 self.session = None
 
     def predict(self, text):

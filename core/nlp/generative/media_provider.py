@@ -61,7 +61,7 @@ class MediaProvider:
                 b64 = base64.b64encode(f.read()).decode("utf-8")
             return f"data:{mime};base64,{b64}"
         except Exception as e:
-            print(f"[MediaProvider Encode Error]: {e}", flush=True)
+            logger.error("[MediaProvider Encode Error]: %s", e)
             return ""
 
     def generate_image(self, prompt: str, ref_image_path: str | None = None) -> str:
@@ -115,7 +115,7 @@ class MediaProvider:
                 if saved:
                     return target_path
         except Exception as e:
-            print(f"[MediaProvider Chat Endpoint Warn]: {e}, пробую эндпоинт /images...", flush=True)
+            logger.warning("[MediaProvider Chat Endpoint Warn]: %s, пробую эндпоинт /images...", e)
 
         # 2. Фолбек через эндпоинт /images (стандарт OpenAI Images)
         images_url = f"{self.base_url}/images"
@@ -131,8 +131,8 @@ class MediaProvider:
             try:
                 err_json = resp.json()
                 err_msg = err_json.get("error", {}).get("message", err_msg)
-            except Exception:
-                pass
+            except Exception as parse_err:
+                logger.debug("[MediaProvider] Image error JSON decode skipped: %s", parse_err)
             raise RuntimeError(f"Ошибка генерации изображения ({resp.status_code}): {err_msg}")
 
         data = resp.json()
@@ -242,8 +242,8 @@ class MediaProvider:
             try:
                 err_json = resp.json()
                 err_msg = err_json.get("error", {}).get("message", err_msg)
-            except Exception:
-                pass
+            except Exception as parse_err:
+                logger.debug("[MediaProvider] Music error JSON decode skipped: %s", parse_err)
             raise RuntimeError(f"Ошибка генерации музыки ({resp.status_code}): {err_msg}")
 
         data = resp.json()

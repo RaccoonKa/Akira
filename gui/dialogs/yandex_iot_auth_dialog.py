@@ -7,8 +7,11 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QPoint, QRectF, QTimer
 from PyQt6.QtGui import QPainter, QPen, QColor, QFont, QPainterPath, QGuiApplication
+from core.logger import get_logger
 from core.utils.config import load_config, save_config
 from gui.styles import get_main_style
+
+logger = get_logger("yandex_iot_auth")
 
 
 AUTH_SUCCESS_HTML = """<!DOCTYPE html>
@@ -73,8 +76,8 @@ class LocalAuthServer:
             try:
                 self.httpd.shutdown()
                 self.httpd.server_close()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("YandexIoT LocalAuthServer shutdown skipped: %s", e)
             self.httpd = None
 
     def _make_handler(self):

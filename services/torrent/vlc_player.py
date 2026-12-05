@@ -6,8 +6,11 @@ import shutil
 import subprocess
 import webbrowser
 import psutil
+from core.logger import get_logger
 from core.utils.config import get_resource_path, load_config, save_config
 from core.utils.platform_utils import get_pyautogui, is_wayland, open_path
+
+logger = get_logger("vlc_player")
 
 if sys.platform == "win32":
     import ctypes
@@ -53,8 +56,8 @@ class VLCPlayer:
                         content += "\n[qt]\nqt-privacy-ask=0\n"
                     with open(vlcrc_path, "w", encoding="utf-8") as f:
                         f.write(content)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("vlc privacy config setup failed: %s", e)
 
     def mark_setup_done(self):
         """Фиксирует завершение первичной настройки в конфигурации."""
@@ -62,8 +65,8 @@ class VLCPlayer:
             cfg = load_config()
             cfg["vlc_setup_completed"] = True
             save_config(cfg)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Failed to persist vlc_setup_completed flag: %s", e)
 
     def needs_initial_setup(self) -> bool:
         """Проверяет, требуется ли первичная настройка VLC пользователем (галочки политики сети)."""
@@ -82,8 +85,8 @@ class VLCPlayer:
                 if os.path.exists(vlcrc) and os.path.getsize(vlcrc) > 500:
                     self.mark_setup_done()
                     return False
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("VLC initial setup probe failed: %s", e)
         return True
 
     def _build_vlc_cmd(self, extra_args: list[str]) -> list[str]:
@@ -101,7 +104,8 @@ class VLCPlayer:
             kwargs = {"start_new_session": True} if sys.platform != "win32" else {}
             subprocess.Popen(self._build_vlc_cmd([]), **kwargs)
             return True
-        except Exception:
+        except Exception as e:
+            logger.warning("VLC setup launch failed: %s", e)
             return False
 
     def _find_vlc(self) -> str | None:
@@ -123,20 +127,20 @@ class VLCPlayer:
                                 val, _ = winreg.QueryValueEx(k, "")
                                 if val and os.path.exists(val):
                                     return val
-                            except Exception:
-                                pass
+                            except Exception as e:
+                                logger.debug("VLC registry default value probe skipped: %s", e)
                             try:
                                 val, _ = winreg.QueryValueEx(k, "InstallDir")
                                 if val:
                                     cand = os.path.join(val, "vlc.exe")
                                     if os.path.exists(cand):
                                         return cand
-                            except Exception:
-                                pass
-                    except Exception:
-                        pass
-            except Exception:
-                pass
+                            except Exception as e:
+                                logger.debug("VLC registry InstallDir probe skipped: %s", e)
+                    except Exception as e:
+                        logger.debug("VLC registry key %s unavailable: %s", subkey, e)
+            except Exception as e:
+                logger.debug("VLC Windows registry scan skipped: %s", e)
 
             # 2. Проверяем стандартные каталоги установки Windows
             candidates = [
@@ -165,8 +169,8 @@ class VLCPlayer:
                 res = subprocess.run([flatpak, "info", "org.videolan.VLC"], capture_output=True, timeout=2.5)
                 if res.returncode == 0:
                     return "flatpak:org.videolan.VLC"
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Flatpak VLC check failed: %s", e)
         return None
 
     def is_available(self) -> bool:
@@ -198,7 +202,7 @@ class VLCPlayer:
         apt_get = shutil.which("apt-get")
         if pkexec and apt_get:
             try:
-                print("[VLC Installer]: Автоматическая установка VLC (vlc + libvlc5) через apt-get...")
+                logger.info("[VLC Installer]: Автоматическая установка VLC (vlc + libvlc5) через apt-get...")
                 apt_script = (
                     "DEBIAN_FRONTEND=noninteractive apt-get install -y vlc libvlc5 "
                     "|| (apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y vlc libvlc5)"
@@ -213,16 +217,16 @@ class VLCPlayer:
                 if res.returncode == 0 and self.vlc_path:
                     self.setup_vlc_privacy_config()
                     self.mark_setup_done()
-                    print("[VLC Installer]: VLC успешно установлен через APT!")
+                    logger.info("[VLC Installer]: VLC успешно установлен через APT!")
                     return True
             except Exception as e:
-                print(f"[VLC Installer APT Warning]: {e}")
+                logger.warning("[VLC Installer APT Warning]: %s", e)
 
         flatpak = shutil.which("flatpak")
         if flatpak:
             for extra in (["--user"], []):
                 try:
-                    print("[VLC Installer]: Пробуем установку VLC через Flatpak...")
+                    logger.info("[VLC Installer]: Пробуем установку VLC через Flatpak...")
                     res = subprocess.run(
                         [flatpak, "install", "-y", "--noninteractive", *extra, "flathub", "org.videolan.VLC"],
                         capture_output=True,
@@ -233,15 +237,15 @@ class VLCPlayer:
                     if res.returncode == 0 and self.vlc_path:
                         self.setup_vlc_privacy_config()
                         self.mark_setup_done()
-                        print("[VLC Installer]: VLC успешно установлен через Flatpak!")
+                        logger.info("[VLC Installer]: VLC успешно установлен через Flatpak!")
                         return True
                 except Exception as e:
-                    print(f"[VLC Installer Flatpak Warning]: {e}")
+                    logger.warning("[VLC Installer Flatpak Warning]: %s", e)
 
         snap = shutil.which("snap")
         if pkexec and snap:
             try:
-                print("[VLC Installer]: Пробуем установку VLC через Snap...")
+                logger.info("[VLC Installer]: Пробуем установку VLC через Snap...")
                 res = subprocess.run([pkexec, snap, "install", "vlc"], capture_output=True, text=True, timeout=300)
                 self.vlc_path = self._find_vlc()
                 if res.returncode == 0 and self.vlc_path:
@@ -249,7 +253,7 @@ class VLCPlayer:
                     self.mark_setup_done()
                     return True
             except Exception as e:
-                print(f"[VLC Installer Snap Warning]: {e}")
+                logger.warning("[VLC Installer Snap Warning]: %s", e)
 
         return False
 
@@ -259,10 +263,10 @@ class VLCPlayer:
 
         installer = self._get_installer_path()
         if not os.path.exists(installer):
-            print(f"[VLC Installer Warning]: Установщик не найден по пути: {installer}")
+            logger.warning("[VLC Installer Warning]: Установщик не найден по пути: %s", installer)
             return False
         try:
-            print(f"[VLC Installer]: Запуск тихого установщика из {installer}...")
+            logger.info("[VLC Installer]: Запуск тихого установщика из %s...", installer)
             ret = ctypes.windll.shell32.ShellExecuteW(
                 None,
                 "runas",
@@ -275,13 +279,13 @@ class VLCPlayer:
                 for i in range(60):
                     time.sleep(1)
                     if self.is_available():
-                        print(f"[VLC Installer]: VLC успешно установлен и готов к работе ({i + 1} сек.)")
+                        logger.info("[VLC Installer]: VLC успешно установлен и готов к работе (%s сек.)", i + 1)
                         return True
             else:
-                print(f"[VLC Installer Error]: ShellExecute вернул код {ret}")
+                logger.error("[VLC Installer Error]: ShellExecute вернул код %s", ret)
             return False
         except Exception as e:
-            print(f"[VLC Installer Exception]: {e}")
+            logger.error("[VLC Installer Exception]: %s", e)
             return False
 
     def open_download_page(self):
@@ -332,8 +336,8 @@ class VLCPlayer:
                 )
                 if res.returncode == 0:
                     return True
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("MPRIS call %s.%s failed: %s", iface, member, e)
         return False
 
     def _mpris_toggle_fullscreen(self) -> bool:
@@ -372,7 +376,8 @@ class VLCPlayer:
                 timeout=1.5,
             )
             return set_res.returncode == 0
-        except Exception:
+        except Exception as e:
+            logger.debug("MPRIS fullscreen toggle failed: %s", e)
             return False
 
     def _focus_vlc(self):
@@ -390,8 +395,8 @@ class VLCPlayer:
                 WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
                 ctypes.windll.user32.EnumWindows(WNDENUMPROC(enum_cb), 0)
                 time.sleep(0.04)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Windows VLC focus failed: %s", e)
             return
 
         if is_wayland() or not os.environ.get("DISPLAY"):
@@ -403,8 +408,8 @@ class VLCPlayer:
                 if subprocess.run([wmctrl, "-a", "VLC"], capture_output=True, timeout=1.5).returncode == 0:
                     time.sleep(0.05)
                     return
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("wmctrl focus VLC failed: %s", e)
 
         xdotool = shutil.which("xdotool")
         if xdotool:
@@ -417,8 +422,8 @@ class VLCPlayer:
                 if res.returncode == 0:
                     time.sleep(0.05)
                     return
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("xdotool focus VLC failed: %s", e)
 
         try:
             from Xlib import X
@@ -440,8 +445,8 @@ class VLCPlayer:
                         time.sleep(0.05)
                         break
             disp.close()
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Xlib focus VLC failed: %s", e)
 
     def play(self, stream_url: str, title: str = "") -> bool:
         if not self.is_available():
@@ -466,7 +471,8 @@ class VLCPlayer:
             kwargs = {"start_new_session": True} if sys.platform != "win32" else {}
             self.process = subprocess.Popen(cmd, **kwargs)
             return True
-        except Exception:
+        except Exception as e:
+            logger.error("VLC playback launch failed: %s", e)
             return False
 
     def stop(self):
@@ -476,8 +482,8 @@ class VLCPlayer:
         if self.process and self.process.poll() is None:
             try:
                 self.process.terminate()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("VLC process terminate skipped: %s", e)
         for proc in psutil.process_iter(['name']):
             try:
                 if self._is_vlc_proc_name(proc.info['name']):

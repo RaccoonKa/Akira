@@ -1,8 +1,11 @@
 import re
+from core.logger import get_logger
 from gui.ui_helpers import MONO_CSS_FAMILY, get_monospace_font, save_file_dialog
+
+logger = get_logger("code_formatter")
 import html
 from PyQt6.QtWidgets import (
-    QFrame, QVBoxLayout, QHBoxLayout, QLabel, QPushButton
+    QFrame, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTextEdit
 )
 from PyQt6.QtCore import Qt, QTimer, QRegularExpression, QByteArray
 from PyQt6.QtGui import (
@@ -623,7 +626,7 @@ class CodeBlockWidget(QFrame):
             self.download_btn.setIcon(_render_svg(SVG_CHECK, acc, 14))
             QTimer.singleShot(1600, self.update_icons)
         except Exception as e:
-            print(f"[CodeBlock Save Error]: {e}", flush=True)
+            logger.error("[CodeBlock Save Error]: %s", e)
 
     def update_icons(self):
         is_light = (self.current_theme == "light")
@@ -889,8 +892,8 @@ def print_markdown_console(text: str, speaker: str = "Акира"):
             _RICH_CONSOLE.print(f"\n[bold cyan]{speaker}:[/bold cyan]")
             _RICH_CONSOLE.print(RichMarkdown(text))
             return
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Rich console print fallback: %s", e)
 
     separator = "─" * 52
-    print(f"\n\033[96m{speaker}:\033[0m\n{separator}\n{text}\n{separator}", flush=True)
+    logger.info("%s:\n%s\n%s\n%s", speaker, separator, text, separator)

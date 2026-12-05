@@ -1,7 +1,10 @@
 import datetime
 import os
 import random
+from core.logger import get_logger
 from core.utils.config import get_resource_path
+
+logger = get_logger("holidays")
 
 HOLIDAY_SOUNDS_SUBDIR = ("assets", "sounds", "holidays")
 SUPPORTED_HOLIDAY_EXTS = (".mp3", ".wav", ".ogg", ".flac", ".m4a")
@@ -22,7 +25,8 @@ def register_holiday_audio_hooks(is_playing_fn=None, stop_fn=None, preview_fn=No
 def is_holiday_song_playing() -> bool:
     try:
         return bool(_holiday_state_provider and _holiday_state_provider())
-    except Exception:
+    except Exception as e:
+        logger.debug("Holiday playing state probe failed: %s", e)
         return False
 
 
@@ -30,8 +34,8 @@ def request_stop_holiday_song() -> bool:
     try:
         if _holiday_stop_handler:
             return bool(_holiday_stop_handler())
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug("Holiday song stop hook failed: %s", e)
     return False
 
 
@@ -39,8 +43,8 @@ def request_new_year_preview() -> bool:
     try:
         if _holiday_preview_handler:
             return bool(_holiday_preview_handler())
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug("New Year preview hook failed: %s", e)
     return False
 
 

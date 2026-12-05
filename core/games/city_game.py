@@ -2,7 +2,10 @@ import os
 import re
 import json
 import random
+from core.logger import get_logger
 from core.utils.config import get_resource_path, load_config
+
+logger = get_logger("city_game")
 
 BAD_ENDINGS = {'ь', 'ъ', 'ы'}
 
@@ -34,7 +37,7 @@ class CityGame:
                             self.cities.add(low)
                             self.original_names[low] = name
             except Exception as e:
-                print(f"[CityGame Load Error]: {e}", flush=True)
+                logger.error("[CityGame Load Error]: %s", e)
 
     def _get_target_letter(self, city_name: str) -> str:
         for char in reversed(city_name.lower()):
@@ -62,7 +65,8 @@ class CityGame:
         try:
             res = self.llm.ask(prompt, raw_user_text=city_name).strip().upper()
             return "ДА" in res
-        except Exception:
+        except Exception as e:
+            logger.warning("[CityGame Verify Error]: %s", e)
             return False
 
     def _explain_city(self, city_name: str) -> str:
@@ -72,7 +76,8 @@ class CityGame:
         )
         try:
             return self.llm.ask(prompt, raw_user_text=city_name).strip()
-        except Exception:
+        except Exception as e:
+            logger.warning("[CityGame Explain Error]: %s", e)
             return f"{city_name} — это существующий город, поверь мне на слово!"
 
     def start_game(self) -> dict:

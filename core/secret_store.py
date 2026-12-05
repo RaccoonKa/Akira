@@ -33,8 +33,8 @@ def _default_fallback_path() -> str:
         cfg_dir = getattr(cfg_mod, "CONFIG_DIR", "")
         if cfg_dir:
             return os.path.join(os.path.abspath(cfg_dir), ".secrets.json")
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Fallback config path lookup failed: %s", exc)
     root_dir = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
     return os.path.join(root_dir, "personal_data", "configs", ".secrets.json")
 
@@ -86,11 +86,12 @@ class SecretStore:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(payload)
-        except Exception:
+        except Exception as exc:
+            logger.warning("Failed to write fallback secret file: %s", exc)
             try:
                 os.close(fd)
-            except Exception:
-                pass
+            except OSError as close_exc:
+                logger.debug("Unable to close fallback file descriptor: %s", close_exc)
             raise
         if os.name == "posix":
             try:
@@ -106,7 +107,8 @@ class SecretStore:
             if "fail" in mod_name.lower() or cls_name == "Keyring" and "fail" in mod_name:
                 return False
             return True
-        except Exception:
+        except Exception as exc:
+            logger.debug("Keyring backend inspection failed: %s", exc)
             return False
 
     def get_secret(self, key_name: str, default: str = "") -> str:
@@ -235,8 +237,8 @@ def get_api_key(name: str, cfg: dict | None = None) -> str:
                     if val:
                         register_sensitive_value(val)
                         return val
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Fallback API key lookup from config skipped: %s", exc)
     return ""
 
 

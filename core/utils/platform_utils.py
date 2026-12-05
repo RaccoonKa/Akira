@@ -8,6 +8,9 @@ import sys
 import shutil
 import subprocess
 import webbrowser
+from core.logger import get_logger
+
+logger = get_logger("platform_utils")
 
 IS_WINDOWS = sys.platform == "win32"
 IS_LINUX = sys.platform.startswith("linux")
@@ -71,7 +74,8 @@ def get_pyautogui():
         import pyautogui as _pag
         _pag.FAILSAFE = False
         _pyautogui_cache = _pag
-    except Exception:
+    except Exception as e:
+        logger.debug("pyautogui init unavailable: %s", e)
         _pyautogui_cache = None
     return _pyautogui_cache
 
@@ -85,8 +89,8 @@ def open_path(target: str) -> bool:
         try:
             os.startfile(target)
             return True
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("os.startfile failed for %s: %s", target, e)
         if target.startswith(("http://", "https://")):
             return webbrowser.open(target)
         return False
@@ -106,14 +110,15 @@ def open_path(target: str) -> bool:
                 start_new_session=True,
             )
             return True
-        except Exception:
+        except Exception as e:
+            logger.debug("Launcher %s failed for %s: %s", launcher, target, e)
             continue
 
     if target.startswith(("http://", "https://")):
         try:
             return webbrowser.open(target)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("webbrowser.open failed for %s: %s", target, e)
     return False
 
 
@@ -130,7 +135,8 @@ def get_system_timezone_name() -> str | None:
             tz_name, _ = winreg.QueryValueEx(key, "TimeZoneKeyName")
             winreg.CloseKey(key)
             return str(tz_name).strip() if tz_name else None
-        except Exception:
+        except Exception as e:
+            logger.debug("Windows timezone registry lookup failed: %s", e)
             return None
 
     # Linux: 1) /etc/localtime -> .../zoneinfo/<Area/City>
@@ -142,8 +148,8 @@ def get_system_timezone_name() -> str | None:
                 tz = resolved.split(marker, 1)[1].strip()
                 if tz:
                     return tz
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug("/etc/localtime timezone lookup failed: %s", e)
 
     # Linux: 2) /etc/timezone (используется в Debian / Ubuntu / Linux Mint)
     try:
@@ -152,8 +158,8 @@ def get_system_timezone_name() -> str | None:
                 tz = f.read().strip()
             if tz:
                 return tz
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug("/etc/timezone read failed: %s", e)
 
     # Linux: 3) timedatectl show
     timedatectl = shutil.which("timedatectl")
@@ -167,8 +173,8 @@ def get_system_timezone_name() -> str | None:
             )
             if res.returncode == 0 and res.stdout.strip():
                 return res.stdout.strip()
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("timedatectl timezone lookup failed: %s", e)
 
     return None
 
@@ -215,15 +221,15 @@ def take_screenshot_pil(bbox: tuple[int, int, int, int] | None = None):
                     region = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
                 shot = sct.grab(region)
                 return Image.frombytes("RGB", shot.size, shot.rgb)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("mss screenshot capture failed: %s", e)
 
     # Linux 2: Pillow ImageGrab (Xlib backend)
     if os.environ.get("DISPLAY"):
         try:
             return ImageGrab.grab(bbox=bbox)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("ImageGrab screenshot capture failed: %s", e)
 
     # Linux 3: Qt6 QScreen.grabWindow (если QGuiApplication уже запущен)
     try:
@@ -235,8 +241,8 @@ def take_screenshot_pil(bbox: tuple[int, int, int, int] | None = None):
                 if not pixmap.isNull():
                     img = _pil_from_qpixmap(pixmap)
                     return img.crop(bbox) if bbox is not None else img
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug("Qt QScreen screenshot capture failed: %s", e)
 
     # Linux 4: внешние утилиты (scrot / gnome-screenshot / grim)
     import tempfile
@@ -264,8 +270,8 @@ def take_screenshot_pil(bbox: tuple[int, int, int, int] | None = None):
                 with Image.open(tmp_path) as im:
                     img = im.convert("RGB")
                 return img.crop(bbox) if bbox is not None else img
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("CLI screenshot tool %s failed: %s", tool_name, e)
         finally:
             if tmp_path and os.path.exists(tmp_path):
                 try:
@@ -293,8 +299,8 @@ def open_video_capture(camera_index: int = 0):
     try:
         if cap is not None:
             cap.release()
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug("VideoCapture release failed: %s", e)
     return cv2.VideoCapture(camera_index, cv2.CAP_ANY)
 
 

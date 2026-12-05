@@ -10,8 +10,11 @@ from PyQt6.QtCore import Qt, QThread, pyqtSignal, QPoint, QRectF
 from PyQt6.QtGui import (
     QPainter, QPen, QColor, QPainterPath, QFont, QGuiApplication
 )
+from core.logger import get_logger
 from core.utils.config import get_resource_path, load_config
 from gui.styles import get_main_style
+
+logger = get_logger("voice_enrollment")
 
 
 ENROLLMENT_PHRASES = [
@@ -52,14 +55,14 @@ class AudioRecorderThread(QThread):
                 boosted_bytes = _boost_audio_bytes(audio.tobytes())
                 self.recording_finished.emit(boosted_bytes)
         except Exception as e:
-            print(f"[Recorder Error]: {e}", flush=True)
+            logger.error("[Recorder Error]: %s", e)
 
     def stop(self):
         self.is_recording = False
         try:
             sd.stop()
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("AudioRecorderThread sounddevice stop skipped: %s", e)
 
 
 class QuickNameRecognizerThread(QThread):
@@ -96,7 +99,7 @@ class QuickNameRecognizerThread(QThread):
             else:
                 self.name_recognized.emit("")
         except Exception as e:
-            print(f"[Name Recognition Error]: {e}", flush=True)
+            logger.error("[Name Recognition Error]: %s", e)
             self.name_recognized.emit("")
 
 

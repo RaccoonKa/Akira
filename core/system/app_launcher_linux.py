@@ -8,8 +8,11 @@ import shlex
 import shutil
 import difflib
 import subprocess
+from core.logger import get_logger
 from core.system.app_launcher_aliases import COMMON_APP_ALIASES
 from core.utils.platform_utils import open_path
+
+logger = get_logger("app_launcher_linux")
 
 _DESKTOP_PLACEHOLDERS = {"%u", "%U", "%f", "%F", "%i", "%c", "%k", "%d", "%D", "%n", "%N", "%v", "%m"}
 _INLINE_PLACEHOLDER_RE = re.compile(r"%[fFuUdDnNickvm]")
@@ -188,8 +191,8 @@ class AppLauncher:
                     start_new_session=True,
                 )
                 return True
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("gio launch failed for %s: %s", desktop_path, e)
 
         if cmd_args:
             launch_cmd = list(cmd_args)
@@ -209,8 +212,8 @@ class AppLauncher:
                     start_new_session=True,
                 )
                 return True
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("App command spawn failed (%s): %s", launch_cmd, e)
         return False
 
     def launch(self, query):
@@ -234,7 +237,8 @@ class AppLauncher:
                             start_new_session=True,
                         )
                         return True, label
-                    except Exception:
+                    except Exception as e:
+                        logger.debug("Builtin app %s launch failed: %s", b, e)
                         continue
 
         target_name = self.aliases.get(clean_query, clean_query)
@@ -273,8 +277,8 @@ class AppLauncher:
                     start_new_session=True,
                 )
                 return True, os.path.basename(direct_exe)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Direct executable %s launch failed: %s", direct_exe, e)
 
         if os.path.exists(raw_stripped) or raw_stripped.startswith(("http://", "https://")):
             if open_path(raw_stripped):

@@ -3,8 +3,11 @@ import cv2
 import numpy as np
 import time
 from PyQt6.QtCore import QObject, pyqtSignal, QTimer
+from core.logger import get_logger
 from core.utils.config import get_user_data_path
 from core.utils.platform_utils import IS_WINDOWS, get_default_user_data_dir, ensure_pkg_resources_shim
+
+logger = get_logger("presence_manager")
 
 
 class PresenceManager(QObject):
@@ -48,7 +51,7 @@ class PresenceManager(QObject):
         self.owner_encodings = []
 
         if not os.path.exists(owner_folder):
-            print(f"[PresenceManager]: Папка owner_face не найдена по пути: {owner_folder}")
+            logger.info("[PresenceManager]: Папка owner_face не найдена по пути: %s", owner_folder)
             return
 
         valid_exts = (".jpg", ".jpeg", ".png")
@@ -59,7 +62,7 @@ class PresenceManager(QObject):
         ]
 
         if not image_files:
-            print(f"[PresenceManager]: В папке {owner_folder} нет фотографий!")
+            logger.info("[PresenceManager]: В папке %s нет фотографий!", owner_folder)
             return
 
         if os.path.exists(cache_file):
@@ -70,8 +73,8 @@ class PresenceManager(QObject):
                     cached = np.load(cache_file, allow_pickle=True)
                     self.owner_encodings = list(cached)
                     return
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("[PresenceManager]: Ошибка чтения кэша лиц: %s", e)
 
         try:
             ensure_pkg_resources_shim()
@@ -88,14 +91,14 @@ class PresenceManager(QObject):
                     encodings = face_recognition.face_encodings(img)
                     if encodings:
                         self.owner_encodings.append(encodings[0])
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.warning("[PresenceManager]: Не удалось обработать фото %s: %s", file_path, e)
 
             if self.owner_encodings:
                 np.save(cache_file, np.array(self.owner_encodings))
-                print(f"[PresenceManager]: Успешно загружено {len(self.owner_encodings)} лиц владельца!")
+                logger.info("[PresenceManager]: Успешно загружено %s лиц владельца!", len(self.owner_encodings))
         except Exception as e:
-            print(f"[PresenceManager]: Ошибка загрузки лиц: {e}")
+            logger.error("[PresenceManager]: Ошибка загрузки лиц: %s", e)
 
     def verify_faces(self, frame_rgb):
         try:
@@ -139,7 +142,7 @@ class PresenceManager(QObject):
 
             return True, owner_found
         except Exception as e:
-            print(f"ОШИБКА В РАСПОЗНАВАНИИ ЛИЦА: {e}")
+            logger.error("ОШИБКА В РАСПОЗНАВАНИИ ЛИЦА: %s", e)
             return False, False
 
     def process_face_status(self, face_detected: bool, is_owner: bool = True):

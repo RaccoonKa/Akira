@@ -5,8 +5,11 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt, pyqtSignal, QPoint, QRectF, QTimer, QThread
 from PyQt6.QtGui import QPainter, QPen, QColor, QFont, QPainterPath, QGuiApplication
 from spotipy.oauth2 import SpotifyPKCE
+from core.logger import get_logger
 from core.utils.config import load_config, save_config, get_user_data_path
 from gui.styles import get_main_style
+
+logger = get_logger("spotify_auth")
 
 
 class SpotifyAuthWorker(QThread):
@@ -44,6 +47,7 @@ class SpotifyAuthWorker(QThread):
             elif self.is_running:
                 self.auth_error.emit("Не удалось получить токен авторизации.")
         except Exception as e:
+            logger.warning("Spotify auth error: %s", e)
             if self.is_running:
                 self.auth_error.emit(str(e))
 

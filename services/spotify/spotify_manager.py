@@ -8,8 +8,11 @@ import re
 import shutil
 import spotipy
 from spotipy.oauth2 import SpotifyPKCE
+from core.logger import get_logger
 from core.utils.config import load_config, get_user_data_path
 from core.utils.platform_utils import open_path
+
+logger = get_logger("spotify_manager")
 
 
 class SpotifyManager:
@@ -38,8 +41,8 @@ class SpotifyManager:
         if os.path.exists(old_path) and not os.path.exists(new_path):
             try:
                 shutil.move(old_path, new_path)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("Spotify cache migration failed: %s", e)
         return new_path
 
     def is_authenticated(self):
@@ -58,7 +61,8 @@ class SpotifyManager:
                 open_browser=False
             )
             return auth_manager.get_cached_token() is not None
-        except Exception:
+        except Exception as e:
+            logger.debug("Spotify cached token check failed: %s", e)
             return False
 
     def _init_client(self):
@@ -85,7 +89,7 @@ class SpotifyManager:
                 return True
             return False
         except Exception as e:
-            print(f"[Spotify Init Error]: {e}")
+            logger.error("[Spotify Init Error]: %s", e)
             return False
 
     def _is_spotify_installed(self):
@@ -109,8 +113,8 @@ class SpotifyManager:
                     res = subprocess.run([flatpak, "info", "com.spotify.Client"], capture_output=True, timeout=2.5)
                     if res.returncode == 0:
                         return "flatpak:com.spotify.Client"
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug("Flatpak Spotify check failed: %s", e)
             return None
 
         import winreg
@@ -125,8 +129,8 @@ class SpotifyManager:
                 exe_cand = val.split('"')[1] if '"' in val else val.split()[0]
                 if os.path.exists(exe_cand):
                     return exe_cand
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Windows registry spotify URI probe failed: %s", e)
 
         user_roaming = os.environ.get("APPDATA", "")
         user_local = os.environ.get("LOCALAPPDATA", "")
@@ -148,8 +152,8 @@ class SpotifyManager:
                         full_p = os.path.join(windows_apps, entry, "Spotify.exe")
                         if os.path.exists(full_p):
                             candidate_paths.append(full_p)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("WindowsApps Spotify scan failed: %s", e)
 
         for p in candidate_paths:
             if p and os.path.exists(p):
@@ -161,8 +165,8 @@ class SpotifyManager:
             winreg.CloseKey(key)
             if val and os.path.exists(val):
                 return val
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("HKLM Spotify App Paths probe failed: %s", e)
 
         try:
             key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\Spotify.exe")
@@ -170,8 +174,8 @@ class SpotifyManager:
             winreg.CloseKey(key)
             if val and os.path.exists(val):
                 return val
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("HKCU Spotify App Paths probe failed: %s", e)
 
         return None
 
@@ -190,19 +194,21 @@ class SpotifyManager:
                 else:
                     subprocess.Popen([installed_path], start_new_session=True)
                 return True
-            except Exception:
+            except Exception as e:
+                logger.debug("Linux Spotify exec launch failed (%s), trying URI: %s", installed_path, e)
                 return open_path("spotify:")
 
         try:
             subprocess.Popen([installed_path])
             return True
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Windows Spotify exe launch failed (%s): %s", installed_path, e)
 
         try:
             subprocess.Popen(["cmd", "/c", "start", "spotify:"], shell=True)
             return True
-        except Exception:
+        except Exception as e:
+            logger.warning("Spotify URI launch failed: %s", e)
             return False
 
     def _ensure_active_device_async(self):
@@ -225,7 +231,7 @@ class SpotifyManager:
                     return True
 
         except Exception as e:
-            print(f"[Spotify Device Async Error]: {e}")
+            logger.warning("[Spotify Device Async Error]: %s", e)
         return False
 
     def play_query(self, query):
@@ -257,7 +263,7 @@ class SpotifyManager:
                         artist_uri = artists[0]["uri"]
                         self.sp.start_playback(device_id=self.device_id, context_uri=artist_uri)
             except Exception as e:
-                print(f"[Spotify Play Error]: {e}")
+                logger.error("[Spotify Play Error]: %s", e)
 
         threading.Thread(target=_async_play, daemon=True).start()
         return f"Включаю {display_name} в Spotify"
@@ -291,7 +297,7 @@ class SpotifyManager:
                     all_uris = track_uris[:5] + rec_uris
                     self.sp.start_playback(device_id=self.device_id, uris=all_uris)
             except Exception as e:
-                print(f"[Spotify Wave Error]: {e}")
+                logger.error("[Spotify Wave Error]: %s", e)
 
         threading.Thread(target=_async_wave, daemon=True).start()
         return True
@@ -307,7 +313,7 @@ class SpotifyManager:
                 else:
                     self.sp.start_playback()
             except Exception as e:
-                print(f"[Spotify Pause Error]: {e}")
+                logger.error("[Spotify Pause Error]: %s", e)
         threading.Thread(target=_async_toggle, daemon=True).start()
 
     def stop(self):
@@ -316,8 +322,8 @@ class SpotifyManager:
                 return
             try:
                 self.sp.pause_playback()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Spotify stop pause failed: %s", e)
         threading.Thread(target=_async_stop, daemon=True).start()
         return "Выключаю музыку"
 
@@ -337,7 +343,7 @@ class SpotifyManager:
                     track_id = current["item"]["id"]
                     self.sp.current_user_saved_tracks_add([track_id])
             except Exception as e:
-                print(f"[Spotify Like Error]: {e}")
+                logger.error("[Spotify Like Error]: %s", e)
         threading.Thread(target=_async_like, daemon=True).start()
 
     def unlike_current(self):
@@ -350,7 +356,7 @@ class SpotifyManager:
                     track_id = current["item"]["id"]
                     self.sp.current_user_saved_tracks_delete([track_id])
             except Exception as e:
-                print(f"[Spotify Unlike Error]: {e}")
+                logger.error("[Spotify Unlike Error]: %s", e)
         threading.Thread(target=_async_unlike, daemon=True).start()
 
     def set_shuffle(self, state: bool = True):

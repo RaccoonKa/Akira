@@ -1,6 +1,9 @@
 import onnxruntime as ort
+from core.logger import get_logger
 from core.utils.config import get_resource_path
 from core.utils.onnx_runtime import get_onnx_execution_providers
+
+logger = get_logger("asr_corrector")
 
 
 class ASRCorrector:
@@ -36,7 +39,8 @@ class ASRCorrector:
                     decoder_file_name="decoder_model.onnx",
                     decoder_with_past_file_name="decoder_with_past_model.onnx"
                 )
-            except Exception:
+            except Exception as e:
+                logger.debug("[ASR Corrector] Primary provider %s failed (%s), falling back to CPU", primary_provider, e)
                 self.model = None
 
         if self.model is None:
@@ -75,5 +79,5 @@ class ASRCorrector:
             corrected = self.tokenizer.decode(outputs[0], skip_special_tokens=True)
             return corrected.strip()
         except Exception as e:
-            print(f"[ASR Corrector Warning]: {e}")
+            logger.warning("[ASR Corrector Warning]: %s", e)
             return clean_text

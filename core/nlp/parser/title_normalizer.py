@@ -1,13 +1,18 @@
 import re
+from core.logger import get_logger
+
+logger = get_logger("title_normalizer")
 
 try:
     import pymorphy3
     morph = pymorphy3.MorphAnalyzer()
-except Exception:
+except Exception as exc_v3:
+    logger.debug("pymorphy3 unavailable (%s), trying pymorphy2", exc_v3)
     try:
         import pymorphy2
         morph = pymorphy2.MorphAnalyzer()
-    except Exception:
+    except Exception as exc_v2:
+        logger.debug("pymorphy2 unavailable (%s), morphology disabled", exc_v2)
         morph = None
 
 

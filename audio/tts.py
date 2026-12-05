@@ -182,7 +182,7 @@ def _load_pronunciation_dictionary():
             escaped_keys = [re.escape(k) for k in sorted_keys]
             COMPILED_DICT_REGEX = re.compile(r'(?<!\w)(' + '|'.join(escaped_keys) + r')(?!\w)', flags=re.IGNORECASE)
         except Exception as e:
-            print(f"[Pronunciation Dict Error]: {e}")
+            logger.warning("[Pronunciation Dict Error]: %s", e)
             CUSTOM_DICTIONARY = {}
             COMPILED_DICT_REGEX = None
 
@@ -252,7 +252,7 @@ def _load_laugh_samples(target_sr=22050):
                 int16_bytes = np.clip(audio, -32768, 32767).astype(np.int16).tobytes()
                 samples.append(int16_bytes)
             except Exception as e:
-                print(f"[Laugh Load Error] {chosen}: {e}")
+                logger.warning("[Laugh Load Error] %s: %s", chosen, e)
 
     _LAUGH_CACHE[target_sr] = samples
     return samples
@@ -310,7 +310,7 @@ def load_piper_voice(model_path, config_path, espeak_data_dir=None):
                     session = None
             except Exception as e:
                 label = describe_execution_provider(primary)
-                print(f"[TTS Warning]: {label} недоступен для {os.path.basename(model_path)} ({e}). Откат на CPU.")
+                logger.warning("[TTS Warning]: %s недоступен для %s (%s). Откат на CPU.", label, os.path.basename(model_path), e)
                 session = None
 
         if session is None:
@@ -321,7 +321,8 @@ def load_piper_voice(model_path, config_path, espeak_data_dir=None):
         if data_dir and os.path.exists(data_dir):
             voice_kwargs["espeak_data_dir"] = Path(data_dir)
         voice = PiperVoice(**voice_kwargs)
-    except Exception:
+    except Exception as e:
+        logger.debug("Direct PiperVoice session init fallback to PiperVoice.load: %s", e)
         if not os.path.exists(data_dir):
             voice = PiperVoice.load(model_path=model_path, config_path=config_path)
         else:
@@ -331,12 +332,12 @@ def load_piper_voice(model_path, config_path, espeak_data_dir=None):
 
     if active_provider != "CPUExecutionProvider":
         label = describe_execution_provider(active_provider)
-        print(f"[TTS]: Модель {os.path.basename(model_path)} запущена на GPU ({label})")
+        logger.info("[TTS]: Модель %s запущена на GPU (%s)", os.path.basename(model_path), label)
     else:
         if sys.platform == "win32":
-            print(f"[TTS]: GPU-провайдер (DirectML/CUDA) не найден. {os.path.basename(model_path)} работает на CPU.")
+            logger.info("[TTS]: GPU-провайдер (DirectML/CUDA) не найден. %s работает на CPU.", os.path.basename(model_path))
         else:
-            print(f"[TTS]: GPU-провайдер ONNX (CUDA/ROCm) не найден. {os.path.basename(model_path)} работает на CPU.")
+            logger.info("[TTS]: GPU-провайдер ONNX (CUDA/ROCm) не найден. %s работает на CPU.", os.path.basename(model_path))
 
     return voice
 
@@ -412,7 +413,7 @@ class TTSThread(QThread):
             try:
                 self.whisper_voice = load_piper_voice(WHISPER_VOICE_ONNX, WHISPER_VOICE_JSON)
             except Exception as e:
-                print(f"[Whisper Piper Init Error]: {e}")
+                logger.warning("[Whisper Piper Init Error]: %s", e)
 
     def _clean_text_for_tts(self, text, is_clause=False):
         if not text:
@@ -676,8 +677,8 @@ class TTSThread(QThread):
                 while not self._audio_queue.empty():
                     self._audio_queue.get_nowait()
                 self._audio_queue.put(None)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("TTS stop audio queue clear skipped: %s", e)
 
         ym_manager.unduck()
         if self.isRunning():

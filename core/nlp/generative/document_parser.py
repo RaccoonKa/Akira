@@ -1,5 +1,7 @@
 import os
-import importlib.util
+from core.logger import get_logger
+
+logger = get_logger("document_parser")
 
 class DocumentParser:
     def __init__(self):
@@ -37,6 +39,7 @@ class DocumentParser:
             else:
                 return f"Формат {ext} пока не поддерживается."
         except Exception as e:
+            logger.warning("[DocumentParser Error] (%s): %s", file_path, e)
             return f"Ошибка при чтении файла: {e}"
 
     def _parse_txt(self, file_path):

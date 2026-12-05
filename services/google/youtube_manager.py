@@ -4,7 +4,10 @@ import webbrowser
 import threading
 import time
 import requests
+from core.logger import get_logger
 from core.utils.platform_utils import get_pyautogui, is_wayland
+
+logger = get_logger("youtube_manager")
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
@@ -24,8 +27,8 @@ class YouTubeManager:
         if pag:
             try:
                 pag.press('f')
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("YouTube fullscreen key press skipped: %s", e)
 
     def _resolve_first_video(self, query: str):
         encoded_query = urllib.parse.quote(query)
@@ -44,7 +47,7 @@ class YouTubeManager:
                     first_title = titles[0] if titles else query
                     return f"https://www.youtube.com/watch?v={first_id}", first_title
         except Exception as e:
-            print(f"[YouTube Search Error]: {e}")
+            logger.warning("[YouTube Search Error]: %s", e)
 
         return f"https://www.youtube.com/results?search_query={encoded_query}", query
 

@@ -4,8 +4,11 @@ import uuid
 from datetime import datetime, timedelta
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal, QUrl
 from PyQt6.QtMultimedia import QSoundEffect
+from core.logger import get_logger
 from core.utils.config import get_user_data_path, get_resource_path
 from core.system.volume_ducker import volume_ducker
+
+logger = get_logger("reminder_manager")
 
 
 class ReminderManager(QObject):
@@ -46,7 +49,8 @@ class ReminderManager(QObject):
         try:
             with open(self.file_path, "r", encoding="utf-8") as f:
                 raw_list = json.load(f)
-        except Exception:
+        except Exception as e:
+            logger.warning("Failed to read reminders file %s: %s", self.file_path, e)
             raw_list = []
 
         valid_tasks = []
@@ -61,8 +65,8 @@ class ReminderManager(QObject):
                     if item.get("type") == "reminder":
                         if now - fire_at <= timedelta(hours=2):
                             missed_reminders.append(item.get("text", "Без темы"))
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Skipping invalid reminder entry: %s", e)
 
         self.tasks = valid_tasks
         self._save_tasks()
@@ -76,7 +80,7 @@ class ReminderManager(QObject):
             with open(self.file_path, "w", encoding="utf-8") as f:
                 json.dump(self.tasks, f, ensure_ascii=False, indent=2)
         except Exception as e:
-            print(f"[ReminderManager Save Error]: {e}", flush=True)
+            logger.error("[ReminderManager Save Error]: %s", e)
 
     def _on_sound_status_changed(self):
         if self.sound_effect.status() == QSoundEffect.Status.Error:
@@ -199,7 +203,7 @@ class ReminderManager(QObject):
                 self.sound_effect.play()
                 return True
             except Exception as e:
-                print(f"[Sound Error]: {e}", flush=True)
+                logger.warning("[Sound Error]: %s", e)
                 return False
 
         return False
@@ -295,8 +299,8 @@ class ReminderManager(QObject):
                     ready_tasks.append(task)
                 else:
                     remaining_tasks.append(task)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Skipping invalid reminder in tick: %s", e)
 
         if ready_tasks:
             self.tasks = remaining_tasks

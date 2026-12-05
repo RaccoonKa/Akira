@@ -18,7 +18,10 @@ from PyQt6.QtGui import (
     QBrush, QPainterPath, QFont, QFontDatabase, QIcon, QPixmap
 )
 
+from core.logger import get_logger
 from core.utils.config import save_config, load_config, get_user_data_path, get_resource_path
+
+logger = get_logger("onboarding_wizard")
 from gui.windows.settings_window import ModernToggle, NoScrollComboBox
 from gui.styles import get_main_style
 from gui.ui_helpers import handle_drag_press, handle_drag_move, handle_drag_release, open_files_dialog
@@ -865,8 +868,8 @@ class OnboardingWizard(QDialog):
             try:
                 tint = "20E8EEF5" if theme == "light" else "25080805"
                 enable_window_acrylic(int(self.winId()), tint)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Onboarding acrylic tint skipped: %s", e)
 
         self.update()
 
@@ -1269,8 +1272,8 @@ class OnboardingWizard(QDialog):
             for f in files:
                 try:
                     shutil.copy(f, os.path.join(face_dir, os.path.basename(f)))
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.warning("Onboarding owner face copy failed (%s): %s", f, e)
             self._update_face_count_btn()
 
     def _create_step4(self):

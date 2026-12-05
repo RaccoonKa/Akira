@@ -1,14 +1,17 @@
 import ctypes
 from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
 from comtypes import CLSCTX_ALL, CoInitialize
+from core.logger import get_logger
 from core.utils.platform_utils import get_pyautogui
+
+logger = get_logger("audio_control_win")
 
 
 def _get_endpoint_volume():
     try:
         CoInitialize()
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug("CoInitialize skipped: %s", e)
     devices = AudioUtilities.GetSpeakers()
     if hasattr(devices, "EndpointVolume"):
         return devices.EndpointVolume
@@ -29,8 +32,8 @@ def volume_up(delta: int = 10) -> str:
             new_level = min(100, current_level + delta)
             volume.SetMasterVolumeLevelScalar(new_level / 100.0, None)
             return "Сделала"
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug("Win volume_up endpoint fallback: %s", e)
 
     pag = get_pyautogui()
     if pag:
@@ -48,8 +51,8 @@ def volume_down(delta: int = 10) -> str:
             new_level = max(0, current_level - delta)
             volume.SetMasterVolumeLevelScalar(new_level / 100.0, None)
             return "Сделала"
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug("Win volume_down endpoint fallback: %s", e)
 
     pag = get_pyautogui()
     if pag:
@@ -66,7 +69,8 @@ def set_volume(level: int) -> str:
         if volume:
             volume.SetMasterVolumeLevelScalar(level / 100.0, None)
         return "Сделала"
-    except Exception:
+    except Exception as e:
+        logger.warning("Win set_volume failed: %s", e)
         return "Сделала"
 
 

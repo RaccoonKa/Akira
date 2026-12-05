@@ -4,6 +4,9 @@ from PyQt6.QtWidgets import QWidget, QHBoxLayout, QPushButton, QLineEdit
 from PyQt6.QtCore import Qt, QPoint, QRectF, QTimer, QVariantAnimation, QEasingCurve, pyqtSignal, QSize, QByteArray, QPointF
 from PyQt6.QtGui import QPainter, QPen, QColor, QLinearGradient, QBrush, QPainterPath, QFont, QIcon, QPixmap
 from PyQt6.QtSvg import QSvgRenderer
+from core.logger import get_logger
+
+logger = get_logger("mini_window")
 
 try:
     from gui.components.blur import enable_window_acrylic
@@ -488,8 +491,8 @@ class MiniWindow(QWidget):
             try:
                 tint = "20E8EEF5" if self.current_theme == "light" else "25080805"
                 enable_window_acrylic(int(self.winId()), tint)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("MiniWindow acrylic effect skipped: %s", e)
 
     def paintEvent(self, event):
         painter = QPainter(self)
