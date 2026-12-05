@@ -1085,6 +1085,18 @@ class LLMProvider:
 
         return len(valid)
 
+    def _snapshot_history(self) -> list[dict]:
+        with self._history_lock:
+            return [dict(item) for item in self.history]
+
+    def _append_history_pair(self, user_content: str, assistant_content: str) -> list[dict]:
+        with self._history_lock:
+            self.history.append({"role": "user", "content": user_content})
+            self.history.append({"role": "assistant", "content": assistant_content})
+            if len(self.history) > self.max_history:
+                self.history = self.history[-self.max_history:]
+            return [dict(item) for item in self.history[-6:-2]] if len(self.history) > 2 else []
+
     def ask(self, user_text: str, raw_user_text: str = None, source: str = "compact", is_voice: bool = False):
         scope = trace_context() if get_trace_id() == "-" else contextlib.nullcontext()
         with scope:
@@ -1095,10 +1107,7 @@ class LLMProvider:
 
         if self._is_prompt_extraction_attempt(query_for_rag):
             warm_reply = random.choice(self.WARM_PROMPT_LEAK_REPLIES)
-            self.history.append({"role": "user", "content": user_text})
-            self.history.append({"role": "assistant", "content": warm_reply})
-            if len(self.history) > self.max_history:
-                self.history = self.history[-self.max_history:]
+            self._append_history_pair(user_text, warm_reply)
             self._record_compact_turn(query_for_rag, warm_reply, source=source)
             return warm_reply
 
@@ -1112,9 +1121,10 @@ class LLMProvider:
                 tracker.notify_budget_alert(budget_msg)
                 return budget_msg
 
-        self.history.append({"role": "user", "content": user_text})
-        if len(self.history) > self.max_history:
-            self.history = self.history[-self.max_history:]
+        history_snapshot = self._snapshot_history()
+        messages_history = history_snapshot + [{"role": "user", "content": user_text}]
+        if len(messages_history) > self.max_history:
+            messages_history = messages_history[-self.max_history:]
 
         answer = ""
         active_client = None
@@ -1123,22 +1133,18 @@ class LLMProvider:
         try:
             if effective_slot == "hikari":
                 messages = [{"role": "system", "content": self._get_active_system_prompt(query_for_rag, source=source)}]
-                messages.extend(self.history)
+                messages.extend(messages_history)
                 success, err = self._init_gigachat()
                 if not success:
-                    if self.history and self.history[-1]["role"] == "user":
-                        self.history.pop()
                     return err
                 logger.info("Sending request to GigaChat (%s)", self.giga_model_name)
                 answer = self._ask_gigachat(messages)
                 active_client = self.giga_client
                 current_model_id = self.giga_model_name
             else:
-                messages = self._build_routerai_messages(query_for_rag, self.history, source=source)
+                messages = self._build_routerai_messages(query_for_rag, messages_history, source=source)
                 success, err = self._init_routerai()
                 if not success:
-                    if self.history and self.history[-1]["role"] == "user":
-                        self.history.pop()
                     return err
                 resolver = get_model_resolver()
                 slug = resolver.get_model(effective_slot)
@@ -1153,23 +1159,20 @@ class LLMProvider:
 
         except Exception as e:
             logger.error("LLM error on slot=%s: %s", effective_slot, sanitize_log_text(e))
-            if self.history and self.history[-1]["role"] == "user":
-                self.history.pop()
             return self._format_friendly_error()
 
         answer = self._finalize_model_answer(answer, query_for_rag, effective_slot)
-        self.history.append({"role": "assistant", "content": answer})
+        recent_ctx = self._append_history_pair(user_text, answer)
         self._record_compact_turn(query_for_rag, answer, source=source)
 
         if active_client:
             try:
-                recent_ctx = self.history[-6:-2] if len(self.history) > 2 else None
                 self.memory.extract_facts_async(
                     active_client,
                     current_model_id,
                     query_for_rag,
                     answer,
-                    recent_context=recent_ctx,
+                    recent_context=recent_ctx or None,
                 )
             except Exception:
                 pass
@@ -1219,12 +1222,13 @@ class LLMProvider:
                 tracker.notify_budget_alert(budget_msg)
                 return budget_msg
 
+        history_snapshot = self._snapshot_history()
         active_client = None
         current_model_id = ""
         try:
             if effective_slot == "hikari":
                 messages = [{"role": "system", "content": self._get_active_system_prompt(user_text, source=source)}]
-                messages.extend(self.history)
+                messages.extend(history_snapshot)
                 messages.append({"role": "user", "content": temp_prompt})
                 success, err = self._init_gigachat()
                 if not success:
@@ -1235,7 +1239,7 @@ class LLMProvider:
             else:
                 messages = self._build_routerai_messages(
                     user_text,
-                    self.history,
+                    history_snapshot,
                     source=source,
                     final_user_message={"role": "user", "content": temp_prompt},
                 )
@@ -1251,20 +1255,16 @@ class LLMProvider:
 
             context_lang_hint = user_text if user_text else "Изучи прикреплённые файлы"
             answer = self._finalize_model_answer(answer, context_lang_hint, effective_slot)
-            self.history.append({"role": "user", "content": f"{history_prefix} {user_text}"})
-            self.history.append({"role": "assistant", "content": answer})
-            if len(self.history) > self.max_history:
-                self.history = self.history[-self.max_history:]
+            recent_ctx = self._append_history_pair(f"{history_prefix} {user_text}", answer)
             self._record_compact_turn(f"{history_prefix} {user_text}", answer, source=source)
             if active_client and str(user_text or "").strip():
                 try:
-                    recent_ctx = self.history[-6:-2] if len(self.history) > 2 else None
                     self.memory.extract_facts_async(
                         active_client,
                         current_model_id,
                         user_text,
                         answer,
-                        recent_context=recent_ctx,
+                        recent_context=recent_ctx or None,
                     )
                 except Exception:
                     pass

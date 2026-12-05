@@ -523,6 +523,7 @@ class TelegramBotThread(QThread):
         active_ws_client = self
         self.loop = None
         self.ws = None
+        self._stop_event = threading.Event()
         self._running = True
         self.download_watcher = DownloadWatcher()
 
@@ -561,7 +562,7 @@ class TelegramBotThread(QThread):
         if outgoing_queue is None:
             outgoing_queue = asyncio.Queue()
 
-        while self._running:
+        while self._running and not self._stop_event.is_set() and not self.isInterruptionRequested():
             try:
                 async with websockets.connect(
                         ws_url,
@@ -837,13 +838,17 @@ class TelegramBotThread(QThread):
 
     def stop(self):
         self._running = False
+        self._stop_event.set()
+        self.requestInterruption()
         if hasattr(self, 'download_watcher'):
             self.download_watcher.stop()
         if self.loop and self.loop.is_running():
             def _cancel_all():
                 for task in asyncio.all_tasks(self.loop):
                     task.cancel()
-            self.loop.call_soon_threadsafe(_cancel_all)
-        if not self.wait(800):
-            self.terminate()
-            self.wait(200)
+            try:
+                self.loop.call_soon_threadsafe(_cancel_all)
+            except Exception:
+                pass
+        if self.isRunning():
+            self.wait(1800)

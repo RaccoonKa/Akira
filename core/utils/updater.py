@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import requests
 from packaging import version
 from PyQt6.QtCore import QThread, pyqtSignal
@@ -90,11 +91,21 @@ def get_update_filename(download_url: str, asset_name: str = "") -> str:
 class UpdateCheckerThread(QThread):
     update_available = pyqtSignal(str, str, str)
 
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._stop_event = threading.Event()
+
+    def stop(self):
+        self._stop_event.set()
+        self.requestInterruption()
+
     def run(self):
         url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
         headers = {"User-Agent": "Akira-Client-App"}
         try:
             resp = requests.get(url, headers=headers, timeout=12)
+            if self._stop_event.is_set() or self.isInterruptionRequested():
+                return
             if resp.status_code == 200:
                 data = resp.json()
                 latest_tag = data.get("tag_name", "").lstrip("v")
@@ -103,7 +114,7 @@ class UpdateCheckerThread(QThread):
                 download_url, _asset_name = select_release_asset(data.get("assets", []))
 
                 if latest_tag and version.parse(latest_tag) > version.parse(CURRENT_VERSION):
-                    if download_url:
+                    if download_url and not self._stop_event.is_set() and not self.isInterruptionRequested():
                         self.update_available.emit(latest_tag, changelog, download_url)
         except Exception as e:
             print(f"[Update Checker Warning]: GitHub временно недоступен ({e})")
@@ -118,6 +129,11 @@ class DownloaderThread(QThread):
         super().__init__()
         self.download_url = download_url
         self.asset_name = asset_name
+        self._stop_event = threading.Event()
+
+    def stop(self):
+        self._stop_event.set()
+        self.requestInterruption()
 
     def run(self):
         try:
@@ -131,12 +147,16 @@ class DownloaderThread(QThread):
 
             with open(temp_path, "wb") as f:
                 for idx, part_url in enumerate(urls):
+                    if self._stop_event.is_set() or self.isInterruptionRequested():
+                        return
                     resp = requests.get(part_url, stream=True, timeout=15)
                     resp.raise_for_status()
                     total_size = int(resp.headers.get("content-length", 0))
                     downloaded = 0
 
                     for chunk in resp.iter_content(chunk_size=65536):
+                        if self._stop_event.is_set() or self.isInterruptionRequested():
+                            return
                         if chunk:
                             f.write(chunk)
                             downloaded += len(chunk)
@@ -145,13 +165,17 @@ class DownloaderThread(QThread):
                                 percent = int(((idx + part_frac) / part_count) * 100)
                                 self.progress_changed.emit(min(100, percent))
 
+            if self._stop_event.is_set() or self.isInterruptionRequested():
+                return
+
             if sys.platform != "win32" and temp_path.lower().endswith(".appimage"):
                 os.chmod(temp_path, 0o755)
 
             self.progress_changed.emit(100)
             self.download_finished.emit(temp_path)
         except Exception as e:
-            self.error_occurred.emit(str(e))
+            if not self._stop_event.is_set() and not self.isInterruptionRequested():
+                self.error_occurred.emit(str(e))
 
 
 def _apply_linux_update(installer_path: str):

@@ -3,6 +3,7 @@ import sys
 import re
 import json
 import queue
+import threading
 import time
 import numpy as np
 import sounddevice as sd
@@ -91,6 +92,7 @@ class STTThread(QThread):
             base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
         self._running = True
+        self._stop_event = threading.Event()
         self.is_paused = False
         self.samplerate = 16000
         self._stream_samplerate = self.samplerate
@@ -380,7 +382,7 @@ class STTThread(QThread):
         self.listening_state_changed.emit(False)
 
         try:
-            while self._running:
+            while self._running and not self._stop_event.is_set() and not self.isInterruptionRequested():
                 # 1. Проверка смены устройства и здоровья потока
                 device_check_counter += 1
                 check_limit = 15 if (stream is not None and stream.active) else retry_threshold
@@ -567,11 +569,12 @@ class STTThread(QThread):
 
     def stop_thread(self):
         self._running = False
+        self._stop_event.set()
+        self.requestInterruption()
         ym_manager.unduck()
         try:
             self.audio_queue.put_nowait(b"")
         except Exception:
             pass
-        if not self.wait(1500):
-            self.terminate()
-            self.wait(1000)
+        if self.isRunning():
+            self.wait(2000)

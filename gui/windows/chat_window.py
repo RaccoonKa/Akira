@@ -9,6 +9,7 @@ import re
 import datetime
 import ctypes
 import struct
+import threading
 import numpy as np
 import psutil
 from core.logger import generate_trace_id, trace_context
@@ -388,7 +389,11 @@ class AudioVisualizerWorker(QThread):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.running = True
+        self._stop_event = threading.Event()
         self.peak_level = 0.02
+
+    def _should_stop(self) -> bool:
+        return (not self.running) or self._stop_event.is_set() or self.isInterruptionRequested()
 
     def run(self):
         if CoInitialize:
@@ -406,11 +411,11 @@ class AudioVisualizerWorker(QThread):
             return
 
         last_err_ts = 0.0
-        while self.running:
+        while not self._should_stop():
             try:
                 default_speaker = sc.default_speaker()
                 if not default_speaker:
-                    self.msleep(500)
+                    self._stop_event.wait(0.5)
                     continue
 
                 mic = None
@@ -426,7 +431,7 @@ class AudioVisualizerWorker(QThread):
                         mic = matching[0] if matching else loopbacks[0]
 
                 if not mic:
-                    self.msleep(500)
+                    self._stop_event.wait(0.5)
                     continue
 
                 rate_candidates = [48000, 44100] if sys.platform != "win32" else [None, 44100]
@@ -436,9 +441,9 @@ class AudioVisualizerWorker(QThread):
                     try:
                         with mic.recorder(samplerate=sr, blocksize=2048) as recorder:
                             opened = True
-                            while self.running:
+                            while not self._should_stop():
                                 data = recorder.record(numframes=2048)
-                                if not self.running:
+                                if self._should_stop():
                                     break
 
                                 samples = data[:, 0] if data.ndim > 1 else data
@@ -459,9 +464,9 @@ class AudioVisualizerWorker(QThread):
                         break
                     except Exception as open_err:
                         last_open_err = open_err
-                        if not self.running:
+                        if self._should_stop():
                             break
-                if not opened and last_open_err is not None and self.running:
+                if not opened and last_open_err is not None and not self._should_stop():
                     raise last_open_err
 
             except Exception as e:
@@ -469,10 +474,7 @@ class AudioVisualizerWorker(QThread):
                 if now_ts - last_err_ts >= 30.0:
                     print(f"[Audio Visualizer Error]: {e}")
                     last_err_ts = now_ts
-                for _ in range(8):
-                    if not self.running:
-                        break
-                    self.msleep(100)
+                self._stop_event.wait(0.8)
 
         if CoUninitialize:
             try:
@@ -482,10 +484,10 @@ class AudioVisualizerWorker(QThread):
 
     def stop(self):
         self.running = False
+        self._stop_event.set()
+        self.requestInterruption()
         if self.isRunning():
-            if not self.wait(1200):
-                self.terminate()
-                self.wait(1000)
+            self.wait(1500)
 
 
 class CommandWorker(QThread):
@@ -499,8 +501,18 @@ class CommandWorker(QThread):
         self.is_voice = is_voice
         self.attached_file = attached_file
         self.trace_id = str(trace_id or "").strip() or generate_trace_id()
+        self._stop_event = threading.Event()
+
+    def stop(self):
+        self._stop_event.set()
+        self.requestInterruption()
+
+    def _is_cancelled(self) -> bool:
+        return self._stop_event.is_set() or self.isInterruptionRequested()
 
     def run(self):
+        if self._is_cancelled():
+            return
         with trace_context(self.trace_id):
             response = self.parser.process_command(
                 self.text,
@@ -508,7 +520,8 @@ class CommandWorker(QThread):
                 is_voice=self.is_voice,
                 attached_file=self.attached_file
             )
-        self.result_ready.emit(response)
+        if not self._is_cancelled():
+            self.result_ready.emit(response)
 
 
 class AmbientChatterWorker(QThread):
@@ -518,9 +531,19 @@ class AmbientChatterWorker(QThread):
         super().__init__(parent)
         self.llm = llm
         self.recent_phrases = list(recent_phrases or [])
+        self._stop_event = threading.Event()
+
+    def stop(self):
+        self._stop_event.set()
+        self.requestInterruption()
+
+    def _is_cancelled(self) -> bool:
+        return self._stop_event.is_set() or self.isInterruptionRequested()
 
     def run(self):
         try:
+            if self._is_cancelled():
+                return
             from services.ambient_chatter import AmbientChatterGenerator
             from core.system.activity_tracker import activity_tracker
 
@@ -535,7 +558,7 @@ class AmbientChatterWorker(QThread):
                 activity_summary=summary,
                 recent_phrases=self.recent_phrases,
             )
-            if res and res[0]:
+            if res and res[0] and not self._is_cancelled():
                 self.phrase_ready.emit(res[0], res[1])
         except Exception as e:
             print(f"[AmbientChatter Warning]: {e}")
@@ -549,8 +572,18 @@ class TorrServerDownloadWorker(QThread):
     def __init__(self, movie_payload: dict, parent=None):
         super().__init__(parent)
         self.movie_payload = movie_payload or {}
+        self._stop_event = threading.Event()
+
+    def stop(self):
+        self._stop_event.set()
+        self.requestInterruption()
+
+    def _is_cancelled(self) -> bool:
+        return self._stop_event.is_set() or self.isInterruptionRequested()
 
     def run(self):
+        if self._is_cancelled():
+            return
         from services.torrent.torrserver_manager import torr_manager
 
         title = self.movie_payload.get("title", "Видео")
@@ -558,15 +591,20 @@ class TorrServerDownloadWorker(QThread):
         is_series = bool(self.movie_payload.get("is_series", False))
 
         ok, info = torr_manager.download_linux_binary()
+        if self._is_cancelled():
+            return
         if not ok:
             self.download_failed.emit(f"Не удалось скачать TorrServer: {info}")
             return
 
         if not torr_manager.start_server():
-            self.download_failed.emit("TorrServer скачался, но не удалось запустить локальный сервер.")
+            if not self._is_cancelled():
+                self.download_failed.emit("TorrServer скачался, но не удалось запустить локальный сервер.")
             return
 
         stream_url = torr_manager.get_stream_url(magnet, is_series=is_series)
+        if self._is_cancelled():
+            return
         if not stream_url:
             self.download_failed.emit(f"В раздаче «{title}» не нашлось видеофайлов.")
             return
@@ -583,16 +621,29 @@ class VlcInstallWorker(QThread):
     def __init__(self, movie_payload: dict, parent=None):
         super().__init__(parent)
         self.movie_payload = movie_payload or {}
+        self._stop_event = threading.Event()
+
+    def stop(self):
+        self._stop_event.set()
+        self.requestInterruption()
+
+    def _is_cancelled(self) -> bool:
+        return self._stop_event.is_set() or self.isInterruptionRequested()
 
     def run(self):
+        if self._is_cancelled():
+            return
         from core.system.actions import ym_manager
         from services.torrent.torrserver_manager import torr_manager
         from services.torrent.vlc_player import vlc_player
 
         if not vlc_player.is_available():
             if not vlc_player.install_silent():
-                self.install_failed.emit("Не удалось установить VLC плеер автоматически. Открываю сайт.")
+                if not self._is_cancelled():
+                    self.install_failed.emit("Не удалось установить VLC плеер автоматически. Открываю сайт.")
                 return
+        if self._is_cancelled():
+            return
 
         try:
             ym_manager.reinit_vlc()
@@ -604,14 +655,18 @@ class VlcInstallWorker(QThread):
         is_series = bool(self.movie_payload.get("is_series", False))
 
         if not torr_manager.is_binary_installed():
-            self.need_torrserver.emit(dict(self.movie_payload))
+            if not self._is_cancelled():
+                self.need_torrserver.emit(dict(self.movie_payload))
             return
 
         if not torr_manager.start_server():
-            self.install_failed.emit("VLC установлен, но не удалось запустить локальный сервер TorrServer.")
+            if not self._is_cancelled():
+                self.install_failed.emit("VLC установлен, но не удалось запустить локальный сервер TorrServer.")
             return
 
         stream_url = torr_manager.get_stream_url(magnet, is_series=is_series)
+        if self._is_cancelled():
+            return
         if not stream_url:
             self.install_failed.emit(f"В раздаче «{title}» не нашлось видеофайлов.")
             return
@@ -4547,9 +4602,10 @@ class MainWindow(QWidget):
         was_playing = bool(getattr(self, "_ny_song_playing", False))
         self._awaiting_ny_speech_end = False
 
-        if self._ny_chime_player is not None:
+        chime_player = getattr(self, "_ny_chime_player", None)
+        if chime_player is not None:
             try:
-                self._ny_chime_player.stop()
+                chime_player.stop()
             except Exception:
                 pass
 
@@ -4995,11 +5051,55 @@ class MainWindow(QWidget):
             push_context_snapshot_to_server(force=True)
         except Exception:
             pass
-        if not event.spontaneous() or getattr(self, "_is_shutting_down", False):
+        if not event.spontaneous():
+            if not getattr(self, "_is_shutting_down", False) and (
+                hasattr(self, "tts_thread")
+                or hasattr(self, "stt_thread")
+                or hasattr(self, "vision_thread")
+                or hasattr(self, "audio_worker")
+                or hasattr(self, "telegram_thread")
+            ):
+                self.shutdown()
+            event.accept()
+            return
+        if getattr(self, "_is_shutting_down", False):
             event.accept()
             return
         event.ignore()
         self.close_animated()
+
+    @staticmethod
+    def _stop_worker_cooperatively(worker, stop_method: str = "stop", wait_ms: int = 800):
+        if worker is None:
+            return
+        stopper = getattr(worker, stop_method, None)
+        if callable(stopper):
+            try:
+                stopper()
+            except Exception:
+                pass
+        if hasattr(worker, "requestInterruption"):
+            try:
+                worker.requestInterruption()
+            except Exception:
+                pass
+        if hasattr(worker, "isRunning") and worker.isRunning():
+            worker.wait(wait_ms)
+        if hasattr(worker, "isRunning") and worker.isRunning():
+            detached = globals().setdefault("_SHUTDOWN_DETACHED_WORKERS", [])
+            if worker not in detached:
+                detached.append(worker)
+                try:
+                    worker.finished.connect(
+                        lambda w=worker: detached.remove(w) if w in detached else None
+                    )
+                except Exception:
+                    pass
+                try:
+                    if hasattr(worker, "setParent"):
+                        worker.setParent(None)
+                except Exception:
+                    pass
 
     def shutdown(self):
         if getattr(self, '_is_shutting_down', False):
@@ -5029,26 +5129,18 @@ class MainWindow(QWidget):
         if hasattr(self, 'battery_timer') and self.battery_timer and self.battery_timer.isActive():
             self.battery_timer.stop()
 
-        if hasattr(self, 'audio_worker') and self.audio_worker and self.audio_worker.isRunning():
-            self.audio_worker.stop()
+        if hasattr(self, 'audio_worker') and self.audio_worker:
+            self._stop_worker_cooperatively(self.audio_worker, stop_method="stop", wait_ms=1200)
 
-        if hasattr(self, 'tts_thread') and self.tts_thread and self.tts_thread.isRunning():
-            self.tts_thread.stop()
-            if not self.tts_thread.wait(1500):
-                self.tts_thread.terminate()
-                self.tts_thread.wait(1500)
+        if hasattr(self, 'tts_thread') and self.tts_thread:
+            self._stop_worker_cooperatively(self.tts_thread, stop_method="stop", wait_ms=1500)
 
         self.stop_vision()
-        if hasattr(self, 'vision_thread') and self.vision_thread and self.vision_thread.isRunning():
-            if not self.vision_thread.wait(1000):
-                self.vision_thread.terminate()
-                self.vision_thread.wait(1000)
+        if hasattr(self, 'vision_thread') and self.vision_thread:
+            self._stop_worker_cooperatively(self.vision_thread, stop_method="stop", wait_ms=1000)
 
-        if hasattr(self, 'stt_thread') and self.stt_thread and self.stt_thread.isRunning():
-            self.stt_thread.stop_thread()
-            if not self.stt_thread.wait(1500):
-                self.stt_thread.terminate()
-                self.stt_thread.wait(1500)
+        if hasattr(self, 'stt_thread') and self.stt_thread:
+            self._stop_worker_cooperatively(self.stt_thread, stop_method="stop_thread", wait_ms=1500)
 
         if hasattr(self, 'ide_bridge_server') and self.ide_bridge_server is not None:
             try:
@@ -5062,39 +5154,26 @@ class MainWindow(QWidget):
                 push_context_snapshot_to_server(force=True)
             except Exception:
                 pass
-            self.telegram_thread.stop()
-            if not self.telegram_thread.wait(1200):
-                self.telegram_thread.terminate()
-                self.telegram_thread.wait(1000)
+            self._stop_worker_cooperatively(self.telegram_thread, stop_method="stop", wait_ms=1500)
 
-        if hasattr(self, 'update_checker') and self.update_checker and self.update_checker.isRunning():
-            self.update_checker.terminate()
-            self.update_checker.wait(200)
+        if hasattr(self, 'update_checker') and self.update_checker:
+            self._stop_worker_cooperatively(self.update_checker, stop_method="stop", wait_ms=600)
 
         if hasattr(self, 'settings_panel') and getattr(self.settings_panel, 'downloader_thread', None):
-            dl = self.settings_panel.downloader_thread
-            if dl and dl.isRunning():
-                dl.terminate()
-                dl.wait(200)
+            self._stop_worker_cooperatively(self.settings_panel.downloader_thread, stop_method="stop", wait_ms=600)
 
         for studio_ref in (getattr(self, 'studio_panel', None), getattr(self, 'studio_frame', None)):
             if studio_ref:
                 if hasattr(studio_ref, 'anim_timer') and studio_ref.anim_timer.isActive():
                     studio_ref.anim_timer.stop()
                 for attr in ('worker', 'title_worker', 'media_worker'):
-                    sw = getattr(studio_ref, attr, None)
-                    if sw and sw.isRunning():
-                        sw.terminate()
-                        sw.wait(200)
+                    self._stop_worker_cooperatively(getattr(studio_ref, attr, None), stop_method="stop", wait_ms=600)
 
         for worker_name in (
             'voice_worker', 'text_worker', 'mini_text_worker', 'ambient_worker',
             '_vlc_install_worker', '_torrserver_download_worker',
         ):
-            worker = getattr(self, worker_name, None)
-            if worker and worker.isRunning():
-                worker.terminate()
-                worker.wait(200)
+            self._stop_worker_cooperatively(getattr(self, worker_name, None), stop_method="stop", wait_ms=600)
 
         if hasattr(self, 'command_parser') and hasattr(self.command_parser, 'reminder_manager'):
             self.command_parser.reminder_manager.stop_ringing()
