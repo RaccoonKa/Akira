@@ -6,7 +6,7 @@ from typing import Any, Awaitable, Callable
 
 import httpx
 
-from core.utils.config import get_user_data_path, load_config
+from core.utils.config import get_api_key, get_user_data_path, load_config
 
 VPS_MODELS_CONFIG_URL = "http://185.79.139.120:8000/api/models-config"
 ROUTERAI_MODELS_URL = "https://routerai.ru/api/v1/models"
@@ -286,10 +286,9 @@ class ModelResolver:
         if explicit_key and explicit_key.strip():
             return explicit_key.strip()
         cfg = load_config()
-        api_keys = cfg.get("api_keys", {}) if isinstance(cfg, dict) else {}
         return (
-            str(api_keys.get("routerai", "")).strip()
-            or str(api_keys.get("openrouter", "")).strip()
+            get_api_key("routerai", cfg=cfg)
+            or get_api_key("openrouter", cfg=cfg)
         )
 
     async def async_fetch_vps_candidates(self, slot: str, excluded: set[str]) -> list[str]:

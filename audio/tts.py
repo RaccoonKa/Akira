@@ -12,7 +12,10 @@ import onnxruntime as ort
 from PyQt6.QtCore import QThread, pyqtSignal
 from piper.voice import PiperVoice
 from piper.config import SynthesisConfig
+from core.logger import generate_trace_id, get_logger, sanitize_log_text, trace_context, track_stage
 from core.utils.config import get_resource_path, load_config
+
+logger = get_logger("tts")
 from core.utils.onnx_runtime import (
     describe_execution_provider,
     get_onnx_execution_providers,
@@ -394,13 +397,14 @@ class TTSThread(QThread):
         self.cached_greeting_sr = 22050
         self.warmup_text = "готов"
         self._audio_queue = None
+        self.trace_id = ""
 
     def _init_models(self):
         if self.main_voice is None and os.path.exists(MAIN_VOICE_ONNX):
             try:
                 self.main_voice = load_piper_voice(MAIN_VOICE_ONNX, MAIN_VOICE_JSON)
             except Exception as e:
-                print(f"[Main Piper Init Error]: {e}")
+                logger.error("Main Piper init error: %s", sanitize_log_text(e))
 
         if self._stopped:
             return
@@ -700,16 +704,22 @@ class TTSThread(QThread):
         else:
             self.say(self.greeting_to_precache if self.greeting_to_precache else "Привет!")
 
-    def say(self, text, is_whisper=False, speaker=None):
+    def say(self, text, is_whisper=False, speaker=None, trace_id=None):
         self.stop()
         self._is_warmup = False
         self._play_cached_flag = False
         self.text_to_speak = text
         self.is_whisper = is_whisper
+        self.trace_id = str(trace_id or "").strip() or generate_trace_id()
         self.start()
 
     def run(self):
         self._stopped = False
+        active_trace = self.trace_id or generate_trace_id()
+        with trace_context(active_trace):
+            self._run_traced()
+
+    def _run_traced(self):
         try:
             if self.main_voice is None or self.whisper_voice is None:
                 self._init_models()
@@ -785,10 +795,11 @@ class TTSThread(QThread):
             if not target_voice:
                 return
 
-            self._play_stream(target_voice, raw_text, is_whisper=self.is_whisper)
+            with track_stage("tts", logger):
+                self._play_stream(target_voice, raw_text, is_whisper=self.is_whisper)
 
         except Exception as e:
-            print(f"[TTS Stream Error]: {e}")
+            logger.error("TTS stream error: %s", sanitize_log_text(e))
             self.error_occurred.emit(str(e))
             if self._is_warmup:
                 self.warmup_finished.emit()

@@ -14,8 +14,11 @@ import re
 from datetime import datetime
 import requests
 
-from core.utils.config import load_config, get_user_data_path
+from core.logger import get_logger, sanitize_log_text
+from core.utils.config import get_api_key, load_config, get_user_data_path
 from core.utils.attachments import parse_attached_files
+
+logger = get_logger("media_provider")
 
 ROUTERAI_BASE_URL = "https://routerai.ru/api/v1"
 IMAGE_MODEL = "google/gemini-nano-banana-2.1"
@@ -30,9 +33,7 @@ class MediaProvider:
 
     def _get_api_key(self) -> str:
         cfg = load_config()
-        api_keys = cfg.get("api_keys", {})
-        key = api_keys.get("routerai", "").strip() or api_keys.get("openrouter", "").strip()
-        return key
+        return get_api_key("routerai", cfg=cfg) or get_api_key("openrouter", cfg=cfg)
 
     def is_available(self) -> bool:
         """Проверяет, подключен ли рабочий ключ RouterAI или OpenRouter."""

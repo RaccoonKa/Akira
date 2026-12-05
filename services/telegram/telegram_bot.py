@@ -21,7 +21,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from core.nlp.command_parser import CommandParser
 from core.system.actions import SystemActions
-from core.utils.config import get_user_data_path, load_config, save_config
+from core.utils.config import get_api_key, get_user_data_path, load_config, save_config
 from core.utils.text_cleaner import clean_chat_display_text
 from core.utils.platform_utils import take_screenshot_pil, open_video_capture, subprocess_no_window_kwargs
 
@@ -214,10 +214,9 @@ def send_alert_to_server(base64_img: str, caption: str):
 
 def build_cloud_profile_payload(cfg: dict | None = None) -> dict:
     data = cfg if isinstance(cfg, dict) else load_config()
-    api_keys = data.get("api_keys", {}) if isinstance(data.get("api_keys"), dict) else {}
     routerai_key = (
-        str(api_keys.get("routerai", "")).strip()
-        or str(api_keys.get("openrouter", "")).strip()
+        get_api_key("routerai", cfg=data)
+        or get_api_key("openrouter", cfg=data)
     )
     return {
         "action": "sync_cloud_profile",

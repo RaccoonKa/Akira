@@ -8,12 +8,16 @@ os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
 os.environ["TRANSFORMERS_VERBOSITY"] = "error"
 
+import contextlib
 import re
 import threading
 import random
 import numpy as np
 from datetime import datetime, timedelta
+from core.logger import get_logger, get_trace_id, sanitize_log_text, trace_context
 from core.system.actions import SystemActions, zapret_manager
+
+logger = get_logger("command_parser")
 from services.vpn.vpn_manager import VpnManager
 from core.utils.config import load_config
 from core.utils.text_cleaner import clean_voice_text
@@ -172,12 +176,12 @@ class CommandParser:
         try:
             self.nlu = JointNLU(model_dir="optimized_models/joint_nlu")
         except Exception as e:
-            print(f"[PARSER ERROR]: Не удалось загрузить JointNLU: {e}")
+            logger.error("Failed to load JointNLU: %s", sanitize_log_text(e))
 
         try:
             self.text_emotion_classifier._ensure_loaded()
         except Exception as e:
-            print(f"[PARSER ERROR]: Не удалось загрузить TextEmotion: {e}")
+            logger.error("Failed to load TextEmotion: %s", sanitize_log_text(e))
 
         self.is_ready = True
 
@@ -874,6 +878,19 @@ class CommandParser:
     def process_command(self, text, audio_data=None, is_voice=False, attached_file=None, source="compact"):
         if not text and not attached_file:
             return ""
+        scope = trace_context() if get_trace_id() == "-" else contextlib.nullcontext()
+        with scope:
+            return self._process_command_impl(
+                text,
+                audio_data=audio_data,
+                is_voice=is_voice,
+                attached_file=attached_file,
+                source=source,
+            )
+
+    def _process_command_impl(self, text, audio_data=None, is_voice=False, attached_file=None, source="compact"):
+        if not text and not attached_file:
+            return ""
 
         cfg = load_config()
         is_female = cfg.get("user_gender", "male").lower() == "female"
@@ -892,7 +909,7 @@ class CommandParser:
             if self.speaker_verifier.is_enrolled():
                 is_recognized, speaker_name, score, is_owner = self.speaker_verifier.verify(audio_data)
                 if not is_recognized:
-                    print(f"[VoiceID]: Чужой голос или звук из колонок (score={score:.2f}) -> игнорирую", flush=True)
+                    logger.info("VoiceID ignored speaker=%s score=%.2f", speaker_name, score)
                     return ""
 
         # --- Раздел 14: Протокол примирения и молчаливого игнора ---

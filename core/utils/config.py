@@ -3,7 +3,20 @@ import json
 import os
 import sys
 import hashlib
+import tempfile
 from core.utils.platform_utils import get_default_user_data_dir
+from core.logger import get_logger
+from core.secret_store import (
+    CONFIG_SECRET_MAPPING,
+    delete_api_key,
+    delete_secret,
+    get_api_key,
+    get_secret,
+    set_api_key,
+    set_secret,
+)
+
+logger = get_logger("config")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT_DIR = os.path.normpath(os.path.join(BASE_DIR, "..", ".."))
@@ -169,6 +182,57 @@ def _deep_merge(default: dict, custom: dict) -> dict:
     return merged
 
 
+def _write_raw_config_json(config_data: dict):
+    try:
+        os.makedirs(CONFIG_DIR, exist_ok=True)
+        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+            json.dump(config_data, f, ensure_ascii=False, indent=4)
+    except (PermissionError, OSError):
+        fallback_cfg_dir = get_user_data_path("configs")
+        fallback_cfg_file = os.path.join(fallback_cfg_dir, "config.json")
+        try:
+            os.makedirs(fallback_cfg_dir, exist_ok=True)
+            with open(fallback_cfg_file, "w", encoding="utf-8") as f:
+                json.dump(config_data, f, ensure_ascii=False, indent=4)
+        except Exception as e:
+            logger.error("Config save error: %s", e)
+
+
+def _strip_and_store_secrets(config_data: dict, delete_empty: bool = True) -> tuple[dict, int]:
+    sanitized = copy.deepcopy(config_data)
+    api_keys = sanitized.get("api_keys")
+    if not isinstance(api_keys, dict):
+        return sanitized, 0
+
+    stored_count = 0
+    is_temp_cfg = os.path.abspath(CONFIG_FILE).startswith(os.path.abspath(tempfile.gettempdir()))
+    for json_key, secret_name in CONFIG_SECRET_MAPPING.items():
+        if json_key not in api_keys:
+            continue
+        raw_val = str(api_keys.get(json_key, "") or "").strip()
+        if raw_val:
+            set_secret(secret_name, raw_val)
+            api_keys[json_key] = ""
+            stored_count += 1
+        elif delete_empty and not is_temp_cfg:
+            delete_secret(secret_name)
+    return sanitized, stored_count
+
+
+def _hydrate_secrets_in_memory(cfg: dict) -> dict:
+    api_keys = cfg.get("api_keys")
+    if not isinstance(api_keys, dict):
+        api_keys = {}
+        cfg["api_keys"] = api_keys
+    for json_key, secret_name in CONFIG_SECRET_MAPPING.items():
+        if str(api_keys.get(json_key, "") or "").strip():
+            continue
+        stored = get_secret(secret_name)
+        if stored:
+            api_keys[json_key] = stored
+    return cfg
+
+
 def load_config() -> dict:
     try:
         os.makedirs(CONFIG_DIR, exist_ok=True)
@@ -191,29 +255,26 @@ def load_config() -> dict:
                 with open(template_file, "r", encoding="utf-8") as f:
                     data = json.load(f)
                     cfg = _deep_merge(DEFAULT_CONFIG, data)
-                    save_config(cfg)
+                    sanitized, _ = _strip_and_store_secrets(cfg, delete_empty=False)
+                    _write_raw_config_json(sanitized)
             except Exception:
                 pass
 
     if cfg is None:
         cfg = copy.deepcopy(DEFAULT_CONFIG)
-        save_config(cfg)
+        sanitized, _ = _strip_and_store_secrets(cfg, delete_empty=False)
+        _write_raw_config_json(sanitized)
 
+    sanitized, migrated = _strip_and_store_secrets(cfg, delete_empty=False)
+    if migrated > 0:
+        _write_raw_config_json(sanitized)
+        logger.info("Migrated %d API secret(s) from config JSON into secure secret store.", migrated)
+
+    cfg = _hydrate_secrets_in_memory(cfg)
     cfg["is_developer"] = is_creator_key_valid()
     return cfg
 
 
 def save_config(config_data: dict):
-    try:
-        os.makedirs(CONFIG_DIR, exist_ok=True)
-        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-            json.dump(config_data, f, ensure_ascii=False, indent=4)
-    except (PermissionError, OSError):
-        fallback_cfg_dir = get_user_data_path("configs")
-        fallback_cfg_file = os.path.join(fallback_cfg_dir, "config.json")
-        try:
-            os.makedirs(fallback_cfg_dir, exist_ok=True)
-            with open(fallback_cfg_file, "w", encoding="utf-8") as f:
-                json.dump(config_data, f, ensure_ascii=False, indent=4)
-        except Exception as e:
-            print(f"[Config Save Error]: {e}", flush=True)
+    sanitized, _ = _strip_and_store_secrets(config_data, delete_empty=True)
+    _write_raw_config_json(sanitized)

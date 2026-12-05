@@ -6,7 +6,10 @@ import threading
 import time
 import uuid
 
+from core.logger import get_logger, sanitize_log_text
 from core.utils.config import get_user_data_path
+
+logger = get_logger("memory")
 
 MEMORY_VERSION = 3
 
@@ -190,7 +193,7 @@ class MemoryManager:
                             json.dump(old_data, cur_f, ensure_ascii=False, indent=4)
                     os.remove(old_path)
                 except Exception as e:
-                    print(f"[Memory Migration Warning]: {e}")
+                    logger.warning("Memory migration warning: %s", sanitize_log_text(e))
 
     def _build_fallback_summary_unlocked(self) -> str:
         items = self._flatten_items_unlocked()
@@ -350,7 +353,7 @@ class MemoryManager:
                                 seen_low.add(norm.lower())
                         needs_migration_save = True
                 except Exception as e:
-                    print(f"[Memory Load Error]: {e}")
+                    logger.warning("Memory load error: %s", sanitize_log_text(e))
 
             self._categories = categories
             self._open_loops = open_loops
@@ -378,7 +381,7 @@ class MemoryManager:
             with open(self.memory_file, "w", encoding="utf-8") as f:
                 json.dump(payload, f, ensure_ascii=False, indent=4)
         except Exception as e:
-            print(f"[Memory Save Error]: {e}")
+            logger.error("Memory save error: %s", sanitize_log_text(e))
 
     def reload(self):
         self._load_portrait()
@@ -1029,4 +1032,4 @@ class MemoryManager:
             if parsed:
                 self._apply_extraction_result(parsed, context_hint=str(user_text or "")[:200])
         except Exception as e:
-            print(f"[Memory Extract Error]: {e}")
+            logger.warning("Memory extract error: %s", sanitize_log_text(e))

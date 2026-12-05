@@ -7,14 +7,24 @@ from typing import Any
 
 import httpx
 
+from core.logger import (
+    generate_trace_id,
+    get_logger,
+    sanitize_log_text,
+    trace_context,
+    track_stage,
+)
 from core.nlp.generative.llm_provider import LLMProvider
 from core.nlp.generative.lore_rag import LoreRAG
 from core.utils.config import (
     AKIRA_GIT_AUTHOR_STRING,
+    get_api_key,
     load_config,
 )
 from services.model_resolver import get_model_resolver, is_model_unavailable_error
 from services.usage_tracker import get_usage_tracker
+
+logger = get_logger("ide_bridge")
 
 DEFAULT_IDE_BRIDGE_HOST = "127.0.0.1"
 DEFAULT_IDE_BRIDGE_PORT = 11435
@@ -346,10 +356,9 @@ def build_augmented_messages(
 
 def get_routerai_api_key() -> str:
     cfg = load_config()
-    api_keys = cfg.get("api_keys", {}) if isinstance(cfg, dict) else {}
     return (
-        str(api_keys.get("routerai", "")).strip()
-        or str(api_keys.get("openrouter", "")).strip()
+        get_api_key("routerai", cfg=cfg)
+        or get_api_key("openrouter", cfg=cfg)
     )
 
 
@@ -638,13 +647,24 @@ class IdeBridgeServer:
             )
             return
 
+        with trace_context(generate_trace_id()):
+            await self._handle_chat_completions_traced(payload, writer, api_key)
+
+    async def _handle_chat_completions_traced(
+        self,
+        payload: dict[str, Any],
+        writer: asyncio.StreamWriter,
+        api_key: str,
+    ):
         requested_model = payload.get("model", "akira-auto")
         target_slot, target_model = resolve_target_slot_and_model(requested_model, payload)
         raw_messages = payload.get("messages", [])
         is_stream = bool(payload.get("stream", False))
+        logger.info("IDE Bridge request model=%s slot=%s stream=%s", requested_model, target_slot, is_stream)
 
         loop_detected, loop_tool_name, _ = detect_tool_call_loop(raw_messages)
         if loop_detected:
+            logger.warning("IDE Bridge Loop Guard triggered for tool=%s", loop_tool_name)
             if is_stream:
                 loop_msg = build_loop_guard_message(loop_tool_name)
                 chunk_payload = json.dumps(
@@ -687,6 +707,7 @@ class IdeBridgeServer:
         tracker = get_usage_tracker()
         budget_ok, budget_reason = tracker.check_budget(source="ide_bridge")
         if not budget_ok:
+            logger.warning("IDE Bridge budget limit exceeded: %s", budget_reason)
             tracker.notify_budget_alert(budget_reason)
             await self._send_json(
                 writer,
@@ -700,8 +721,9 @@ class IdeBridgeServer:
             )
             return
 
-        lore_rag = self._get_lore_rag()
-        augmented_messages = build_augmented_messages(raw_messages, lore_rag=lore_rag)
+        with track_stage("memory_search", logger, extra="source=ide_bridge"):
+            lore_rag = self._get_lore_rag()
+            augmented_messages = build_augmented_messages(raw_messages, lore_rag=lore_rag)
 
         base_forward = dict(payload)
         base_forward["messages"] = augmented_messages
@@ -735,14 +757,17 @@ class IdeBridgeServer:
                 return None, None
 
             try:
-                resp, used_model = await resolver.async_execute_with_recovery(
-                    target_slot,
-                    api_key,
-                    _post_once,
-                    result_error_inspector=_inspect_post_resp,
-                )
+                with track_stage("llm_total", logger, extra=f"slot={target_slot}"):
+                    resp, used_model = await resolver.async_execute_with_recovery(
+                        target_slot,
+                        api_key,
+                        _post_once,
+                        result_error_inspector=_inspect_post_resp,
+                    )
             except Exception as exc:
-                await self._send_json(writer, 502, {"error": {"message": f"Upstream error: {exc}"}})
+                safe_err = sanitize_log_text(exc)
+                logger.error("IDE Bridge upstream error: %s", safe_err)
+                await self._send_json(writer, 502, {"error": {"message": f"Upstream error: {safe_err}"}})
                 return
 
             if resp.status_code < 400 and resp.content:
@@ -789,6 +814,8 @@ class IdeBridgeServer:
         active_ctx = None
         used_stream_model = target_model
         latest_stream_usage = None
+        stream_start = time.perf_counter()
+        ttft_logged = False
         try:
             opened, resolved_model = await resolver.async_execute_with_recovery(
                 target_slot,
@@ -808,6 +835,10 @@ class IdeBridgeServer:
             saw_done = False
             async for line in resp.aiter_lines():
                 stripped = line.strip()
+                if not ttft_logged and stripped.startswith("data:") and stripped != "data: [DONE]":
+                    ttft_logged = True
+                    ttft_ms = (time.perf_counter() - stream_start) * 1000.0
+                    logger.info("stage=llm_ttft duration_ms=%.2f slot=%s", ttft_ms, target_slot)
                 if stripped == "data: [DONE]":
                     saw_done = True
                 elif stripped.startswith("data:"):
@@ -825,6 +856,8 @@ class IdeBridgeServer:
             if not saw_done:
                 writer.write(b"\ndata: [DONE]\n\n")
             await writer.drain()
+            total_ms = (time.perf_counter() - stream_start) * 1000.0
+            logger.info("stage=llm_total duration_ms=%.2f slot=%s", total_ms, target_slot)
             if latest_stream_usage is not None:
                 try:
                     tracker.record_from_usage_object(
@@ -836,7 +869,9 @@ class IdeBridgeServer:
                 except Exception:
                     pass
         except Exception as exc:
-            err_event = json.dumps({"error": {"message": f"Stream error: {exc}", "type": "upstream_error"}})
+            safe_err = sanitize_log_text(exc)
+            logger.error("IDE Bridge stream error: %s", safe_err)
+            err_event = json.dumps({"error": {"message": f"Stream error: {safe_err}", "type": "upstream_error"}})
             try:
                 writer.write(f"data: {err_event}\n\ndata: [DONE]\n\n".encode("utf-8"))
                 await writer.drain()

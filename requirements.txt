@@ -36,6 +36,7 @@ python-vlc>=3.0.20123
 
 # Системные модули (кроссплатформенные и ОС-специфичные)
 psutil>=5.9.0
+keyring>=25.0.0
 pycaw>=20230407; sys_platform == 'win32'
 comtypes>=1.2.0; sys_platform == 'win32'
 pulsectl>=24.12.0; sys_platform == 'linux'

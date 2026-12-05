@@ -4,7 +4,10 @@ import math
 import shutil
 from collections import Counter
 import numpy as np
+from core.logger import get_logger, sanitize_log_text
 from core.utils.config import get_resource_path, get_user_data_path
+
+logger = get_logger("lore_rag")
 
 try:
     from fastembed import TextEmbedding
@@ -81,10 +84,9 @@ class LoreRAG:
                     cache_dir=self.models_dir,
                     local_files_only=False
                 )
-                print(f"[LoreRAG]: Модель загружена из {self.models_dir}")
+                logger.info("LoreRAG model loaded from %s", self.models_dir)
             except Exception as e:
-                print(f"[LoreRAG Warning]: Не удалось инициализировать fastembed: {e}")
-                print("[LoreRAG]: Включаем встроенный BM25-поиск.")
+                logger.warning("Failed to initialize fastembed (%s); enabling BM25 fallback.", sanitize_log_text(e))
                 self._fastembed_failed = True
 
     def _tokenize(self, text: str):
@@ -265,17 +267,16 @@ class LoreRAG:
                     best_score = float(similarities[best_idx])
 
                     if best_score >= effective_threshold:
-                        print(f"[LoreRAG Hit]: {self.chunk_titles[best_idx]} (score: {best_score:.3f})")
+                        logger.info("LoreRAG hit: %s (score=%.3f)", self.chunk_titles[best_idx], best_score)
                         return self.chunks[best_idx]
                 except Exception as e:
-                    print(f"[LoreRAG Search Warning]: {e}")
+                    logger.warning("LoreRAG search warning: %s", sanitize_log_text(e))
 
-        # 4. Поиск по BM25 (только по значимым токенам)
         if meaningful_words and self._tokenized_corpus:
             scores = [self._score_bm25(meaningful_words, i) for i in range(len(self.chunks))]
             best_idx = int(np.argmax(scores))
             if scores[best_idx] > 2.6 and has_lore_keyword:
-                print(f"[LoreRAG BM25 Hit]: {self.chunk_titles[best_idx]} (score: {scores[best_idx]:.2f})")
+                logger.info("LoreRAG BM25 hit: %s (score=%.2f)", self.chunk_titles[best_idx], scores[best_idx])
                 return self.chunks[best_idx]
 
         return ""
