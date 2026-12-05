@@ -1255,7 +1255,6 @@ class SystemActions:
 
     @staticmethod
     def get_weather(text="", slots=None):
-        import urllib.parse
         from datetime import datetime
 
         cfg = load_config()
