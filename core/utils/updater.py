@@ -12,7 +12,7 @@ from core.logger import get_logger
 
 logger = get_logger("updater")
 
-CURRENT_VERSION = "5.2.0"
+CURRENT_VERSION = "6.0.0"
 GITHUB_REPO = "RaccoonKa/Akira"
 _PART_SUFFIX_RE = re.compile(r"^(?P<base>.+?)\.part(?P<num>\d+)$", re.IGNORECASE)
 

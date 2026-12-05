@@ -73,10 +73,10 @@
 
 ## 2.2. Установка
 
-**Windows.** Скачайте `Akira-Setup-v5.2.0.msi` из GitHub Releases. Если релиз разбит на части `.part01`, `.part02` и далее, сложите их в одну папку и объедините командой:
+**Windows.** Скачайте `Akira-Setup-v6.0.0.msi` из GitHub Releases. Если релиз разбит на части `.part01`, `.part02` и далее, сложите их в одну папку и объедините командой:
 
 ```bat
-copy /b Akira-Setup-v5.2.0.msi.part* Akira-Setup-v5.2.0.msi
+copy /b Akira-Setup-v6.0.0.msi.part* Akira-Setup-v6.0.0.msi
 ```
 
 Затем запустите MSI и пройдите мастер установки.
@@ -84,8 +84,8 @@ copy /b Akira-Setup-v5.2.0.msi.part* Akira-Setup-v5.2.0.msi
 **Linux Mint / Ubuntu / Debian.** Скачайте все части `.deb.part*`, объедините и установите:
 
 ```bash
-cat akira_5.2.0_amd64.deb.part* > akira_5.2.0_amd64.deb
-sudo apt install -y ./akira_5.2.0_amd64.deb
+cat akira_6.0.0_amd64.deb.part* > akira_6.0.0_amd64.deb
+sudo apt install -y ./akira_6.0.0_amd64.deb
 ```
 
 Удаление пакета не стирает личные настройки, память и историю Студии в `~/.local/share/Akira`.
@@ -920,7 +920,7 @@ git commit -m "feat(scope): description" --author="Akira <362359100+akira-mira@u
 
 ## 15.1. Автообновление
 
-Акира проверяет GitHub Releases и сравнивает версию с `CURRENT_VERSION` в `core/utils/updater.py`. Текущая версия — **5.2.0**.
+Акира проверяет GitHub Releases и сравнивает версию с `CURRENT_VERSION` в `core/utils/updater.py`. Текущая версия — **6.0.0**.
 
 - Обновление предлагается в интерфейсе и через трей.
 - Поддерживаются обычные установщики и разделённые части `.part01`, `.part02`.
@@ -932,8 +932,8 @@ git commit -m "feat(scope): description" --author="Akira <362359100+akira-mira@u
 GitHub ограничивает размер одного файла. Поэтому крупные установщики делятся на части:
 
 ```bash
-cat akira_5.2.0_amd64.deb.part* > akira_5.2.0_amd64.deb
-sudo apt install -y ./akira_5.2.0_amd64.deb
+cat akira_6.0.0_amd64.deb.part* > akira_6.0.0_amd64.deb
+sudo apt install -y ./akira_6.0.0_amd64.deb
 ```
 
 Для Windows используется аналогичное объединение через `copy /b`. Контрольные суммы публикуются вместе с релизом, чтобы проверить целостность.
