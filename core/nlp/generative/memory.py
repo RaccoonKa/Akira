@@ -115,6 +115,44 @@ def _topics_match(a: str, b: str) -> bool:
     return len(common) >= needed
 
 
+_GENERIC_FACT_STEMS = frozenset({
+    "люб", "нрав", "обож", "пред", "испо", "рабо", "пише", "учит",
+    "живе", "живё", "план", "хоче", "имее", "счит", "поль", "осно",
+})
+
+
+def _extract_fact_key_prefix(text: str) -> str:
+    cleaned = _normalize_item(text)
+    for sep in (" — ", " - ", ": "):
+        if sep in cleaned:
+            prefix = cleaned.split(sep, 1)[0].strip().lower()
+            if len(prefix) >= 4:
+                return prefix
+    return ""
+
+
+def _items_semantically_match(a: str, b: str) -> bool:
+    a_low = _normalize_item(a).lower()
+    b_low = _normalize_item(b).lower()
+    if not a_low or not b_low:
+        return False
+    if a_low == b_low:
+        return True
+    if min(len(a_low), len(b_low)) >= 8 and (a_low in b_low or b_low in a_low):
+        return True
+    stems_a, digits_a = _topic_stems(a_low)
+    stems_b, digits_b = _topic_stems(b_low)
+    if digits_a and digits_b and digits_a != digits_b:
+        return False
+    spec_a = stems_a - _GENERIC_FACT_STEMS
+    spec_b = stems_b - _GENERIC_FACT_STEMS
+    if not spec_a or not spec_b:
+        return False
+    common = spec_a & spec_b
+    needed = 2 if min(len(spec_a), len(spec_b)) >= 2 else 1
+    return len(common) >= needed
+
+
 def _notify_telegram_memory_sync():
     try:
         from services.telegram.telegram_bot import push_context_snapshot_to_server
@@ -392,6 +430,35 @@ class MemoryManager:
             if len(filtered) != len(current):
                 self._categories[cat] = filtered
                 removed = True
+        if removed:
+            return True
+        for cat in MEMORY_CATEGORIES:
+            current = self._categories.get(cat, [])
+            filtered = [item for item in current if not _items_semantically_match(item, target_text)]
+            if len(filtered) != len(current):
+                self._categories[cat] = filtered
+                removed = True
+        return removed
+
+    def _remove_contradicting_item_unlocked(self, category: str, new_item: str) -> bool:
+        new_prefix = _extract_fact_key_prefix(new_item)
+        removed = False
+        if new_prefix:
+            for cat in MEMORY_CATEGORIES:
+                current = self._categories.get(cat, [])
+                filtered = [item for item in current if _extract_fact_key_prefix(item) != new_prefix]
+                if len(filtered) != len(current):
+                    self._categories[cat] = filtered
+                    removed = True
+        current_cat = self._categories.get(category, [])
+        filtered_cat = []
+        for item in current_cat:
+            if _items_semantically_match(item, new_item):
+                removed = True
+                continue
+            filtered_cat.append(item)
+        if len(filtered_cat) != len(current_cat):
+            self._categories[category] = filtered_cat
         return removed
 
     def _item_exists_unlocked(self, item_text: str) -> bool:
@@ -558,15 +625,16 @@ class MemoryManager:
             self._save_portrait_unlocked()
         _notify_telegram_memory_sync()
 
-    def _apply_portrait_action_unlocked(self, parsed: dict) -> bool:
-        action = str(parsed.get("action") or "NONE").strip().upper()
+    def _apply_single_portrait_op_unlocked(self, op: dict) -> tuple[bool, str]:
+        if not isinstance(op, dict):
+            return False, "NONE"
+        action = str(op.get("action") or "NONE").strip().upper()
         if action not in ("ADD", "UPDATE", "REMOVE"):
-            return False
+            return False, "NONE"
 
-        raw_cat = str(parsed.get("category") or "").strip().lower()
-        old_item = str(parsed.get("old_item") or "").strip()
-        new_item = _normalize_item(parsed.get("new_item") or "")
-        new_summary = str(parsed.get("portrait_summary") or "").strip()
+        raw_cat = str(op.get("category") or "").strip().lower()
+        old_item = str(op.get("old_item") or "").strip()
+        new_item = _normalize_item(op.get("new_item") or "")
 
         changed = False
         if action == "REMOVE":
@@ -575,26 +643,51 @@ class MemoryManager:
                 changed = self._remove_item_unlocked(target_old)
         elif action == "UPDATE":
             if not new_item or len(new_item) > 180:
-                return False
-            if old_item:
-                self._remove_item_unlocked(old_item)
+                return False, action
             cat = raw_cat if raw_cat in MEMORY_CATEGORIES else _classify_fact_category(new_item)
+            if old_item:
+                if self._remove_item_unlocked(old_item):
+                    changed = True
+            else:
+                if self._remove_contradicting_item_unlocked(cat, new_item):
+                    changed = True
             if not self._item_exists_unlocked(new_item):
                 self._categories[cat].append(new_item)
                 changed = True
         elif action == "ADD":
             if not new_item or len(new_item) > 180:
-                return False
+                return False, action
             cat = raw_cat if raw_cat in MEMORY_CATEGORIES else _classify_fact_category(new_item)
             if not self._item_exists_unlocked(new_item):
+                self._remove_contradicting_item_unlocked(cat, new_item)
                 self._categories[cat].append(new_item)
                 changed = True
 
+        return changed, action
+
+    def _apply_portrait_action_unlocked(self, parsed: dict) -> bool:
+        raw_ops = parsed.get("operations")
+        ops: list[dict] = []
+        if isinstance(raw_ops, list) and raw_ops:
+            ops = [op for op in raw_ops[:5] if isinstance(op, dict)]
+        else:
+            ops = [parsed]
+
+        changed = False
+        saw_remove = False
+        for op in ops:
+            op_changed, op_action = self._apply_single_portrait_op_unlocked(op)
+            if op_changed:
+                changed = True
+                if op_action == "REMOVE":
+                    saw_remove = True
+
+        new_summary = str(parsed.get("portrait_summary") or "").strip()
         if changed:
             self._enforce_limits_unlocked()
             if new_summary:
                 self._portrait_summary = new_summary[:800]
-            elif not self._portrait_summary or action == "REMOVE":
+            elif not self._portrait_summary or saw_remove:
                 self._portrait_summary = self._build_fallback_summary_unlocked()
 
         return changed
@@ -750,23 +843,47 @@ class MemoryManager:
                 result = candidate
             return result
 
-    def extract_facts_async(self, client, model_name: str, user_text: str, assistant_reply: str):
+    def extract_facts_async(
+        self,
+        client,
+        model_name: str,
+        user_text: str,
+        assistant_reply: str,
+        recent_context: list[dict] | None = None,
+    ):
         threading.Thread(
             target=self._extract_worker,
-            args=(client, model_name, user_text, assistant_reply),
+            args=(client, model_name, user_text, assistant_reply, recent_context),
             daemon=True,
         ).start()
 
-    def _extract_worker(self, client, model_name: str, user_text: str, assistant_reply: str):
-        if not client or len(str(user_text or "").strip()) < 6:
+    def _extract_worker(
+        self,
+        client,
+        model_name: str,
+        user_text: str,
+        assistant_reply: str,
+        recent_context: list[dict] | None = None,
+    ):
+        clean_user = str(user_text or "").strip()
+        if not client or len(clean_user) < 4:
             return
 
         ignore_prefixes = (
             "включи", "выключи", "поставь", "пауза", "громкость",
             "погода", "запусти", "открой", "найди", "сколько время", "покажи",
         )
-        low_text = user_text.lower().strip()
-        if low_text.startswith(ignore_prefixes) and "запомни" not in low_text:
+        personal_markers = (
+            "запомни", "теперь", "переш", "больше не", "любл", "нрав", "обожа",
+            "ненавиж", "мой ", "моя ", "моё ", "мои ", "у меня", "поменял",
+            "сменил", "купил", "переехал", "зовут", "акир", "аки",
+        )
+        low_text = clean_user.lower()
+        if (
+            len(low_text) < 48
+            and low_text.startswith(ignore_prefixes)
+            and not any(marker in low_text for marker in personal_markers)
+        ):
             return
 
         snapshot = self.get_portrait_snapshot()
@@ -781,21 +898,44 @@ class MemoryManager:
             "active_open_loops": active_loops_preview,
         }
         current_portrait_json = json.dumps(compact_context, ensure_ascii=False)
+
+        context_block = ""
+        if recent_context:
+            ctx_lines = []
+            for turn in list(recent_context)[-4:]:
+                if not isinstance(turn, dict):
+                    continue
+                r = str(turn.get("role") or "").strip()
+                c = str(turn.get("content") or "").strip()
+                if r in ("user", "assistant") and c:
+                    label = "Пользователь" if r == "user" else "Акира"
+                    ctx_lines.append(f"{label}: {c[:180]}")
+            if ctx_lines:
+                context_block = "Недавний контекст до этого сообщения:\n" + "\n".join(ctx_lines) + "\n\n"
+
         extraction_prompt = (
-            "Ты — аналитик долговременной и эпизодической памяти Акиры. В диалоге участвуют Пользователь и Ассистент (Акира / Аки).\n"
-            "За ОДИН проход проанализируй текущий портрет, активные незакрытые дела и последнюю пару реплик.\n"
-            "1. ПОРТРЕТ: Если новых личных сведений нет — action: NONE. Если факт новый — ADD. Если факт меняет существующий — UPDATE с точным old_item. Если пользователь просит забыть — REMOVE.\n"
+            "Ты — чувствительный аналитик долговременной и эпизодической памяти Акиры. В диалоге участвуют Пользователь и Ассистент (Акира / Аки).\n"
+            "За ОДИН проход внимательно проверь текущий портрет, активные незакрытые дела и последнюю пару реплик.\n"
+            "1. ПОРТРЕТ (будь внимательным к неявным деталям и смене фактов!):\n"
+            "- UPDATE (перезапись): Если пользователь изменил инструмент, ОС, железо, город, привычку, вкус, цель или статус "
+            "(например: 'перешёл на...', 'теперь использую...', 'купил новую...', 'уже не...', 'бросил...', 'поменял...'), "
+            "или уточнил существующий факт — обязательно делай UPDATE и указывай заменяемый старый факт из categories в old_item.\n"
+            "- ADD (запись): Если даже вскользь в обычном вопросе или фразе прозвучал новый устойчивый факт о личности, стеке, проекте, железе, вкусах, целях или тёплом отношении к Акире — делай ADD, не дожидаясь слова 'запомни'.\n"
+            "- REMOVE: Если пользователь просит забыть или факт стал ложным без замены.\n"
+            "- NONE: Только если в реплике нет ни одного устойчивого личного факта (разовые бытовые вопросы, команды или баг-репорт без новой информации о человеке).\n"
+            "- Если за одну реплику нужно выполнить несколько действий (например, обновить один факт и добавить другой), верни массив operations (1–3 операции).\n"
             "Категории портрета: identity, tech_and_projects, preferences_and_style, goals_and_context, relationship_with_akira.\n"
-            "Акира (Аки) — сам ассистент, теплое отношение к ней пиши в relationship_with_akira. При action != NONE обнови portrait_summary (3–5 предложений от 3-го лица).\n"
+            "Акира (Аки) — сам ассистент, теплое отношение к ней пиши в relationship_with_akira. При любом изменении обнови portrait_summary (3–5 предложений от 3-го лица).\n"
             "2. НЕЗАКРЫТЫЕ ГЕШТАЛЬТЫ (open_loop): Если пользователь упомянул предстоящее дело/экзамен/дедлайн/задачу — action: OPEN и краткий topic (ttl_hours обычно 72). "
             "Если пользователь сообщил, что закрыл/сдал/выполнил активное дело из active_open_loops — action: CLOSE и укажи его topic. Иначе — NONE.\n"
             "3. ХРОНИКА ДНЯ (chronicle_entry): Если произошло значимое событие, достижение или важная решённая задача — краткая фраза до 120 символов от 3-го лица; иначе null.\n"
             "ОТВЕТЬ СТРОГО В JSON БЕЗ ЛИШНЕГО ТЕКСТА:\n"
             '{"action": "ADD|UPDATE|REMOVE|NONE", "category": "...", "old_item": "...", "new_item": "...", '
-            '"portrait_summary": "...", "open_loop": {"action": "OPEN|CLOSE|NONE", "topic": "...", "ttl_hours": 72}, '
+            '"operations": [], "portrait_summary": "...", "open_loop": {"action": "OPEN|CLOSE|NONE", "topic": "...", "ttl_hours": 72}, '
             '"chronicle_entry": null}\n\n'
             f"Текущее состояние памяти:\n{current_portrait_json}\n\n"
-            f"Реплика пользователя: {user_text}\n"
+            f"{context_block}"
+            f"Реплика пользователя: {clean_user}\n"
             f"Ответ ассистента: {assistant_reply}\n"
         )
 
@@ -820,7 +960,7 @@ class MemoryManager:
                     model=target_model,
                     messages=[{"role": "user", "content": extraction_prompt}],
                     temperature=0.2,
-                    max_tokens=420,
+                    max_tokens=560,
                 )
                 if response and getattr(response, "choices", None):
                     choice = response.choices[0]

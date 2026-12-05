@@ -3278,17 +3278,22 @@ class StudioFrame(QFrame):
         self.dock.submit_requested.connect(self._on_user_submit)
         layout.addWidget(self.dock)
 
-        # Выдвижное меню истории
         self.drawer = StudioHistoryDrawer(font_family=self.font_family, parent=self)
+        self.drawer.setFixedWidth(self.DRAWER_TARGET_WIDTH)
         self.drawer.close_requested.connect(self.close_drawer)
         self.drawer.new_chat_requested.connect(self.create_new_dialog)
         self.drawer.session_selected.connect(self.load_session)
         self.drawer.session_deleted.connect(self.delete_session)
         self.drawer.session_renamed.connect(self._on_session_renamed)
 
+        self.drawer_opacity = QGraphicsOpacityEffect(self.drawer)
+        self.drawer_opacity.setOpacity(0.0)
+        self.drawer.setGraphicsEffect(self.drawer_opacity)
+
+        self._drawer_progress = 0.0
         self.drawer_anim = QVariantAnimation(self)
-        self.drawer_anim.setDuration(260)
-        self.drawer_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.drawer_anim.setDuration(480)
+        self.drawer_anim.setEasingCurve(QEasingCurve.Type.OutQuart)
         self.drawer_anim.valueChanged.connect(self._on_drawer_step)
         self.drawer_anim.finished.connect(self._on_drawer_finished)
         self._is_drawer_open = False
@@ -3463,40 +3468,50 @@ class StudioFrame(QFrame):
         sessions = studio_db.get_sessions()
         self.drawer.refresh_sessions(sessions, self.current_session_id)
         self._is_drawer_open = True
-        self.drawer.setMaximumWidth(self.DRAWER_TARGET_WIDTH)
+        self.drawer.setFixedWidth(self.DRAWER_TARGET_WIDTH)
+        self._apply_drawer_layout(self._drawer_progress)
         self.drawer.show()
         self.drawer.raise_()
         self.drawer_anim.stop()
-        self.drawer_anim.setStartValue(self.drawer.width())
-        self.drawer_anim.setEndValue(self.DRAWER_TARGET_WIDTH)
+        self.drawer_anim.setDuration(480)
+        self.drawer_anim.setEasingCurve(QEasingCurve.Type.OutQuart)
+        self.drawer_anim.setStartValue(float(self._drawer_progress))
+        self.drawer_anim.setEndValue(1.0)
         self.drawer_anim.start()
 
     def close_drawer(self):
         self._is_drawer_open = False
         self.drawer_anim.stop()
-        self.drawer_anim.setStartValue(self.drawer.width())
-        self.drawer_anim.setEndValue(0)
+        self.drawer_anim.setDuration(420)
+        self.drawer_anim.setEasingCurve(QEasingCurve.Type.InOutCubic)
+        self.drawer_anim.setStartValue(float(self._drawer_progress))
+        self.drawer_anim.setEndValue(0.0)
         self.drawer_anim.start()
 
+    def _apply_drawer_layout(self, progress: float):
+        p = max(0.0, min(1.0, float(progress)))
+        self._drawer_progress = p
+        cur_x = int(round(-self.DRAWER_TARGET_WIDTH + (self.DRAWER_TARGET_WIDTH + 8) * p))
+        self.drawer.setGeometry(cur_x, 8, self.DRAWER_TARGET_WIDTH, max(0, self.height() - 16))
+        if hasattr(self, "drawer_opacity") and self.drawer_opacity is not None:
+            self.drawer_opacity.setOpacity(min(1.0, p * 1.12))
+
     def _on_drawer_step(self, val):
-        w = int(val)
-        self.drawer.setMaximumWidth(w)
-        self.drawer.setFixedWidth(w)
-        self.drawer.setGeometry(8, 8, w, max(0, self.height() - 16))
+        self._apply_drawer_layout(float(val))
 
     def _on_drawer_finished(self):
         if not self._is_drawer_open:
+            self._apply_drawer_layout(0.0)
             self.drawer.hide()
-            self.drawer.setMaximumWidth(0)
         else:
-            self.drawer.setGeometry(8, 8, self.DRAWER_TARGET_WIDTH, max(0, self.height() - 16))
+            self._apply_drawer_layout(1.0)
             self.drawer.raise_()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if hasattr(self, 'drawer'):
-            w = self.DRAWER_TARGET_WIDTH if self._is_drawer_open else 0
-            self.drawer.setGeometry(8, 8, w, max(0, self.height() - 16))
+            target_p = self._drawer_progress if self.drawer_anim.state() == QVariantAnimation.State.Running else (1.0 if self._is_drawer_open else 0.0)
+            self._apply_drawer_layout(target_p)
         if hasattr(self, 'dock') and hasattr(self.dock, 'model_combo'):
             if self.dock.model_combo.popup.is_open:
                 self.dock.model_combo.popup.close_animated()
