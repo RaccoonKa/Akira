@@ -94,6 +94,9 @@ def _run_git_command(
     except FileNotFoundError:
         logger.debug("Git executable not available when scanning %s", repo_dir)
         return -1, "", "git_not_found"
+    except OSError as exc:
+        logger.debug("OS error launching git in %s: %s", repo_dir, exc)
+        return -1, "", str(exc)
     except Exception as exc:
         logger.debug("Git command error in %s: %s", repo_dir, exc)
         return -1, "", str(exc)
