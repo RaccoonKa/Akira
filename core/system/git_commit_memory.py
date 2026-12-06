@@ -142,7 +142,16 @@ class GitCommitMemory:
     def get_storage_path(self) -> Path:
         if self._explicit_storage_path is not None:
             return self._explicit_storage_path
-        return Path(get_user_data_path("git_commits.json"))
+        target_path = Path(get_user_data_path("memory", "git_commits.json"))
+        legacy_path = Path(get_user_data_path("git_commits.json"))
+        if legacy_path != target_path and not target_path.exists() and legacy_path.exists():
+            try:
+                target_path.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(legacy_path, target_path)
+            except Exception as exc:
+                logger.warning("Failed to migrate legacy git_commits.json: %s", exc)
+                return legacy_path
+        return target_path
 
     def register_repo_path(self, repo_path: str | Path) -> None:
         raw_str = str(repo_path or "").strip()
