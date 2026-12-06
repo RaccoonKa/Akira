@@ -365,6 +365,42 @@ class TestGitCommitMemory(unittest.TestCase):
             self.assertEqual(pushed[0][0], [fake_commit])
             self.assertTrue(pushed[0][1])
 
+    def test_05_memory_subdir_and_legacy_migration(self):
+        from core.system.git_commit_memory import GitCommitMemory
+
+        with tempfile.TemporaryDirectory(prefix="akira_git_mig_") as tmp:
+            tmp_path = Path(tmp)
+            legacy_file = tmp_path / "git_commits.json"
+            payload = {
+                "version": 1,
+                "commits": [
+                    {
+                        "seq_num": 1,
+                        "hash": "b" * 40,
+                        "short_hash": "b" * 7,
+                        "repo_name": "Akira",
+                        "branch": "sources",
+                        "author_name": "Akira",
+                        "subject": "migrated commit",
+                        "files_changed": 1,
+                        "committed_at": 1796500200,
+                    }
+                ],
+            }
+            legacy_file.write_text(json.dumps(payload), encoding="utf-8")
+            mem = GitCommitMemory()
+            with patch(
+                "core.system.git_commit_memory.get_user_data_path",
+                side_effect=lambda *parts: str(tmp_path.joinpath(*parts)),
+            ):
+                resolved = mem.get_storage_path()
+                self.assertTrue(str(resolved).endswith(os.path.join("memory", "git_commits.json")))
+                self.assertTrue(resolved.exists())
+                self.assertFalse(legacy_file.exists())
+                loaded = mem.get_commits()
+                self.assertEqual(len(loaded), 1)
+                self.assertEqual(loaded[0]["subject"], "migrated commit")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -26,6 +26,7 @@ personal_data/sounds/
 personal_data/torrserver/
 personal_data/owner_face/*
 personal_data/memory/*.json
+personal_data/git_commits.json
 personal_data/models_cache.json
 personal_data/telegram/
 personal_data/telegram_sync_state.json
