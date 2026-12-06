@@ -223,6 +223,104 @@ class TestStage10TelegramCloudSync(unittest.TestCase):
                 self.assertEqual(len(seen_weather_urls), 1)
                 self.assertTrue(seen_weather_urls[0].startswith("https://hub.example.test:8443/api/weather?city="))
 
+    def test_05_recent_commits_in_snapshot_and_push_git_commits_ws(self):
+        from services.telegram import telegram_bot as tg_mod
+
+        with tempfile.TemporaryDirectory(prefix="akira_tg_commits_") as tmp:
+            commits_file = Path(tmp) / "git_commits.json"
+            sample_commits = [
+                {
+                    "seq_num": i,
+                    "hash": f"{i:040x}",
+                    "short_hash": f"{i:07x}",
+                    "repo_name": "Akira",
+                    "branch": "sources",
+                    "author_name": "Akira",
+                    "subject": f"commit #{i}",
+                    "files_changed": 2,
+                    "committed_at": 1796500000 - i,
+                }
+                for i in range(1, 51)
+            ]
+            commits_file.write_text(
+                json.dumps({"version": 1, "commits": sample_commits}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+            class _FakeMemory:
+                def get_memory_summary(self, max_chars=2000):
+                    return "fact: developer"
+
+            class _FakeLLM:
+                memory = _FakeMemory()
+
+                def export_compact_snapshot(self, max_messages=14, max_chars=1800):
+                    return [{"role": "user", "content": "hi"}]
+
+            class _FakeParser:
+                llm = _FakeLLM()
+
+            with patch(
+                "core.system.git_commit_memory.get_user_data_path",
+                return_value=str(commits_file),
+            ):
+                snapshot = tg_mod.build_context_snapshot_payload(parser=_FakeParser())
+                self.assertEqual(snapshot["action"], "push_context_snapshot")
+                self.assertIn("recent_commits", snapshot)
+                self.assertEqual(len(snapshot["recent_commits"]), 50)
+                self.assertEqual(snapshot["recent_commits"][0]["seq_num"], 1)
+                self.assertEqual(snapshot["recent_commits"][49]["seq_num"], 50)
+
+            sent_ws_messages = []
+
+            class _FakeWS:
+                closed = False
+
+                async def send(self, raw_msg: str):
+                    sent_ws_messages.append(json.loads(raw_msg))
+
+            bot = tg_mod.TelegramBotThread.__new__(tg_mod.TelegramBotThread)
+            bot.ws = _FakeWS()
+            loop = asyncio.new_event_loop()
+            bot.loop = loop
+
+            async def _run_bot_push():
+                bot.loop = asyncio.get_running_loop()
+                prev_client = tg_mod.active_ws_client
+                tg_mod.active_ws_client = bot
+                try:
+                    ok = tg_mod.push_git_commits_to_server(sample_commits[:3], force=True)
+                    self.assertTrue(ok)
+                    await asyncio.sleep(0.05)
+
+                    with patch.object(
+                        tg_mod,
+                        "scan_git_commits_with_diff",
+                        return_value=(sample_commits[:2], [], False),
+                    ):
+                        self.assertFalse(tg_mod.scan_and_push_git_commits())
+
+                    with patch.object(
+                        tg_mod,
+                        "scan_git_commits_with_diff",
+                        return_value=(sample_commits[:2], [sample_commits[0]], True),
+                    ):
+                        self.assertTrue(tg_mod.scan_and_push_git_commits())
+                        await asyncio.sleep(0.05)
+                finally:
+                    tg_mod.active_ws_client = prev_client
+
+            try:
+                loop.run_until_complete(_run_bot_push())
+            finally:
+                loop.close()
+
+            self.assertEqual(len(sent_ws_messages), 2)
+            self.assertEqual(sent_ws_messages[0]["action"], "push_git_commits")
+            self.assertEqual(len(sent_ws_messages[0]["commits"]), 3)
+            self.assertEqual(sent_ws_messages[1]["action"], "push_git_commits")
+            self.assertEqual(len(sent_ws_messages[1]["commits"]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

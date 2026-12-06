@@ -663,6 +663,14 @@ class LLMProvider:
         except Exception as exc:
             logger.debug("Activity tracker context summary unavailable: %s", exc)
 
+        try:
+            from core.system.git_commit_memory import build_commits_prompt_block
+            commits_block = build_commits_prompt_block(limit=12)
+            if commits_block:
+                sections.append(f"\n\n{commits_block}")
+        except Exception as exc:
+            logger.debug("Git commit memory prompt block unavailable: %s", exc)
+
         with track_stage("memory_search", logger):
             lore_snippet = self.lore_rag.get_relevant_lore(user_text)
             if lore_snippet:

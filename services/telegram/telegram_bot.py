@@ -25,6 +25,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from core.nlp.command_parser import CommandParser
 from core.system.actions import SystemActions
+from core.system.git_commit_memory import load_git_commits, scan_git_commits_with_diff
 from core.utils.config import get_api_key, get_hub_base_url, get_hub_ws_url, get_user_data_path, load_config, save_config
 from core.utils.text_cleaner import clean_chat_display_text
 from core.utils.platform_utils import take_screenshot_pil, open_video_capture, subprocess_no_window_kwargs
@@ -381,11 +382,71 @@ def build_context_snapshot_payload(parser=None) -> dict:
     else:
         from core.nlp.generative.memory import MemoryManager
         memory_summary = MemoryManager().get_memory_summary(max_chars=2000)
+    try:
+        recent_commits = load_git_commits(limit=50)
+    except Exception as exc:
+        logger.debug("Loading recent git commits for snapshot failed: %s", exc)
+        recent_commits = []
     return {
         "action": "push_context_snapshot",
         "messages": messages,
         "memory_summary": memory_summary,
+        "recent_commits": recent_commits,
     }
+
+
+def _dispatch_ws_payload_immediate(payload: dict) -> bool:
+    global active_ws_client, outgoing_queue
+    if active_ws_client is None or not active_ws_client.loop or not active_ws_client.loop.is_running():
+        return False
+    raw = json.dumps(payload, ensure_ascii=False)
+    if active_ws_client.ws is not None and not getattr(active_ws_client.ws, "closed", False):
+        try:
+            running_loop = None
+            try:
+                running_loop = asyncio.get_running_loop()
+            except RuntimeError:
+                running_loop = None
+            if running_loop is active_ws_client.loop:
+                asyncio.create_task(active_ws_client.ws.send(raw))
+                return True
+            fut = asyncio.run_coroutine_threadsafe(active_ws_client.ws.send(raw), active_ws_client.loop)
+            fut.result(timeout=1.5)
+            return True
+        except Exception as exc:
+            logger.debug("Direct ws push_git_commits failed, queueing outgoing message: %s", exc)
+    if outgoing_queue is not None:
+        active_ws_client.loop.call_soon_threadsafe(outgoing_queue.put_nowait, raw)
+        return True
+    return False
+
+
+def push_git_commits_to_server(commits: list[dict] | None = None, force: bool = True) -> bool:
+    commit_list = list(commits) if commits is not None else load_git_commits(limit=50)
+    if not commit_list:
+        return False
+    payload = {
+        "action": "push_git_commits",
+        "commits": commit_list,
+    }
+    if not force:
+        if active_ws_client is None or not active_ws_client.loop or not active_ws_client.loop.is_running():
+            return False
+        if outgoing_queue is not None:
+            active_ws_client.loop.call_soon_threadsafe(
+                outgoing_queue.put_nowait,
+                json.dumps(payload, ensure_ascii=False),
+            )
+            return True
+        return False
+    return _dispatch_ws_payload_immediate(payload)
+
+
+def scan_and_push_git_commits(repo_paths: list | None = None, limit: int = 50) -> bool:
+    commits, new_commits, changed = scan_git_commits_with_diff(repo_paths=repo_paths, limit=limit)
+    if (new_commits or changed) and commits:
+        return push_git_commits_to_server(commits, force=True)
+    return False
 
 
 def push_context_snapshot_to_server(force: bool = False) -> bool:
@@ -580,6 +641,16 @@ class TelegramBotThread(QThread):
                     self.ws = ws
                     _initial_pull_completed = False
                     logger.info("[TelegramBot]: Связь с сервером установлена (UUID: %s)", device_id)
+
+                    def _initial_git_scan():
+                        try:
+                            commits, _, _ = scan_git_commits_with_diff(limit=50)
+                            return commits
+                        except Exception as scan_exc:
+                            logger.debug("Initial Telegram git commit scan skipped: %s", scan_exc)
+                            return []
+
+                    asyncio.get_running_loop().run_in_executor(None, _initial_git_scan)
 
                     cfg_now = load_config()
                     if cfg_now.get("api_keys", {}).get("telegram_admin_id"):
@@ -865,3 +936,21 @@ class TelegramBotThread(QThread):
                 logger.debug("TelegramBotThread stop cancel dispatch failed: %s", e)
         if self.isRunning():
             self.wait(1800)
+
+    async def push_git_commits(self, commits: list[dict] | None = None) -> bool:
+        commit_list = list(commits) if commits is not None else load_git_commits(limit=50)
+        if not commit_list:
+            return False
+        payload = {
+            "action": "push_git_commits",
+            "commits": commit_list,
+        }
+        raw = json.dumps(payload, ensure_ascii=False)
+        if self.ws is not None and not getattr(self.ws, "closed", False):
+            try:
+                await self.ws.send(raw)
+                return True
+            except Exception as exc:
+                logger.debug("Async push_git_commits send failed: %s", exc)
+        _enqueue_message(payload)
+        return outgoing_queue is not None

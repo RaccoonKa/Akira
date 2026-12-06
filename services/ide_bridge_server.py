@@ -1,8 +1,10 @@
 import asyncio
 import json
+import re
 import threading
 import time
 import urllib.parse
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -17,6 +19,7 @@ from core.logger import (
 )
 from core.nlp.generative.llm_provider import LLMProvider
 from core.nlp.generative.lore_rag import LoreRAG
+from core.system.git_commit_memory import git_commit_memory, scan_git_commits_with_diff
 from core.utils.config import (
     AKIRA_GIT_AUTHOR_STRING,
     get_api_key,
@@ -39,6 +42,16 @@ IDE_RECENT_TOOL_THRESHOLD = 4000
 IDE_RECENT_TRIM_HEAD_CHARS = 1500
 IDE_RECENT_TRIM_TAIL_CHARS = 1500
 IDE_RECENT_CODE_THRESHOLD = 6000
+GIT_REFRESH_COOLDOWN_SECONDS = 2.0
+_PATH_TOKEN_RE = re.compile(r"(?:[A-Za-z]:[\\/][^\s\"'<>|`,;)]+|/(?:home|Users|workspaces?|projects?|src|opt|var|mnt|tmp)/[^\s\"'<>|`,;)]+)")
+_GIT_TRIGGER_MARKERS = (
+    "git commit",
+    "git merge",
+    "git rebase",
+    "git cherry-pick",
+    "--amend",
+    "co-authored-by",
+)
 
 IDE_MODEL_CATALOG = [
     {
@@ -112,6 +125,137 @@ def get_last_user_message_text(messages: list[dict[str, Any]]) -> str:
             if text:
                 return text
     return ""
+
+
+def _normalize_candidate_dir(raw_value: Any) -> str | None:
+    if not isinstance(raw_value, str):
+        return None
+    text = raw_value.strip().strip("\"'")
+    if not text:
+        return None
+    if text.startswith("file:"):
+        parsed = urllib.parse.urlsplit(text)
+        text = urllib.parse.unquote(parsed.path or "")
+    if not text:
+        return None
+    try:
+        cand = Path(text)
+    except Exception:
+        return None
+    if not cand.is_absolute():
+        return None
+    try:
+        if not cand.exists():
+            return None
+        target = cand if cand.is_dir() else cand.parent
+        return str(target.resolve())
+    except OSError:
+        return None
+
+
+def _collect_paths_from_text(text: str, out_paths: list[str], max_candidates: int = 12) -> None:
+    if not text or len(out_paths) >= max_candidates:
+        return
+    for match in _PATH_TOKEN_RE.finditer(text):
+        norm = _normalize_candidate_dir(match.group(0).rstrip(".:"))
+        if norm and norm not in out_paths:
+            out_paths.append(norm)
+            if len(out_paths) >= max_candidates:
+                return
+
+
+def extract_workspace_paths_from_payload(payload: dict[str, Any]) -> list[str]:
+    if not isinstance(payload, dict):
+        return []
+    found: list[str] = []
+
+    for key in (
+        "workspace",
+        "workspace_path",
+        "workspace_root",
+        "cwd",
+        "working_dir",
+        "working_directory",
+        "project_root",
+        "repo_path",
+        "workspaces",
+        "workspace_folders",
+    ):
+        val = payload.get(key)
+        if isinstance(val, str):
+            norm = _normalize_candidate_dir(val)
+            if norm and norm not in found:
+                found.append(norm)
+        elif isinstance(val, dict):
+            for sub_key in ("path", "uri", "root", "cwd"):
+                norm = _normalize_candidate_dir(val.get(sub_key))
+                if norm and norm not in found:
+                    found.append(norm)
+        elif isinstance(val, list):
+            for item in val[:8]:
+                if isinstance(item, str):
+                    norm = _normalize_candidate_dir(item)
+                    if norm and norm not in found:
+                        found.append(norm)
+                elif isinstance(item, dict):
+                    for sub_key in ("path", "uri", "root", "cwd"):
+                        norm = _normalize_candidate_dir(item.get(sub_key))
+                        if norm and norm not in found:
+                            found.append(norm)
+
+    messages = payload.get("messages") or []
+    if isinstance(messages, list):
+        inspect_msgs = list(messages[:2]) + list(messages[-4:])
+        for msg in inspect_msgs:
+            if not isinstance(msg, dict):
+                continue
+            role = str(msg.get("role", "")).lower()
+            content_text = extract_text_from_content(msg.get("content", ""))
+            if role == "system" or role in ("user", "tool"):
+                _collect_paths_from_text(content_text, found)
+            tool_calls = msg.get("tool_calls")
+            if isinstance(tool_calls, list):
+                for tc in tool_calls:
+                    if not isinstance(tc, dict):
+                        continue
+                    fn = tc.get("function") if isinstance(tc.get("function"), dict) else tc
+                    raw_args = fn.get("arguments")
+                    if isinstance(raw_args, dict):
+                        for arg_k in ("cwd", "working_dir", "working_directory", "repo_path", "path", "TargetFile", "SearchPath", "DirectoryPath", "CommandLine"):
+                            arg_v = raw_args.get(arg_k)
+                            if isinstance(arg_v, str):
+                                norm = _normalize_candidate_dir(arg_v)
+                                if norm and norm not in found:
+                                    found.append(norm)
+                                else:
+                                    _collect_paths_from_text(arg_v, found)
+                    elif isinstance(raw_args, str):
+                        _collect_paths_from_text(raw_args, found)
+    return found[:8]
+
+
+def should_refresh_commits_for_request(
+    payload: dict[str, Any],
+    response_has_tools: bool = False,
+) -> bool:
+    if response_has_tools:
+        return True
+    if not isinstance(payload, dict):
+        return False
+    messages = payload.get("messages") or []
+    if not isinstance(messages, list):
+        return False
+    tail = messages[-4:]
+    for msg in tail:
+        if not isinstance(msg, dict):
+            continue
+        role = str(msg.get("role", "")).lower()
+        if role == "tool" or bool(msg.get("tool_calls")):
+            return True
+        text = extract_text_from_content(msg.get("content", "")).lower()
+        if any(marker in text for marker in _GIT_TRIGGER_MARKERS):
+            return True
+    return False
 
 
 def resolve_target_slot_and_model(requested_model: str, payload: dict[str, Any]) -> tuple[str, str]:
@@ -427,6 +571,10 @@ class IdeBridgeServer:
         self._stop_requested = False
         self._bound_port: int | None = None
         self._last_error: str = ""
+        self._git_refresh_lock = threading.Lock()
+        self._last_git_refresh_ts: float = 0.0
+        self._git_refresh_inflight: bool = False
+        self._known_workspaces: list[str] = []
 
     @property
     def is_running(self) -> bool:
@@ -475,7 +623,61 @@ class IdeBridgeServer:
         )
         self._thread.start()
         self._ready_event.wait(timeout=timeout)
+        if self.is_running:
+            self._schedule_git_commit_refresh(reason="startup", force=True)
         return self.is_running
+
+    def _schedule_git_commit_refresh(
+        self,
+        repo_paths: list[str] | None = None,
+        reason: str = "tool_step",
+        force: bool = False,
+    ) -> bool:
+        if self._stop_requested:
+            return False
+        normalized_paths: list[str] = []
+        for raw_path in repo_paths or []:
+            if isinstance(raw_path, str) and raw_path.strip():
+                normalized_paths.append(raw_path.strip())
+                git_commit_memory.register_repo_path(raw_path.strip())
+
+        with self._git_refresh_lock:
+            for p in normalized_paths:
+                if p not in self._known_workspaces:
+                    self._known_workspaces.append(p)
+                    if len(self._known_workspaces) > 8:
+                        self._known_workspaces = self._known_workspaces[-8:]
+            if self._git_refresh_inflight:
+                return False
+            now = time.time()
+            if not force and (now - self._last_git_refresh_ts) < GIT_REFRESH_COOLDOWN_SECONDS:
+                return False
+            self._git_refresh_inflight = True
+            self._last_git_refresh_ts = now
+            scan_targets = list(dict.fromkeys([*normalized_paths, *self._known_workspaces]))
+
+        def _worker():
+            try:
+                if self._stop_requested:
+                    return
+                commits, new_commits, changed = scan_git_commits_with_diff(
+                    repo_paths=scan_targets or None,
+                    limit=50,
+                )
+                if (new_commits or changed) and commits and not self._stop_requested:
+                    try:
+                        from services.telegram.telegram_bot import push_git_commits_to_server
+                        push_git_commits_to_server(commits, force=True)
+                    except Exception as push_exc:
+                        logger.debug("IDE bridge git commit WS push skipped (%s): %s", reason, push_exc)
+            except Exception as exc:
+                logger.debug("IDE bridge git commit scan skipped (%s): %s", reason, exc)
+            finally:
+                with self._git_refresh_lock:
+                    self._git_refresh_inflight = False
+
+        threading.Thread(target=_worker, name="AkiraIdeGitScan", daemon=True).start()
+        return True
 
     def stop(self, timeout: float = 2.5):
         self._stop_requested = True
@@ -710,6 +912,7 @@ class IdeBridgeServer:
         target_slot, target_model = resolve_target_slot_and_model(requested_model, payload)
         raw_messages = payload.get("messages", [])
         is_stream = bool(payload.get("stream", False))
+        workspace_paths = extract_workspace_paths_from_payload(payload)
         logger.info("IDE Bridge request model=%s slot=%s stream=%s", requested_model, target_slot, is_stream)
 
         loop_detected, loop_tool_name, _ = detect_tool_call_loop(raw_messages)
@@ -820,6 +1023,7 @@ class IdeBridgeServer:
                 await self._send_json(writer, 502, {"error": {"message": f"Upstream error: {safe_err}"}})
                 return
 
+            parsed_resp = None
             if resp.status_code < 400 and resp.content:
                 try:
                     parsed_resp = json.loads(resp.content.decode("utf-8", errors="ignore"))
@@ -832,6 +1036,22 @@ class IdeBridgeServer:
                     )
                 except Exception as exc:
                     logger.debug("IDE bridge non-stream usage tracking skipped: %s", exc)
+
+            has_resp_tools = bool(
+                isinstance(parsed_resp, dict)
+                and any(
+                    isinstance(ch, dict)
+                    and isinstance(ch.get("message"), dict)
+                    and bool(ch["message"].get("tool_calls"))
+                    for ch in (parsed_resp.get("choices") or [])
+                )
+            )
+            if should_refresh_commits_for_request(payload, response_has_tools=has_resp_tools):
+                self._schedule_git_commit_refresh(
+                    repo_paths=workspace_paths or None,
+                    reason="ide_tool_step",
+                    force=has_resp_tools,
+                )
 
             content_type = resp.headers.get("content-type", "application/json; charset=utf-8")
             await self._send_raw(writer, resp.status_code, content_type, resp.content)
@@ -866,6 +1086,7 @@ class IdeBridgeServer:
         used_stream_model = target_model
         latest_stream_usage = None
         usage_recorded = False
+        saw_stream_tool_calls = False
         stream_start = time.perf_counter()
         ttft_logged = False
         try:
@@ -898,8 +1119,14 @@ class IdeBridgeServer:
                     if raw_data and raw_data != "[DONE]":
                         try:
                             chunk_obj = json.loads(raw_data)
-                            if isinstance(chunk_obj, dict) and chunk_obj.get("usage"):
-                                latest_stream_usage = chunk_obj.get("usage")
+                            if isinstance(chunk_obj, dict):
+                                if chunk_obj.get("usage"):
+                                    latest_stream_usage = chunk_obj.get("usage")
+                                if not saw_stream_tool_calls:
+                                    for ch in (chunk_obj.get("choices") or []):
+                                        if isinstance(ch, dict) and isinstance(ch.get("delta"), dict) and ch["delta"].get("tool_calls"):
+                                            saw_stream_tool_calls = True
+                                            break
                         except Exception as exc:
                             logger.debug("IDE bridge stream chunk parse skipped: %s", exc)
                 writer.write((line + "\n").encode("utf-8"))
@@ -940,6 +1167,12 @@ class IdeBridgeServer:
                     await active_ctx.__aexit__(None, None, None)
                 except Exception as ctx_exc:
                     logger.debug("IDE bridge stream context close failed: %s", ctx_exc)
+            if should_refresh_commits_for_request(payload, response_has_tools=saw_stream_tool_calls):
+                self._schedule_git_commit_refresh(
+                    repo_paths=workspace_paths or None,
+                    reason="ide_stream_tool_step",
+                    force=saw_stream_tool_calls,
+                )
 
     def _cors_headers(self) -> list[str]:
         return [
