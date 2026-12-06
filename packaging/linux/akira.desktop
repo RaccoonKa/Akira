@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Version=1.0
+Version=6.0.0
 Name=Akira
 GenericName=Voice Assistant
 GenericName[ru]=Голосовой ассистент
@@ -10,6 +10,6 @@ Exec=/opt/Akira/Akira %U
 Icon=akira
 Terminal=false
 Categories=Utility;
-Keywords=AI;Voice;Assistant;Akira;Акира;Голосовой;
+Keywords=AI;Voice;Assistant;Akira;Акира;Голосовой;Фш;Фшкф;Ф;Ujkjcjdjq;Фыышыефте;
 StartupNotify=true
 StartupWMClass=Akira
