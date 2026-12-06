@@ -2,6 +2,7 @@ import ast
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -66,6 +67,7 @@ class TestGitCommitMemory(unittest.TestCase):
                             f"B006 mutable default in {path}:{node.lineno} {node.name}",
                         )
 
+    @unittest.skipIf(shutil.which("git") is None, "git binary not installed")
     def test_02_ring_buffer_50_commits_seq_shift_multi_repo_and_amend(self):
         from core.system.git_commit_memory import (
             MAX_TRACKED_COMMITS,
@@ -400,6 +402,27 @@ class TestGitCommitMemory(unittest.TestCase):
                 loaded = mem.get_commits()
                 self.assertEqual(len(loaded), 1)
                 self.assertEqual(loaded[0]["subject"], "migrated commit")
+
+    def test_06_scan_handles_missing_git_binary_gracefully(self):
+        from core.system.git_commit_memory import scan_git_commits
+
+        with tempfile.TemporaryDirectory(prefix="akira_git_missing_") as tmp:
+            tmp_path = Path(tmp)
+            fake_repo = tmp_path / "repo_no_git"
+            (fake_repo / ".git").mkdir(parents=True)
+            storage_file = tmp_path / "memory" / "git_commits.json"
+
+            with patch(
+                "core.system.git_commit_memory.subprocess.run",
+                side_effect=FileNotFoundError("git binary not found"),
+            ):
+                result = scan_git_commits(
+                    repo_paths=[fake_repo],
+                    limit=50,
+                    storage_path=storage_file,
+                )
+
+            self.assertEqual(result, [])
 
 
 if __name__ == "__main__":
