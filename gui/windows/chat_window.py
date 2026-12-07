@@ -507,12 +507,7 @@ class MainWindow(QWidget):
         self.mini_window.set_theme(theme)
         self.update_title_icons()
 
-        if sys.platform != "win32" and enable_window_acrylic:
-            try:
-                tint = "20E8EEF5" if theme == "light" else "25080805"
-                enable_window_acrylic(int(self.winId()), tint)
-            except Exception as e:
-                logger.debug("MainWindow apply_theme acrylic skipped: %s", e)
+        self._apply_main_window_acrylic(theme=theme)
 
         if not initial:
             cfg = load_config()
@@ -782,6 +777,26 @@ class MainWindow(QWidget):
                 logger.debug("Win32 iconic thumbnail generation skipped: %s", e)
         return False, 0
     
+    def _set_main_effects_paused(self, paused: bool) -> None:
+        for attr in ("bg_frame", "left_panel"):
+            widget = getattr(self, attr, None)
+            if widget is not None and hasattr(widget, "set_transition_paused"):
+                widget.set_transition_paused(paused)
+
+    def _apply_main_window_acrylic(self, theme: str | None = None) -> None:
+        if sys.platform == "win32" or not enable_window_acrylic:
+            return
+        try:
+            wid = int(self.winId())
+            active_theme = theme or getattr(self, "current_theme", "dark")
+            tint = "20E8EEF5" if active_theme == "light" else "25080805"
+            key = (wid, tint)
+            if getattr(self, "_applied_acrylic_key", None) != key:
+                enable_window_acrylic(wid, tint)
+                self._applied_acrylic_key = key
+        except Exception as e:
+            logger.debug("MainWindow acrylic skipped: %s", e)
+
     def _get_focus_animator(self) -> FocusWindowAnimator:
         animator = getattr(self, "_focus_animator", None)
         blur_target = getattr(self, "bg_frame", None)
@@ -807,6 +822,7 @@ class MainWindow(QWidget):
             return
 
         self._is_animating_window = True
+        self._set_main_effects_paused(True)
         screen = QGuiApplication.primaryScreen()
         avail = screen.availableGeometry()
 
@@ -825,6 +841,7 @@ class MainWindow(QWidget):
         def _on_opened():
             self.setWindowOpacity(1.0)
             animator.clear_blur_effect()
+            self._set_main_effects_paused(False)
             self._is_animating_window = False
             self._window_ready = True
             self._check_and_reveal()
@@ -918,6 +935,7 @@ class MainWindow(QWidget):
             return
 
         self._is_animating_window = True
+        self._set_main_effects_paused(True)
 
         def _on_closed():
             try:
@@ -925,6 +943,7 @@ class MainWindow(QWidget):
                 if sys.platform != "win32":
                     self.setWindowOpacity(0.0)
             finally:
+                self._set_main_effects_paused(False)
                 self._is_animating_window = False
 
         if sys.platform != "win32" and is_wayland():
@@ -1308,15 +1327,40 @@ class MainWindow(QWidget):
             animator = FocusWindowAnimator(
                 self.mini_window,
                 blur_target=blur_target,
-                open_duration_ms=300,
-                close_duration_ms=240,
-                max_blur_radius=12.0,
+                open_duration_ms=210,
+                close_duration_ms=190,
+                max_blur_radius=8.0,
                 y_offset_px=0,
             )
             self._mini_focus_animator = animator
         else:
             animator.set_blur_target(blur_target)
         return animator
+
+    def _get_mini_main_animator(self) -> FocusWindowAnimator:
+        animator = getattr(self, "_mini_main_animator", None)
+        blur_target = getattr(self, "bg_frame", None)
+        if animator is None:
+            animator = FocusWindowAnimator(
+                self,
+                blur_target=blur_target,
+                open_duration_ms=230,
+                close_duration_ms=210,
+                max_blur_radius=10.0,
+                y_offset_px=0,
+                parent=self,
+            )
+            self._mini_main_animator = animator
+        else:
+            animator.set_blur_target(blur_target)
+        return animator
+
+    def _persist_mini_mode_state(self, is_mini: bool) -> None:
+        cfg = load_config()
+        cfg["is_mini_mode"] = bool(is_mini)
+        if isinstance(self.config, dict):
+            self.config["is_mini_mode"] = bool(is_mini)
+        save_config(cfg)
 
     def _start_mini_enter_transition(self):
         screen = QGuiApplication.primaryScreen().availableGeometry()
@@ -1332,21 +1376,28 @@ class MainWindow(QWidget):
 
         self.is_mini_mode = True
         self.window_mode = "mini"
+        if isinstance(self.config, dict):
+            self.config["is_mini_mode"] = True
         self.update_title_icons()
 
-        self.left_panel.set_processing(True)
-        gap_ms = 0 if is_offscreen_platform() else 70
+        self._set_main_effects_paused(True)
+        gap_ms = 0 if is_offscreen_platform() else 45
 
         def _spawn_mini():
             self.mini_window.mini_mic.set_emotion(self.left_panel.target_emotion)
-            self.mini_window.mini_mic.trigger_morph_bloom(start_scale=0.30, duration=420)
+            if hasattr(self.mini_window.mini_mic, "set_transition_paused"):
+                self.mini_window.mini_mic.set_transition_paused(True)
             self.mini_window.setWindowOpacity(0.0)
             self.mini_window.show_at(target_x, target_y)
 
             def _on_mini_shown():
                 self.mini_window.setWindowOpacity(1.0)
+                if hasattr(self.mini_window.mini_mic, "set_transition_paused"):
+                    self.mini_window.mini_mic.set_transition_paused(False)
+                self.mini_window.mini_mic.trigger_morph_bloom(start_scale=0.45, duration=320)
                 self._is_mode_animating = False
                 self._mini_transition_refs.clear()
+                self._persist_mini_mode_state(True)
 
             mini_anim = self._get_mini_focus_animator().animate_open(
                 start_opacity=0.0,
@@ -1360,25 +1411,19 @@ class MainWindow(QWidget):
             self.hide()
             self.move(cur_pos)
             self.setWindowOpacity(1.0)
-            self.left_panel.set_processing(False)
+            self._set_main_effects_paused(False)
             if gap_ms > 0:
                 QTimer.singleShot(gap_ms, _spawn_mini)
             else:
                 _spawn_mini()
 
-        main_anim = self._get_focus_animator().animate_close(
+        main_anim = self._get_mini_main_animator().animate_close(
             include_pos=False,
             include_opacity=True,
             clear_blur_on_finish=True,
             on_finished=_on_main_faded,
         )
         self._mini_transition_refs = [main_anim]
-
-        cfg = load_config()
-        cfg["is_mini_mode"] = True
-        if isinstance(self.config, dict):
-            self.config["is_mini_mode"] = True
-        save_config(cfg)
 
     def restore_from_mini(self):
         if getattr(self, '_is_mode_animating', False):
@@ -1397,35 +1442,36 @@ class MainWindow(QWidget):
 
         self.is_mini_mode = False
         self.window_mode = "normal"
+        if isinstance(self.config, dict):
+            self.config["is_mini_mode"] = False
         self.update_title_icons()
 
-        gap_ms = 0 if is_offscreen_platform() else 70
+        if hasattr(self.mini_window.mini_mic, "set_transition_paused"):
+            self.mini_window.mini_mic.set_transition_paused(True)
+        gap_ms = 0 if is_offscreen_platform() else 45
 
         def _spawn_main():
             self._apply_collapsed_geometry()
 
             self.left_panel.set_emotion(self.mini_window.mini_mic.target_emotion)
-            self.left_panel.trigger_morph_bloom(start_scale=0.35, duration=480)
+            self._set_main_effects_paused(True)
 
             self.setWindowOpacity(0.0)
             self.move(target_x, target_y)
             QWidget.show(self)
             self.raise_()
             self.activateWindow()
-
-            if sys.platform != "win32" and enable_window_acrylic:
-                try:
-                    tint = "20E8EEF5" if self.current_theme == "light" else "25080805"
-                    enable_window_acrylic(int(self.winId()), tint)
-                except Exception as e:
-                    logger.debug("restore_from_mini acrylic skipped: %s", e)
+            self._apply_main_window_acrylic()
 
             def _on_main_shown():
                 self.setWindowOpacity(1.0)
+                self._set_main_effects_paused(False)
+                self.left_panel.trigger_morph_bloom(start_scale=0.45, duration=340)
                 self._is_mode_animating = False
                 self._mini_transition_refs.clear()
+                self._persist_mini_mode_state(False)
 
-            main_anim = self._get_focus_animator().animate_open(
+            main_anim = self._get_mini_main_animator().animate_open(
                 start_opacity=0.0,
                 include_pos=False,
                 include_opacity=True,
@@ -1436,6 +1482,8 @@ class MainWindow(QWidget):
         def _on_mini_hidden():
             self.mini_window.hide()
             self.mini_window.setWindowOpacity(1.0)
+            if hasattr(self.mini_window.mini_mic, "set_transition_paused"):
+                self.mini_window.mini_mic.set_transition_paused(False)
             if gap_ms > 0:
                 QTimer.singleShot(gap_ms, _spawn_main)
             else:
@@ -1448,12 +1496,6 @@ class MainWindow(QWidget):
             on_finished=_on_mini_hidden,
         )
         self._mini_transition_refs = [mini_anim]
-
-        cfg = load_config()
-        cfg["is_mini_mode"] = False
-        if isinstance(self.config, dict):
-            self.config["is_mini_mode"] = False
-        save_config(cfg)
 
     def send_mini_message(self, text: str):
         if not self.ui_revealed or not text.strip():
@@ -3022,21 +3064,21 @@ class MainWindow(QWidget):
 
     def _get_settings_animator(self) -> FocusWindowAnimator:
         animator = getattr(self, "_settings_focus_animator", None)
-        blur_target = getattr(self.settings_panel, "scroll", None)
         if animator is None:
             animator = FocusWindowAnimator(
                 self.settings_panel,
-                blur_target=blur_target,
+                blur_target=self.settings_panel,
                 open_duration_ms=320,
                 close_duration_ms=260,
                 max_blur_radius=12.0,
                 y_offset_px=0,
-                use_opacity_effect=True,
+                use_opacity_effect=False,
+                opacity_property=b"transitionOpacity",
                 parent=self,
             )
             self._settings_focus_animator = animator
         else:
-            animator.set_blur_target(blur_target)
+            animator.set_blur_target(self.settings_panel)
         return animator
 
     def toggle_settings(self):
@@ -3061,7 +3103,11 @@ class MainWindow(QWidget):
         if is_opening:
             self._settings_open = True
             self.settings_panel.reset_border()
+            if hasattr(self.settings_panel, "set_transition_opacity"):
+                self.settings_panel.set_transition_opacity(0.0)
             self.settings_panel.show()
+            if hasattr(self, "content_layout") and self.content_layout is not None:
+                self.content_layout.activate()
             self.settings_anim_group = animator.animate_open(
                 include_pos=False,
                 include_opacity=True,

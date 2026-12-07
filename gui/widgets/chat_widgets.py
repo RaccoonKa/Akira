@@ -344,6 +344,7 @@ class AkiraMicWidget(QFrame):
 
         self.target_fps = 144
         self.speed_mult = 60.0 / 144.0
+        self._transition_paused = False
 
         self.timer = QTimer(self)
         self.timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -424,6 +425,26 @@ class AkiraMicWidget(QFrame):
         interval = max(1, round(1000.0 / safe_fps))
         self.timer.setInterval(interval)
 
+    def set_transition_paused(self, paused: bool):
+        self._transition_paused = bool(paused)
+        if self._transition_paused:
+            if self.timer.isActive():
+                self.timer.stop()
+        elif self.isVisible() and not self.timer.isActive():
+            interval = max(1, round(1000.0 / max(1, int(self.target_fps))))
+            self.timer.start(interval)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not getattr(self, "_transition_paused", False) and not self.timer.isActive():
+            interval = max(1, round(1000.0 / max(1, int(self.target_fps))))
+            self.timer.start(interval)
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        if self.timer.isActive():
+            self.timer.stop()
+
     def _init_particles(self):
         self.particles.clear()
         for i in range(self.total_particles):
@@ -479,6 +500,8 @@ class AkiraMicWidget(QFrame):
         self.intro_anim.start()
 
     def trigger_morph_bloom(self, start_scale: float = 0.35, duration: int = 480):
+        if hasattr(self, "morph_anim") and self.morph_anim.state() == QVariantAnimation.State.Running:
+            self.morph_anim.stop()
         self.intro_progress = 1.0
         self.morph_scale = start_scale
         self.morph_anim = QVariantAnimation(self)
@@ -1588,6 +1611,7 @@ class BackgroundFrame(QFrame):
         self.mic_widget = None
         self.wave_phase = 0.0
         self.speed_mult = 60.0 / 144.0
+        self._transition_paused = False
         self._reveal_width = None
         self._reveal_anchor_right = True
         self._ny_active = False
@@ -1605,6 +1629,10 @@ class BackgroundFrame(QFrame):
         self.dust_palettes = {
             "dark": ["#ffffff", "#f7f5ef", "#ded7c4", "#c7c0ac", "#aba48f", "#9e9780", "#78735f", "#545041"],
             "light": ["#111318", "#171a22", "#1f242e", "#282f3c", "#0d0e13", "#1b1f28", "#222733"],
+        }
+        self._dust_rgb_palettes = {
+            k: [(c.red(), c.green(), c.blue()) for c in (QColor(h) for h in vals)]
+            for k, vals in self.dust_palettes.items()
         }
 
         self.stars = []
@@ -1648,9 +1676,18 @@ class BackgroundFrame(QFrame):
         vx = (full_w - vw) if self._reveal_anchor_right else 0
         return QRect(vx, 0, vw, h)
 
+    def set_transition_paused(self, paused: bool):
+        self._transition_paused = bool(paused)
+        if self._transition_paused:
+            if hasattr(self, "timer") and self.timer.isActive():
+                self.timer.stop()
+        elif self.isVisible() and hasattr(self, "timer") and not self.timer.isActive():
+            fps = max(1, int(round(60.0 / max(0.1, self.speed_mult))))
+            self.timer.start(max(1, round(1000.0 / fps)))
+
     def showEvent(self, event):
         super().showEvent(event)
-        if hasattr(self, "timer") and not self.timer.isActive():
+        if not getattr(self, "_transition_paused", False) and hasattr(self, "timer") and not self.timer.isActive():
             fps = max(1, int(round(60.0 / max(0.1, self.speed_mult))))
             self.timer.start(max(1, round(1000.0 / fps)))
 
@@ -1873,7 +1910,8 @@ class BackgroundFrame(QFrame):
             painter.setBrush(QBrush(star_col))
             painter.drawEllipse(QRectF(sx - sz, sy - sz, sz * 2, sz * 2))
 
-        palette = self.dust_palettes.get(self.current_theme, self.dust_palettes["dark"])
+        rgb_palette = self._dust_rgb_palettes.get(self.current_theme, self._dust_rgb_palettes["dark"])
+        palette_len = len(rgb_palette)
 
         painter.setPen(Qt.PenStyle.NoPen)
         for d in self.dust_cloud:
@@ -1885,13 +1923,12 @@ class BackgroundFrame(QFrame):
             twinkle = (math.sin(d["twinkle_phase"]) + 1) / 2
             alpha = int(d["alpha"] * (0.5 + 0.5 * twinkle))
 
-            color_hex = palette[d["palette_idx"] % len(palette)]
-            col = QColor(color_hex)
-            col.setAlpha(alpha)
+            r, g, b = rgb_palette[d["palette_idx"] % palette_len]
+            col = QColor(r, g, b, alpha)
 
             sz = d["size"]
 
-            painter.setBrush(QBrush(col))
+            painter.setBrush(col)
             painter.drawEllipse(QRectF(px - sz / 2.0, py - sz / 2.0, sz, sz))
 
         if self._ny_active:

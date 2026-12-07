@@ -1132,23 +1132,11 @@ class TestStage6GuiCrossplatform(unittest.TestCase):
             win.deleteLater()
 
     def test_18_settings_panel_focus_no_width_squeeze_and_sequential_mini_transition(self):
-        from PyQt6.QtWidgets import QGraphicsBlurEffect, QGraphicsOpacityEffect
+        from PyQt6.QtWidgets import QGraphicsBlurEffect, QGraphicsOpacityEffect, QGridLayout
         from gui.controllers.focus_animator import FocusWindowAnimator
+        from gui.styles import get_main_style
         from gui.windows import chat_window as cw_mod
-
-        class _FakeSettingsPanel(QWidget):
-            def __init__(self, parent=None):
-                super().__init__(parent)
-                self.scroll = QWidget(self)
-                self.scroll.setGeometry(0, 0, 356, 500)
-                self.border_reset_count = 0
-                self.border_fade_count = 0
-
-            def reset_border(self):
-                self.border_reset_count += 1
-
-            def fade_in_border(self):
-                self.border_fade_count += 1
+        from gui.windows.settings_window import SettingsFrame
 
         class _SettingsHostProbe(cw_mod.MainWindow):
             def __init__(self):
@@ -1156,11 +1144,23 @@ class TestStage6GuiCrossplatform(unittest.TestCase):
                 self.NORMAL_WIDTH = 380
                 self.EXTENDED_WIDTH = 880
                 self.WINDOW_HEIGHT = 560
-                self.resize(self.NORMAL_WIDTH, self.WINDOW_HEIGHT)
-                self.settings_panel = _FakeSettingsPanel(self)
+                self.setFixedSize(self.NORMAL_WIDTH, self.WINDOW_HEIGHT)
+                self.setStyleSheet(get_main_style("light"))
+                self.content_layout = QGridLayout(self)
+                self.content_layout.setContentsMargins(2, 42, 2, 2)
+                self.content_layout.setSpacing(0)
+                self.settings_panel = SettingsFrame()
+                self.settings_panel.setObjectName("SettingsPanel")
+                self.settings_panel.set_theme("light")
                 self.settings_panel.setFixedHeight(500)
                 self.settings_panel.setFixedWidth((self.NORMAL_WIDTH - 12) - 12)
                 self.settings_panel.hide()
+                self.content_layout.addWidget(
+                    self.settings_panel,
+                    0,
+                    0,
+                    Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
+                )
                 self.right_panel = QWidget(self)
                 self.right_panel.hide()
                 self._settings_open = False
@@ -1168,12 +1168,13 @@ class TestStage6GuiCrossplatform(unittest.TestCase):
                 self.is_mini_mode = False
                 self._settings_focus_animator = FocusWindowAnimator(
                     self.settings_panel,
-                    blur_target=self.settings_panel.scroll,
+                    blur_target=self.settings_panel,
                     open_duration_ms=320,
                     close_duration_ms=260,
                     max_blur_radius=12.0,
                     y_offset_px=0,
-                    use_opacity_effect=True,
+                    use_opacity_effect=False,
+                    opacity_property=b"transitionOpacity",
                     instant_on_offscreen=False,
                     parent=self,
                 )
@@ -1183,25 +1184,60 @@ class TestStage6GuiCrossplatform(unittest.TestCase):
 
         host = _SettingsHostProbe()
         try:
+            QWidget.show(host)
+            self.app.processEvents()
             target_w = (host.NORMAL_WIDTH - 12) - 12
             host.toggle_settings()
             self.assertTrue(host._is_settings_open())
             self.assertEqual(host.settings_panel.minimumWidth(), target_w)
             self.assertEqual(host.settings_panel.maximumWidth(), target_w)
             self.assertIsInstance(host.settings_anim_group, QParallelAnimationGroup)
-            self.assertIsInstance(host.settings_panel.graphicsEffect(), QGraphicsOpacityEffect)
-            self.assertIsInstance(host.settings_panel.scroll.graphicsEffect(), QGraphicsBlurEffect)
+            self.assertIsInstance(host.settings_panel.graphicsEffect(), QGraphicsBlurEffect)
+            self.assertNotIsInstance(host.settings_panel.graphicsEffect(), QGraphicsOpacityEffect)
+            self.assertIsNone(host.settings_panel.scroll.graphicsEffect())
             self.assertEqual(
-                host.settings_panel.scroll.graphicsEffect().blurHints(),
+                host.settings_panel.graphicsEffect().blurHints(),
                 QGraphicsBlurEffect.BlurHint.PerformanceHint,
             )
+
+            host.settings_anim_group.setCurrentTime(160)
+            self.app.processEvents()
+            mid_img = host.grab().toImage()
+            mid_pts = [
+                (x, y)
+                for y in range(60, 110)
+                for x in range(15, 370)
+                if mid_img.pixelColor(x, y).red() < 120
+                and mid_img.pixelColor(x, y).green() < 120
+                and mid_img.pixelColor(x, y).blue() < 120
+            ]
+            self.assertTrue(mid_pts)
 
             host.settings_anim_group.stop()
             host.settings_anim_group.finished.emit()
             self.app.processEvents()
             self.assertIsNone(host.settings_panel.graphicsEffect())
             self.assertIsNone(host.settings_panel.scroll.graphicsEffect())
-            self.assertEqual(host.settings_panel.border_fade_count, 1)
+            self.assertFalse(host.settings_panel._transition_active)
+
+            fin_img = host.grab().toImage()
+            fin_pts = [
+                (x, y)
+                for y in range(60, 110)
+                for x in range(15, 370)
+                if fin_img.pixelColor(x, y).red() < 120
+                and fin_img.pixelColor(x, y).green() < 120
+                and fin_img.pixelColor(x, y).blue() < 120
+            ]
+            self.assertTrue(fin_pts)
+            mid_cx = sum(p[0] for p in mid_pts) / len(mid_pts)
+            fin_cx = sum(p[0] for p in fin_pts) / len(fin_pts)
+            mid_cy = sum(p[1] for p in mid_pts) / len(mid_pts)
+            fin_cy = sum(p[1] for p in fin_pts) / len(fin_pts)
+            self.assertLessEqual(abs(mid_cx - fin_cx), 1.5)
+            self.assertLessEqual(abs(mid_cy - fin_cy), 1.5)
+            self.assertEqual(min(p[0] for p in mid_pts), min(p[0] for p in fin_pts))
+            self.assertEqual(max(p[0] for p in mid_pts), max(p[0] for p in fin_pts))
 
             host.toggle_settings()
             self.assertFalse(host._is_settings_open())
@@ -1215,7 +1251,7 @@ class TestStage6GuiCrossplatform(unittest.TestCase):
             host.settings_anim_group.finished.emit()
             self.app.processEvents()
             self.assertIsNone(host.settings_panel.graphicsEffect())
-            self.assertIsNone(host.settings_panel.scroll.graphicsEffect())
+            self.assertFalse(host.settings_panel._transition_active)
 
             host.toggle_settings()
             host.settings_anim_group.stop()
@@ -1224,7 +1260,6 @@ class TestStage6GuiCrossplatform(unittest.TestCase):
             self.assertFalse(host.settings_panel.isVisible())
             self.assertEqual(host.settings_panel.minimumWidth(), target_w)
             self.assertIsNone(host.settings_panel.graphicsEffect())
-            self.assertIsNone(host.settings_panel.scroll.graphicsEffect())
         finally:
             host._get_settings_animator().stop_active()
             host.close()
@@ -1232,8 +1267,14 @@ class TestStage6GuiCrossplatform(unittest.TestCase):
         class _FakeMiniMic:
             target_emotion = "neutral"
 
+            def __init__(self):
+                self.pause_calls = []
+
             def set_emotion(self, _e):
                 return None
+
+            def set_transition_paused(self, paused: bool):
+                self.pause_calls.append(bool(paused))
 
             def trigger_morph_bloom(self, start_scale=0.3, duration=400):
                 return None
@@ -1262,6 +1303,8 @@ class TestStage6GuiCrossplatform(unittest.TestCase):
                 self.WINDOW_HEIGHT = 560
                 self.resize(self.NORMAL_WIDTH, self.WINDOW_HEIGHT)
                 self.bg_frame = QWidget(self)
+                self.bg_pause_calls = []
+                self.bg_frame.set_transition_paused = lambda p: self.bg_pause_calls.append(bool(p))
                 self.left_panel = _FakeMiniMic()
                 self.left_panel.set_processing = lambda _v: None
                 self.mini_window = _FakeMiniWindow(events)
@@ -1269,18 +1312,20 @@ class TestStage6GuiCrossplatform(unittest.TestCase):
                 self.current_theme = "dark"
                 self._is_mode_animating = False
                 self._mini_transition_refs = []
-                self._focus_animator = FocusWindowAnimator(
+                self._mini_main_animator = FocusWindowAnimator(
                     self,
                     blur_target=self.bg_frame,
-                    open_duration_ms=300,
-                    close_duration_ms=260,
+                    open_duration_ms=230,
+                    close_duration_ms=210,
+                    max_blur_radius=10.0,
                     instant_on_offscreen=True,
                 )
                 self._mini_focus_animator = FocusWindowAnimator(
                     self.mini_window,
                     blur_target=None,
-                    open_duration_ms=300,
-                    close_duration_ms=240,
+                    open_duration_ms=210,
+                    close_duration_ms=190,
+                    max_blur_radius=8.0,
                     instant_on_offscreen=True,
                 )
 
@@ -1298,23 +1343,30 @@ class TestStage6GuiCrossplatform(unittest.TestCase):
         seq_events = []
         seq_host = _MiniSeqProbe(seq_events)
         try:
+            save_calls = []
             with patch.object(cw_mod, "load_config", return_value={}), \
-                    patch.object(cw_mod, "save_config"):
+                    patch.object(cw_mod, "save_config", side_effect=lambda cfg: save_calls.append(dict(cfg))):
                 seq_host.show()
+                seq_host.bg_pause_calls.clear()
                 seq_host._start_mini_enter_transition()
                 self.app.processEvents()
                 self.assertIn("main_hide", seq_events)
                 self.assertIn("mini_show", seq_events)
                 self.assertLess(seq_events.index("main_hide"), seq_events.index("mini_show"))
                 self.assertFalse(seq_host._is_mode_animating)
+                self.assertEqual(seq_host.bg_pause_calls, [True, False])
+                self.assertEqual(save_calls[-1].get("is_mini_mode"), True)
 
                 seq_events.clear()
+                seq_host.bg_pause_calls.clear()
                 seq_host.restore_from_mini()
                 self.app.processEvents()
                 self.assertIn("mini_hide", seq_events)
                 self.assertTrue(seq_host.isVisible())
                 self.assertFalse(seq_host.mini_window.isVisible())
                 self.assertFalse(seq_host._is_mode_animating)
+                self.assertEqual(seq_host.bg_pause_calls, [True, False])
+                self.assertEqual(save_calls[-1].get("is_mini_mode"), False)
         finally:
             seq_host.mini_window.close()
             seq_host.close()

@@ -60,6 +60,7 @@ class AkiraMiniMicWidget(QWidget):
         self.current_theme = "dark"
         self.target_fps = 144
         self.speed_mult = 60.0 / 144.0
+        self._transition_paused = False
 
         self.timer = QTimer(self)
         self.timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -136,6 +137,24 @@ class AkiraMiniMicWidget(QWidget):
         self.speed_mult = 60.0 / safe_fps
         self.timer.setInterval(max(1, round(1000.0 / safe_fps)))
 
+    def set_transition_paused(self, paused: bool):
+        self._transition_paused = bool(paused)
+        if self._transition_paused:
+            if self.timer.isActive():
+                self.timer.stop()
+        elif self.isVisible() and not self.timer.isActive():
+            self.timer.start(max(1, round(1000.0 / max(1, int(self.target_fps)))))
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not getattr(self, "_transition_paused", False) and not self.timer.isActive():
+            self.timer.start(max(1, round(1000.0 / max(1, int(self.target_fps)))))
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        if self.timer.isActive():
+            self.timer.stop()
+
     def _init_particles(self):
         self.particles.clear()
         for i in range(self.total_particles):
@@ -169,6 +188,8 @@ class AkiraMiniMicWidget(QWidget):
         self.intro_anim.start()
 
     def trigger_morph_bloom(self, start_scale: float = 0.30, duration: int = 420):
+        if hasattr(self, "morph_anim") and self.morph_anim.state() == QVariantAnimation.State.Running:
+            self.morph_anim.stop()
         self.intro_progress = 1.0
         self.morph_scale = start_scale
         self.morph_anim = QVariantAnimation(self)
@@ -404,6 +425,7 @@ class MiniWindow(QWidget):
         self.current_theme = theme
         self.font_family = font_family
         self.drag_position = QPoint()
+        self._applied_acrylic_key = None
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(10, 8, 10, 8)
@@ -489,8 +511,12 @@ class MiniWindow(QWidget):
         super().showEvent(event)
         if enable_window_acrylic:
             try:
+                wid = int(self.winId())
                 tint = "20E8EEF5" if self.current_theme == "light" else "25080805"
-                enable_window_acrylic(int(self.winId()), tint)
+                key = (wid, tint)
+                if getattr(self, "_applied_acrylic_key", None) != key:
+                    enable_window_acrylic(wid, tint)
+                    self._applied_acrylic_key = key
             except Exception as e:
                 logger.debug("MiniWindow acrylic effect skipped: %s", e)
 

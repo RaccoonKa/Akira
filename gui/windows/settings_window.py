@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import (
     QSlider, QProgressBar, QLineEdit, QTextEdit, QSizePolicy, QLayout
 )
 from PyQt6.QtCore import (
-    Qt, QTimer, QRectF, QPoint, QPointF, pyqtSignal,
+    Qt, QTimer, QRectF, QPoint, QPointF, pyqtProperty, pyqtSignal,
     QVariantAnimation, QEasingCurve, QUrl, QSize, QByteArray, QEvent,
 )
 from PyQt6.QtGui import (
@@ -1097,6 +1097,10 @@ class SettingsFrame(QFrame):
         self.current_theme = "dark"
         self.border_phase = 0.0
         self.border_opacity = 0.0
+        self._transition_active = False
+        self._transition_opacity = 1.0
+        self._transition_pixmap = None
+        self._transition_hidden_children = []
         self.border_anim = QVariantAnimation(self)
         self.border_anim.setDuration(350)
         self.border_anim.setEasingCurve(QEasingCurve.Type.InOutSine)
@@ -3480,7 +3484,96 @@ class SettingsFrame(QFrame):
         if self.window():
             self.window().activateWindow()
 
+    def _prepare_focus_layout(self):
+        if hasattr(self, "cards"):
+            for card in self.cards:
+                if getattr(card, "is_expanded", False) and hasattr(card, "_sync_target_height"):
+                    card._sync_target_height()
+        if hasattr(self, "scroll") and self.scroll is not None:
+            content_w = self.scroll.widget()
+            if content_w is not None and content_w.layout() is not None:
+                content_w.layout().activate()
+            self.scroll.updateGeometry()
+        if self.layout() is not None:
+            self.layout().activate()
+
+    def get_transition_opacity(self) -> float:
+        return float(getattr(self, "_transition_opacity", 1.0))
+
+    def set_transition_opacity(self, value: float):
+        clamped = max(0.0, min(1.0, float(value)))
+        if abs(clamped - float(getattr(self, "_transition_opacity", 1.0))) < 1e-4:
+            return
+        self._transition_opacity = clamped
+        self.update()
+
+    transitionOpacity = pyqtProperty(float, fget=get_transition_opacity, fset=set_transition_opacity)
+
+    def begin_focus_transition(self):
+        if getattr(self, "_transition_active", False) and getattr(self, "_transition_pixmap", None) is not None:
+            return
+        for child in getattr(self, "_transition_hidden_children", ()):
+            child.show()
+        self._transition_hidden_children = []
+        self._transition_active = False
+        self._transition_pixmap = None
+
+        self._prepare_focus_layout()
+
+        prev_border = float(getattr(self, "border_opacity", 0.0))
+        self.border_opacity = 0.0
+        w = max(1, self.width())
+        h = max(1, self.height())
+        dpr = float(self.devicePixelRatioF() or 1.0)
+        pm = QPixmap(max(1, int(round(w * dpr))), max(1, int(round(h * dpr))))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.GlobalColor.transparent)
+        was_updates = self.updatesEnabled()
+        if not was_updates:
+            self.setUpdatesEnabled(True)
+        self.render(pm)
+        if not was_updates:
+            self.setUpdatesEnabled(False)
+        self.border_opacity = prev_border
+
+        self._transition_pixmap = pm
+        self._transition_active = True
+        hidden_children = []
+        for child in self.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly):
+            if not child.isHidden():
+                child.hide()
+                hidden_children.append(child)
+        self._transition_hidden_children = hidden_children
+        self.update()
+
+    def end_focus_transition(self):
+        if not getattr(self, "_transition_active", False) and not getattr(self, "_transition_hidden_children", None):
+            self._transition_opacity = 1.0
+            self._transition_pixmap = None
+            return
+        was_updates = self.updatesEnabled()
+        self.setUpdatesEnabled(False)
+        try:
+            for child in getattr(self, "_transition_hidden_children", ()):
+                child.show()
+            self._transition_hidden_children = []
+            self._transition_active = False
+            self._transition_pixmap = None
+            self._transition_opacity = 1.0
+        finally:
+            self.setUpdatesEnabled(was_updates)
+        self.update()
+
     def paintEvent(self, event):
+        if getattr(self, "_transition_active", False) and getattr(self, "_transition_pixmap", None) is not None:
+            op = max(0.0, min(1.0, float(getattr(self, "_transition_opacity", 1.0))))
+            if op <= 0.001:
+                return
+            painter = QPainter(self)
+            painter.setOpacity(op)
+            painter.drawPixmap(0, 0, self._transition_pixmap)
+            return
+
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
