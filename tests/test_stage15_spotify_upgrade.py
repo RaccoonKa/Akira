@@ -349,6 +349,7 @@ class TestStage15SpotifyUpgrade(unittest.TestCase):
         cleaned = tts_probe._clean_text_for_tts("Подключи Spotify в настройках Акиры.")
         self.assertIn("спотифа\u0301й", cleaned)
         self.assertIn("настрро\u0301йках", cleaned)
+        self.assertIn("плей", tts_probe._clean_text_for_tts("Нажми play один раз."))
 
 
 if __name__ == "__main__":
