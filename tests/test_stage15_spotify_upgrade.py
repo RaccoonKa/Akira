@@ -318,6 +318,38 @@ class TestStage15SpotifyUpgrade(unittest.TestCase):
                     dlg.deleteLater()
                     app.processEvents()
 
+    def test_08_init_client_real_pkce_and_tts_pronunciation(self):
+        import json
+        import time
+        from audio.tts import TTSThread
+        from services.spotify.spotify_manager import SPOTIFY_SCOPES, SpotifyManager
+
+        with tempfile.TemporaryDirectory(prefix="akira_sp_init_") as tmp:
+            cache_dir = Path(tmp) / "cache"
+            cache_dir.mkdir(parents=True)
+            cache_file = cache_dir / ".spotify_cache"
+            cache_file.write_text(
+                json.dumps({
+                    "access_token": "tok_live_123",
+                    "refresh_token": "ref_live_123",
+                    "expires_at": int(time.time()) + 3600,
+                    "scope": SPOTIFY_SCOPES,
+                    "token_type": "Bearer",
+                }),
+                encoding="utf-8",
+            )
+            cfg = {"api_keys": {"spotify_client_id": "a" * 32}}
+            with patch("services.spotify.spotify_manager.get_user_data_path", side_effect=lambda *p: str(Path(tmp).joinpath(*p))), \
+                    patch("services.spotify.spotify_manager.load_config", return_value=cfg):
+                mgr = SpotifyManager()
+                self.assertTrue(mgr._init_client())
+                self.assertIsNotNone(mgr.sp)
+
+        tts_probe = TTSThread.__new__(TTSThread)
+        cleaned = tts_probe._clean_text_for_tts("Подключи Spotify в настройках Акиры.")
+        self.assertIn("спотифа\u0301й", cleaned)
+        self.assertIn("настрро\u0301йках", cleaned)
+
 
 if __name__ == "__main__":
     unittest.main()

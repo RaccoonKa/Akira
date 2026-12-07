@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 import spotipy
+from spotipy.cache_handler import CacheFileHandler
 from spotipy.oauth2 import SpotifyPKCE
 from core.logger import get_logger
 from core.utils.config import load_config, get_user_data_path
@@ -143,7 +144,7 @@ class SpotifyManager:
                 client_id=client_id,
                 redirect_uri=self.redirect_uri,
                 scope=self.scope,
-                cache_path=cache_path,
+                cache_handler=CacheFileHandler(cache_path=cache_path),
                 open_browser=False,
             )
             cached = auth_manager.cache_handler.get_cached_token()
@@ -201,13 +202,13 @@ class SpotifyManager:
                 client_id=client_id,
                 redirect_uri=self.redirect_uri,
                 scope=self.scope,
-                cache_path=cache_path,
+                cache_handler=CacheFileHandler(cache_path=cache_path),
                 open_browser=False,
             )
-            cached = auth_manager.get_cached_token()
+            cached = auth_manager.cache_handler.get_cached_token()
             if not cached:
                 return False
-            token = auth_manager.get_access_token(as_dict=False)
+            token = auth_manager.get_access_token()
             if token:
                 self.sp = spotipy.Spotify(auth_manager=auth_manager, requests_timeout=6)
                 return True

@@ -7,6 +7,7 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QPoint, QRectF, QTimer, QThread
 from PyQt6.QtGui import QPainter, QPen, QColor, QFont, QPainterPath, QGuiApplication
+from spotipy.cache_handler import CacheFileHandler
 from spotipy.oauth2 import RequestHandler, SpotifyPKCE
 from core.logger import get_logger
 from core.utils.config import load_config, save_config, get_user_data_path
@@ -44,7 +45,7 @@ class SpotifyAuthWorker(QThread):
                 client_id=self.client_id,
                 redirect_uri=SPOTIFY_REDIRECT_URI,
                 scope=SPOTIFY_SCOPES,
-                cache_path=cache_path,
+                cache_handler=CacheFileHandler(cache_path=cache_path),
                 open_browser=False,
                 requests_timeout=8,
             )
