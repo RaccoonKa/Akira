@@ -101,7 +101,7 @@ class Stage4VisionMediaTests(unittest.TestCase):
 
         from core.vision.eye_detector import EyeDetector
         ed = EyeDetector()
-        face_task_path = os.path.join(ROOT_DIR, "optimized_models", "face_landmarker", "face_landmarker.task")
+        face_task_path = os.path.join(str(PROJECT_ROOT), "optimized_models", "face_landmarker", "face_landmarker.task")
         if os.path.exists(face_task_path):
             self.assertIsNotNone(ed.face_landmarker)
         else:

@@ -525,10 +525,10 @@ class TestStage8EndToEndVerification(unittest.TestCase):
     def test_12_fast_tokenizer_avoids_eager_torch_and_transformers_import(self):
         script = (
             "import os, sys\n"
-            "from core.nlp.fast_tokenizer import FastTokenizer\n"
+            "from core.nlp.fast_tokenizer import FastJsonTokenizer\n"
             "from core.nlp.parser.nlu import JointNLU\n"
             "from core.nlp.emotion.text_emotion_classifier import TextEmotionClassifier\n"
-            "assert FastTokenizer is not None\n"
+            "assert FastJsonTokenizer is not None\n"
             "intent, emo = 'skipped_no_weights', 'neutral'\n"
             "if os.path.exists('optimized_models/joint_nlu/nlu_config.json'):\n"
             "    nlu = JointNLU()\n"
