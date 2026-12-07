@@ -280,7 +280,10 @@ class TestStage14StudioMediaScrollProactiveSync(unittest.TestCase):
         self.assertIsNone(detect_media_generation_intent("Напиши текст песни про осень"))
         self.assertIsNone(detect_media_generation_intent("Привет, как у тебя дела?"))
 
-        manifest_text = (ROOT_DIR / "assets" / "akira_manifesto.md").read_text(encoding="utf-8")
+        manifest_path = ROOT_DIR / "assets" / "akira_manifesto.md"
+        if not manifest_path.exists():
+            manifest_path = ROOT_DIR / "assets" / "akira_manifesto.template.md"
+        manifest_text = manifest_path.read_text(encoding="utf-8")
         self.assertNotIn("круглую кнопку режимов", manifest_text)
         self.assertNotIn("иконка искр", manifest_text)
 

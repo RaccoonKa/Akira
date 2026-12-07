@@ -23,16 +23,22 @@ class LoreRAG:
     MODEL_NAME = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 
     def __init__(self, bible_path=None):
+        self._using_template_only = False
         if bible_path:
             self.bible_path = bible_path
         else:
-            self.bible_path = get_resource_path("assets", "akira_manifesto.md")
-            if not os.path.exists(self.bible_path):
-                self.bible_path = get_resource_path("assets", "akira_manifesto.md")
-            if not os.path.exists(self.bible_path):
-                self.bible_path = get_resource_path("core", "nlp", "akira_manifesto.md")
-            if not os.path.exists(self.bible_path):
-                self.bible_path = get_resource_path("core", "nlp", "akira_manifesto.md")
+            candidates = [
+                (get_user_data_path("private", "akira_manifesto.md"), False),
+                (get_resource_path("assets", "akira_manifesto.md"), False),
+                (get_resource_path("assets", "akira_manifesto.template.md"), True),
+                (get_resource_path("core", "nlp", "akira_manifesto.md"), False),
+            ]
+            chosen = candidates[2]
+            for cand_path, is_tpl in candidates:
+                if os.path.exists(cand_path):
+                    chosen = (cand_path, is_tpl)
+                    break
+            self.bible_path, self._using_template_only = chosen
 
         # Папка под саму модель внутри optimized_models
         self.models_dir = get_resource_path("optimized_models", "lore_rag")
@@ -270,6 +276,15 @@ class LoreRAG:
 
         if len(meaningful_words) < 2 and not has_lore_keyword:
             return ""
+
+        if self._using_template_only:
+            try:
+                from services.persona_provider import persona_provider
+                remote_snippet = persona_provider.search_remote_lore(clean_query, top_k=2)
+                if remote_snippet:
+                    return remote_snippet
+            except Exception as exc:
+                logger.debug("Remote lore fallback skipped: %s", exc)
 
         effective_threshold = min(threshold, 0.43) if has_lore_keyword else threshold
 

@@ -37,7 +37,9 @@ if sys.platform == "win32":
 else:
     import core.system.platform_linux as _platform_power
 
-SERVER_HOST = urlparse(get_hub_base_url()).netloc
+_INIT_HUB_BASE = get_hub_base_url()
+SERVER_HOST = urlparse(_INIT_HUB_BASE).netloc if _INIT_HUB_BASE else ""
+_DEFAULT_SERVER_HOST = SERVER_HOST
 DEFAULT_PAIRING_PATH = Path(get_user_data_path("telegram", "pairing_session.json"))
 PAIRING_PATH = DEFAULT_PAIRING_PATH
 DEFAULT_SYNC_STATE_PATH = Path(get_user_data_path("telegram", "telegram_sync_state.json"))
@@ -620,11 +622,16 @@ class TelegramBotThread(QThread):
         global pending_token_registration, outgoing_queue, _initial_pull_completed
         device_id = get_device_uuid()
         cfg_init = load_config()
+        resolved_hub_base = get_hub_base_url(cfg_init)
+        resolved_netloc = urlparse(resolved_hub_base).netloc if resolved_hub_base else ""
         ws_url = (
             f"ws://{SERVER_HOST}/ws/{device_id}"
-            if SERVER_HOST != urlparse(get_hub_base_url(cfg_init)).netloc and SERVER_HOST != "REDACTED_HUB_IP:8000"
+            if SERVER_HOST and SERVER_HOST != _DEFAULT_SERVER_HOST and SERVER_HOST != resolved_netloc
             else get_hub_ws_url(device_id, cfg=cfg_init)
         )
+        if not ws_url:
+            logger.info("[TelegramBot]: Адрес хаба (hub_url / AKIRA_HUB_URL) не настроен — подключение отложено.")
+            return
 
         if outgoing_queue is None:
             outgoing_queue = asyncio.Queue()

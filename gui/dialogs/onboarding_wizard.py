@@ -971,7 +971,7 @@ class OnboardingWizard(QDialog):
         self.name_input.setObjectName("WizardInput")
         self.name_input.setFont(QFont(self.font_family, 10))
         self.name_input.setText(self.config.get("user_name", "") if isinstance(self.config, dict) else "")
-        self.name_input.setPlaceholderText("Например: Светозар...")
+        self.name_input.setPlaceholderText("Например: Алекс...")
         self.name_input.setFixedSize(185, 32)
         row_name.addWidget(self.name_input)
         card_layout.addWidget(cell_name)

@@ -11,7 +11,8 @@ from core.utils.config import get_api_key, get_hub_base_url, get_user_data_path,
 
 logger = get_logger("model_resolver")
 
-VPS_MODELS_CONFIG_URL = f"{get_hub_base_url()}/api/models-config"
+_INIT_HUB_URL = get_hub_base_url()
+VPS_MODELS_CONFIG_URL = f"{_INIT_HUB_URL}/api/models-config" if _INIT_HUB_URL else ""
 ROUTERAI_MODELS_URL = "https://routerai.ru/api/v1/models"
 CACHE_SCHEMA_VERSION = 2
 STARTUP_SYNC_TIMEOUT = 3.5
@@ -131,7 +132,8 @@ class ModelResolver:
     ):
         self._uses_default_cache_path = cache_path is None
         self._cache_path = cache_path or get_user_data_path("cache", "models_cache.json")
-        self.vps_url = f"{get_hub_base_url()}/api/models-config" if vps_url is None else vps_url
+        resolved_hub = get_hub_base_url()
+        self.vps_url = (f"{resolved_hub}/api/models-config" if resolved_hub else "") if vps_url is None else vps_url
         self.routerai_models_url = routerai_models_url
         self.vps_timeout = float(vps_timeout)
         self.startup_sync_timeout = float(startup_sync_timeout)

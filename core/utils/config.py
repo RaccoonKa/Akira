@@ -4,6 +4,7 @@ import os
 import sys
 import hashlib
 import tempfile
+import urllib.request
 from urllib.parse import urlparse
 from core.utils.platform_utils import get_default_user_data_dir
 from core.logger import get_logger
@@ -39,24 +40,87 @@ CONFIG_DIR = os.path.join(USER_DATA_DIR, "configs")
 CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
 CREATOR_KEY_FILE = os.path.join(CONFIG_DIR, "creator.key")
 
-CREATOR_KEY_HASHES = {
-    "REDACTED_CREATOR_HASH_1",
-    "REDACTED_CREATOR_HASH_2"
-}
+CREATOR_KEY_HASHES: set[str] = set()
+_REMOTE_CREATOR_VERIFY_CACHE: dict[str, bool] = {}
 
 AKIRA_GIT_AUTHOR_NAME = "Akira"
 AKIRA_GIT_AUTHOR_EMAIL = "362359100+akira-mira@users.noreply.github.com"
 AKIRA_GIT_AUTHOR_STRING = f"{AKIRA_GIT_AUTHOR_NAME} <{AKIRA_GIT_AUTHOR_EMAIL}>"
 
-DEFAULT_HUB_URL = "http://REDACTED_HUB_IP:8000"
+DEFAULT_HUB_URL = ""
 HUB_BASE_URL = DEFAULT_HUB_URL
 
 
+def _read_private_json_file(filename: str) -> dict:
+    candidates = [
+        os.path.join(USER_DATA_DIR, "private", filename),
+        os.path.join(ROOT_DIR, "personal_data", "private", filename),
+    ]
+    for path in candidates:
+        if path and os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as fh:
+                    parsed = json.load(fh)
+                if isinstance(parsed, dict):
+                    return parsed
+            except Exception as exc:
+                logger.debug("Private config file read failed (%s): %s", path, exc)
+    return {}
+
+
+def _load_local_creator_hashes() -> set[str]:
+    hashes = {str(h).strip().lower() for h in CREATOR_KEY_HASHES if str(h or "").strip()}
+    env_raw = os.environ.get("AKIRA_CREATOR_KEY_HASHES", "").strip()
+    if env_raw:
+        for part in env_raw.split(","):
+            cleaned = part.strip().lower()
+            if cleaned:
+                hashes.add(cleaned)
+    private_data = _read_private_json_file("creator_hashes.json")
+    raw_list = private_data.get("hashes") if isinstance(private_data, dict) else None
+    if isinstance(raw_list, list):
+        for entry in raw_list:
+            cleaned = str(entry or "").strip().lower()
+            if cleaned:
+                hashes.add(cleaned)
+    return hashes
+
+
+def get_hub_client_token() -> str:
+    env_token = os.environ.get("AKIRA_HUB_TOKEN", "").strip()
+    if env_token:
+        return env_token
+    private_data = _read_private_json_file("hub_config.json")
+    return str(private_data.get("client_token", "") or "").strip()
+
+
+def _verify_creator_hash_remote(key_hash: str) -> bool:
+    if key_hash in _REMOTE_CREATOR_VERIFY_CACHE:
+        return _REMOTE_CREATOR_VERIFY_CACHE[key_hash]
+    hub_url = get_hub_base_url({})
+    if not hub_url:
+        return False
+    endpoint = f"{hub_url}/api/auth/verify-creator"
+    headers = {"Content-Type": "application/json"}
+    token = get_hub_client_token()
+    if token:
+        headers["X-Akira-Client-Token"] = token
+    body = json.dumps({"key_hash": key_hash}).encode("utf-8")
+    req = urllib.request.Request(endpoint, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=2.0) as resp:
+            if getattr(resp, "status", 0) != 200:
+                return False
+            parsed = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            verified = bool(isinstance(parsed, dict) and parsed.get("is_developer"))
+            _REMOTE_CREATOR_VERIFY_CACHE[key_hash] = verified
+            return verified
+    except Exception as exc:
+        logger.debug("Remote creator key check skipped (%s): %s", endpoint, exc)
+        return False
+
+
 def is_creator_key_valid() -> bool:
-    """
-    Проверяет наличие и криптографическую валидность ключа Создателя.
-    Ищет creator.key в personal_data/configs/ или personal_data/.
-    """
     candidates = [
         CREATOR_KEY_FILE,
         os.path.join(USER_DATA_DIR, "creator.key"),
@@ -67,6 +131,7 @@ def is_creator_key_valid() -> bool:
         os.path.join(ROOT_DIR, "personal_data", "configs", "creator.key"),
         os.path.join(ROOT_DIR, "personal_data", "creator.key"),
     ]
+    local_hashes = _load_local_creator_hashes()
     for p in candidates:
         if p and os.path.exists(p):
             try:
@@ -75,7 +140,9 @@ def is_creator_key_valid() -> bool:
                 if not content:
                     continue
                 computed_hash = hashlib.sha256(content.encode("utf-8")).hexdigest().lower()
-                if computed_hash in CREATOR_KEY_HASHES or content.lower() in CREATOR_KEY_HASHES:
+                if computed_hash in local_hashes or content.lower() in local_hashes:
+                    return True
+                if _verify_creator_hash_remote(computed_hash):
                     return True
             except Exception as e:
                 logger.debug("Creator key read failed (%s): %s", p, e)
@@ -86,7 +153,7 @@ DEFAULT_CONFIG = {
     "user_name": "друг",
     "assistant_name": "Акира",
     "user_gender": "male",
-    "city": "Калининград",
+    "city": "Москва",
     "theme": "dark",
     "autostart": False,
     "first_run": True,
@@ -292,7 +359,12 @@ def get_hub_base_url(cfg: dict | None = None) -> str:
         data = cfg if isinstance(cfg, dict) else load_config()
         raw = str(data.get("hub_url", "") or "").strip()
     if not raw:
-        raw = DEFAULT_HUB_URL
+        private_hub = _read_private_json_file("hub_config.json")
+        raw = str(private_hub.get("hub_url", "") or "").strip()
+    if not raw:
+        raw = str(DEFAULT_HUB_URL or "").strip()
+    if not raw:
+        return ""
     if "://" not in raw:
         raw = f"http://{raw}"
     return raw.rstrip("/")
@@ -300,7 +372,11 @@ def get_hub_base_url(cfg: dict | None = None) -> str:
 
 def get_hub_ws_url(device_id: str, cfg: dict | None = None) -> str:
     base_url = get_hub_base_url(cfg)
+    if not base_url:
+        return ""
     parsed = urlparse(base_url)
+    if not parsed.netloc:
+        return ""
     ws_scheme = "wss" if parsed.scheme == "https" else "ws"
     base_path = parsed.path.rstrip("/")
     return f"{ws_scheme}://{parsed.netloc}{base_path}/ws/{device_id}"

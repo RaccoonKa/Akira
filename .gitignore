@@ -72,8 +72,10 @@ personal_data/creator.key
 # AI agents
 .cursorrules
 scratch/
+SECURITY_AND_PRIVACY_PLAN.md
 
 # Персональные данные и токены
+personal_data/private/
 personal_data/activity/
 personal_data/configs/config.json
 personal_data/configs/.secrets.json
@@ -104,6 +106,14 @@ personal_data/**/*.db
 personal_data/**/*.db-wal
 personal_data/**/*.db-shm
 personal_data/**/*.sqlite3
+
+# Приватные ассеты, авторские веса и внутренняя документация (Open-Core)
+assets/akira_manifesto.md
+assets/sounds/laugh/
+assets/installers/
+optimized_models/
+docs/Akira_Documentation.md
+documentation/
 
 # Исключения для personal_data
 !personal_data/configs/config.py

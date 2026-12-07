@@ -1147,18 +1147,19 @@ class SystemActions:
 
         encoded_city = urllib.parse.quote(city)
 
-        # 1. Попытка через основной сервис (порт 8000)
-        try:
-            res = weather_session.get(
-                f"{get_hub_base_url()}/api/weather?city={encoded_city}",
-                timeout=3.5
-            )
-            if res.status_code == 200:
-                resp_json = res.json()
-                if resp_json.get("status") == "ok" and resp_json.get("daily"):
-                    return resp_json
-        except Exception as e:
-            logger.warning("[Weather Primary Warning]: %s", e)
+        hub_base = get_hub_base_url()
+        if hub_base:
+            try:
+                res = weather_session.get(
+                    f"{hub_base}/api/weather?city={encoded_city}",
+                    timeout=3.5
+                )
+                if res.status_code == 200:
+                    resp_json = res.json()
+                    if resp_json.get("status") == "ok" and resp_json.get("daily"):
+                        return resp_json
+            except Exception as e:
+                logger.warning("[Weather Primary Warning]: %s", e)
 
         # 2. Надёжный fallback через Open-Meteo HTTPS (порт 443 — работает через любые VPN)
         try:

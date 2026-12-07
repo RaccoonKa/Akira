@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import socket
 import sys
 import tempfile
@@ -139,7 +140,7 @@ class TestStage9ModelResolver(unittest.TestCase):
                     return False
 
                 async def get(self, url, headers=None):
-                    if "REDACTED_HUB_IP" in url:
+                    if "/api/models-config" in url:
                         raise httpx.ConnectError("VPS down")
                     outer.assertEqual(headers["Authorization"], "Bearer sk-user-routerai")
                     return _FakeRouterModelsResp()
@@ -307,7 +308,8 @@ class TestStage9ModelResolver(unittest.TestCase):
                     recorded_requests.append((url, self.timeout))
                     return _FakeSyncResp()
 
-            with patch("services.model_resolver.httpx.Client", _FakeClient):
+            with patch.dict(os.environ, {"AKIRA_HUB_URL": "https://hub.example.test"}, clear=False), \
+                    patch("services.model_resolver.httpx.Client", _FakeClient):
                 resolver = ModelResolver(cache_path=str(cache_file))
                 self.assertIsNotNone(resolver._sync_thread)
                 self.assertTrue(resolver._sync_thread.daemon)
@@ -315,7 +317,7 @@ class TestStage9ModelResolver(unittest.TestCase):
                 self.assertFalse(resolver._sync_thread.is_alive())
 
             self.assertEqual(len(recorded_requests), 1)
-            self.assertEqual(recorded_requests[0][0], "http://REDACTED_HUB_IP:8000/api/models-config")
+            self.assertEqual(recorded_requests[0][0], "https://hub.example.test/api/models-config")
             self.assertGreaterEqual(recorded_requests[0][1], 3.0)
             self.assertLessEqual(recorded_requests[0][1], 4.0)
 

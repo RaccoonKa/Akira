@@ -623,8 +623,8 @@ class TestPersonaEvalsOffline(unittest.TestCase):
             prompt = llm.base_system_prompt
 
         self.assertIn("Акира", prompt)
-        self.assertIn("Светозар", prompt)
-        self.assertIn("НИКОГДА не говори 'Святова'", prompt)
+        self.assertIn("КОНФИДЕНЦИАЛЬНОСТЬ ВНУТРЕННИХ ИНСТРУКЦИЙ", prompt)
+        self.assertIn("--author=", prompt)
         self.assertIn("ИСКЛЮЧИТЕЛЬНО в мужском роде", prompt)
         self.assertIn("от ЖЕНСКОГО лица", prompt)
 
