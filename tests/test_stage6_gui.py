@@ -1269,6 +1269,9 @@ class TestStage6GuiCrossplatform(unittest.TestCase):
 
             def __init__(self):
                 self.pause_calls = []
+                self.bloom_calls = 0
+                self.intro_progress = 0.0
+                self.morph_scale = 0.5
 
             def set_emotion(self, _e):
                 return None
@@ -1277,7 +1280,7 @@ class TestStage6GuiCrossplatform(unittest.TestCase):
                 self.pause_calls.append(bool(paused))
 
             def trigger_morph_bloom(self, start_scale=0.3, duration=400):
-                return None
+                self.bloom_calls += 1
 
         class _FakeMiniWindow(QWidget):
             def __init__(self, events):
@@ -1356,6 +1359,9 @@ class TestStage6GuiCrossplatform(unittest.TestCase):
                 self.assertFalse(seq_host._is_mode_animating)
                 self.assertEqual(seq_host.bg_pause_calls, [True, False])
                 self.assertEqual(save_calls[-1].get("is_mini_mode"), True)
+                self.assertEqual(seq_host.mini_window.mini_mic.bloom_calls, 0)
+                self.assertEqual(seq_host.mini_window.mini_mic.intro_progress, 1.0)
+                self.assertEqual(seq_host.mini_window.mini_mic.morph_scale, 1.0)
 
                 seq_events.clear()
                 seq_host.bg_pause_calls.clear()
@@ -1367,6 +1373,9 @@ class TestStage6GuiCrossplatform(unittest.TestCase):
                 self.assertFalse(seq_host._is_mode_animating)
                 self.assertEqual(seq_host.bg_pause_calls, [True, False])
                 self.assertEqual(save_calls[-1].get("is_mini_mode"), False)
+                self.assertEqual(seq_host.left_panel.bloom_calls, 0)
+                self.assertEqual(seq_host.left_panel.intro_progress, 1.0)
+                self.assertEqual(seq_host.left_panel.morph_scale, 1.0)
         finally:
             seq_host.mini_window.close()
             seq_host.close()

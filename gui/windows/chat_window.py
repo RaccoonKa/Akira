@@ -1385,6 +1385,8 @@ class MainWindow(QWidget):
 
         def _spawn_mini():
             self.mini_window.mini_mic.set_emotion(self.left_panel.target_emotion)
+            self.mini_window.mini_mic.intro_progress = 1.0
+            self.mini_window.mini_mic.morph_scale = 1.0
             if hasattr(self.mini_window.mini_mic, "set_transition_paused"):
                 self.mini_window.mini_mic.set_transition_paused(True)
             self.mini_window.setWindowOpacity(0.0)
@@ -1394,7 +1396,6 @@ class MainWindow(QWidget):
                 self.mini_window.setWindowOpacity(1.0)
                 if hasattr(self.mini_window.mini_mic, "set_transition_paused"):
                     self.mini_window.mini_mic.set_transition_paused(False)
-                self.mini_window.mini_mic.trigger_morph_bloom(start_scale=0.45, duration=320)
                 self._is_mode_animating = False
                 self._mini_transition_refs.clear()
                 self._persist_mini_mode_state(True)
@@ -1454,6 +1455,8 @@ class MainWindow(QWidget):
             self._apply_collapsed_geometry()
 
             self.left_panel.set_emotion(self.mini_window.mini_mic.target_emotion)
+            self.left_panel.intro_progress = 1.0
+            self.left_panel.morph_scale = 1.0
             self._set_main_effects_paused(True)
 
             self.setWindowOpacity(0.0)
@@ -1466,7 +1469,6 @@ class MainWindow(QWidget):
             def _on_main_shown():
                 self.setWindowOpacity(1.0)
                 self._set_main_effects_paused(False)
-                self.left_panel.trigger_morph_bloom(start_scale=0.45, duration=340)
                 self._is_mode_animating = False
                 self._mini_transition_refs.clear()
                 self._persist_mini_mode_state(False)
