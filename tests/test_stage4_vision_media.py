@@ -99,10 +99,13 @@ class Stage4VisionMediaTests(unittest.TestCase):
         locs = face_recognition.face_locations(blank_rgb, model="hog")
         self.assertEqual(locs, [])
 
-        # EyeDetector корректно загружает MediaPipe FaceLandmarker и безопасно переживает LFS/отсутствие eye_state_model.onnx
         from core.vision.eye_detector import EyeDetector
         ed = EyeDetector()
-        self.assertIsNotNone(ed.face_landmarker)
+        face_task_path = os.path.join(ROOT_DIR, "optimized_models", "face_landmarker", "face_landmarker.task")
+        if os.path.exists(face_task_path):
+            self.assertIsNotNone(ed.face_landmarker)
+        else:
+            self.assertIsNone(ed.face_landmarker)
 
     def test_05_torrserver_paths_and_linux_download(self):
         from services.torrent import torrserver_manager as tm
