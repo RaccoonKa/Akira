@@ -8,12 +8,11 @@ import wave
 from PyQt6.QtWidgets import (
     QFrame, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QScrollArea, QWidget, QComboBox, QDialog,
-    QSlider, QProgressBar, QLineEdit, QTextEdit, QSizePolicy, QLayout,
-    QListView, QAbstractItemView
+    QSlider, QProgressBar, QLineEdit, QTextEdit, QSizePolicy, QLayout
 )
 from PyQt6.QtCore import (
     Qt, QTimer, QRectF, QPoint, QPointF, pyqtSignal,
-    QVariantAnimation, QPropertyAnimation, QEasingCurve, QUrl, QSize, QByteArray, QEvent,
+    QVariantAnimation, QEasingCurve, QUrl, QSize, QByteArray, QEvent,
 )
 from PyQt6.QtGui import (
     QPainter, QPen, QColor, QLinearGradient, QBrush, QPainterPath,
@@ -37,7 +36,7 @@ from services.spotify.spotify_manager import SpotifyManager
 from gui.dialogs.mode_config_dialog import ModeConfigDialog
 from gui.dialogs.face_manager_dialog import FaceManagerDialog
 from gui.ui_helpers import MONO_CSS_FAMILY, open_file_dialog, open_files_dialog
-from gui.controllers.focus_animator import FocusSnapshotMixin, is_offscreen_platform
+from gui.controllers.focus_animator import FocusSnapshotMixin
 
 
 def is_valid_wav(path: str) -> bool:
@@ -881,45 +880,130 @@ class ApiGuideDialog(QDialog):
         painter.drawPath(path)
 
 
-class _RoundedComboListView(QListView):
-    def __init__(self, parent=None):
-        super().__init__(parent)
+class _ComboPopup(QWidget):
+    item_chosen = pyqtSignal(int)
+    popup_closed = pyqtSignal()
+
+    def __init__(self, owner: QComboBox):
+        super().__init__(
+            owner,
+            Qt.WindowType.Popup
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.NoDropShadowWindowHint,
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAutoFillBackground(False)
+        self._owner = owner
         self.current_theme = "dark"
         self.border_radius = 10.0
-        self.setMouseTracking(True)
-        self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setFrameShape(QFrame.Shape.NoFrame)
-        self.setViewportMargins(0, 0, 0, 0)
-        if self.viewport() is not None:
-            self.viewport().setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-            self.viewport().setAutoFillBackground(False)
+
+        self._root_layout = QVBoxLayout(self)
+        self._root_layout.setContentsMargins(6, 6, 6, 6)
+        self._root_layout.setSpacing(2)
+
+        self._scroll = QScrollArea(self)
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._scroll.setStyleSheet("background: transparent; border: none;")
+        if self._scroll.viewport() is not None:
+            self._scroll.viewport().setStyleSheet("background: transparent;")
+
+        self._items_host = QWidget()
+        self._items_host.setStyleSheet("background: transparent;")
+        self._items_layout = QVBoxLayout(self._items_host)
+        self._items_layout.setContentsMargins(0, 0, 0, 0)
+        self._items_layout.setSpacing(2)
+        self._scroll.setWidget(self._items_host)
+        self._root_layout.addWidget(self._scroll)
+
+    def _item_stylesheet(self, is_selected: bool) -> str:
+        if self.current_theme == "light":
+            if is_selected:
+                return (
+                    "QPushButton { background-color: rgba(17, 19, 24, 0.14); color: #000000;"
+                    " border: none; border-radius: 6px; padding: 4px 10px; text-align: left; font-size: 11px; }"
+                    "QPushButton:hover { background-color: rgba(17, 19, 24, 0.18); color: #000000; }"
+                )
+            return (
+                "QPushButton { background: transparent; color: #111318;"
+                " border: none; border-radius: 6px; padding: 4px 10px; text-align: left; font-size: 11px; }"
+                "QPushButton:hover { background-color: rgba(17, 19, 24, 0.08); color: #000000; }"
+            )
+        if is_selected:
+            return (
+                "QPushButton { background-color: rgba(222, 215, 196, 0.20); color: #ffffff;"
+                " border: none; border-radius: 6px; padding: 4px 10px; text-align: left; font-size: 11px; }"
+                "QPushButton:hover { background-color: rgba(222, 215, 196, 0.25); color: #ffffff; }"
+            )
+        return (
+            "QPushButton { background: transparent; color: #ded7c4;"
+            " border: none; border-radius: 6px; padding: 4px 10px; text-align: left; font-size: 11px; }"
+            "QPushButton:hover { background-color: rgba(222, 215, 196, 0.12); color: #ffffff; }"
+        )
+
+    def _apply_scrollbar_style(self):
+        handle_col = "rgba(17, 19, 24, 0.25)" if self.current_theme == "light" else "rgba(222, 215, 196, 0.28)"
+        self._scroll.setStyleSheet(
+            "QScrollArea { background: transparent; border: none; }"
+            "QScrollBar:vertical { width: 4px; background: transparent; margin: 2px 0px; }"
+            f"QScrollBar::handle:vertical {{ background: {handle_col}; border-radius: 2px; min-height: 18px; }}"
+            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }"
+        )
+
+    def rebuild_items(self) -> tuple[int, int]:
+        while self._items_layout.count():
+            item = self._items_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+
+        self._apply_scrollbar_style()
+        count = self._owner.count()
+        cur_idx = self._owner.currentIndex()
+        combo_font = self._owner.font()
+        fm = self._owner.fontMetrics()
+        max_text_w = 0
+
+        for idx in range(count):
+            text = self._owner.itemText(idx)
+            max_text_w = max(max_text_w, fm.horizontalAdvance(text))
+            btn = QPushButton(text, self._items_host)
+            btn.setFont(combo_font)
+            btn.setFixedHeight(28)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            btn.setStyleSheet(self._item_stylesheet(idx == cur_idx))
+            btn.clicked.connect(lambda _checked=False, i=idx: self.item_chosen.emit(i))
+            self._items_layout.addWidget(btn)
+
+        visible_rows = min(max(1, count), 8)
+        row_block = visible_rows * 28 + max(0, visible_rows - 1) * 2
+        need_scroll = count > 8
+        target_w = max(self._owner.width(), max_text_w + (40 if need_scroll else 34))
+        target_h = row_block + 14
+        return target_w, target_h
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.popup_closed.emit()
 
     def paintEvent(self, event):
-        vp = self.viewport()
-        if vp is not None and vp.width() > 2 and vp.height() > 2:
-            rect = QRectF(0.75, 0.75, vp.width() - 1.5, vp.height() - 1.5)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w, h = self.width(), self.height()
+        if w > 2 and h > 2:
+            rect = QRectF(0.75, 0.75, w - 1.5, h - 1.5)
             path = QPainterPath()
             path.addRoundedRect(rect, self.border_radius, self.border_radius)
             is_light = self.current_theme == "light"
             bg_col = QColor(246, 249, 253, 250) if is_light else QColor(15, 16, 19, 248)
-            border_col = QColor(17, 19, 24, 95) if is_light else QColor(120, 115, 95, 145)
-
-            bg_painter = QPainter(vp)
-            bg_painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            bg_painter.fillPath(path, bg_col)
-            bg_painter.end()
-
-            super().paintEvent(event)
-
-            fg_painter = QPainter(vp)
-            fg_painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            fg_painter.setPen(QPen(border_col, 1.2))
-            fg_painter.setBrush(Qt.BrushStyle.NoBrush)
-            fg_painter.drawPath(path)
-            fg_painter.end()
-            return
-        super().paintEvent(event)
+            border_col = QColor(17, 19, 24, 95) if is_light else QColor(120, 115, 95, 150)
+            painter.fillPath(path, bg_col)
+            painter.setPen(QPen(border_col, 1.2))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(path)
 
 
 class NoScrollComboBox(QComboBox):
@@ -929,175 +1013,55 @@ class NoScrollComboBox(QComboBox):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.current_theme = "dark"
         self._popup_open = False
-        self._popup_fade_anim = None
+        self._popup = _ComboPopup(self)
+        self._popup.item_chosen.connect(self._on_popup_item_chosen)
+        self._popup.popup_closed.connect(self._on_popup_closed)
 
-        popup_view = _RoundedComboListView(self)
-        self.setView(popup_view)
-        self._configure_popup_container()
-        self._apply_popup_style()
+    def _on_popup_item_chosen(self, index: int):
+        self.setCurrentIndex(index)
+        self.hidePopup()
 
-    def _configure_popup_container(self):
-        view = self.view()
-        if view is None:
-            return
-        if view.viewport() is not None:
-            view.viewport().setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-            view.viewport().setAutoFillBackground(False)
-        container = view.window()
-        if container is not None and container is not self.window():
-            container.setWindowFlags(
-                Qt.WindowType.Popup
-                | Qt.WindowType.FramelessWindowHint
-                | Qt.WindowType.NoDropShadowWindowHint
-            )
-            container.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-            container.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
-            container.setAutoFillBackground(False)
-            container.setStyleSheet("background: transparent; border: none;")
-            if container.layout() is not None:
-                container.layout().setContentsMargins(0, 0, 0, 0)
-                container.layout().setSpacing(0)
-
-    def _apply_popup_style(self):
-        view = self.view()
-        if view is None:
-            return
-        if hasattr(view, "current_theme"):
-            view.current_theme = self.current_theme
-        if self.current_theme == "light":
-            view.setStyleSheet("""
-                QListView {
-                    background: transparent;
-                    color: #111318;
-                    border: none;
-                    outline: none;
-                    font-size: 11px;
-                }
-                QListView::item {
-                    min-height: 26px;
-                    padding: 4px 10px;
-                    margin: 1px 0px;
-                    border-radius: 6px;
-                    color: #111318;
-                    background: transparent;
-                }
-                QListView::item:hover {
-                    background-color: rgba(17, 19, 24, 0.08);
-                    color: #000000;
-                }
-                QListView::item:selected {
-                    background-color: rgba(17, 19, 24, 0.16);
-                    color: #000000;
-                }
-                QScrollBar:vertical {
-                    width: 4px;
-                    background: transparent;
-                    margin: 4px 1px;
-                }
-                QScrollBar::handle:vertical {
-                    background: rgba(17, 19, 24, 0.25);
-                    border-radius: 2px;
-                    min-height: 18px;
-                }
-                QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-                    height: 0px;
-                }
-            """)
-        else:
-            view.setStyleSheet("""
-                QListView {
-                    background: transparent;
-                    color: #ded7c4;
-                    border: none;
-                    outline: none;
-                    font-size: 11px;
-                }
-                QListView::item {
-                    min-height: 26px;
-                    padding: 4px 10px;
-                    margin: 1px 0px;
-                    border-radius: 6px;
-                    color: #ded7c4;
-                    background: transparent;
-                }
-                QListView::item:hover {
-                    background-color: rgba(222, 215, 196, 0.13);
-                    color: #ffffff;
-                }
-                QListView::item:selected {
-                    background-color: rgba(222, 215, 196, 0.22);
-                    color: #ffffff;
-                }
-                QScrollBar:vertical {
-                    width: 4px;
-                    background: transparent;
-                    margin: 4px 1px;
-                }
-                QScrollBar::handle:vertical {
-                    background: rgba(222, 215, 196, 0.28);
-                    border-radius: 2px;
-                    min-height: 18px;
-                }
-                QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-                    height: 0px;
-                }
-            """)
+    def _on_popup_closed(self):
+        self._popup_open = False
+        self.update()
 
     def set_theme(self, theme: str):
         self.current_theme = theme
-        self._apply_popup_style()
+        if hasattr(self, "_popup") and self._popup is not None:
+            self._popup.current_theme = theme
+            self._popup.update()
         self.update()
 
     def showPopup(self):
-        self._configure_popup_container()
-        self._apply_popup_style()
-        self._popup_open = True
-        super().showPopup()
+        if self.count() <= 0:
+            return
+        self._popup.current_theme = self.current_theme
+        target_w, target_h = self._popup.rebuild_items()
+        self._popup.setFixedSize(target_w, target_h)
 
-        view = self.view()
-        container = view.window() if view is not None else None
-        if container is not None and container is not self.window():
-            hint_w = view.sizeHintForColumn(0) if self.count() > 0 else self.width()
-            target_w = max(self.width(), hint_w + 32)
-            row_h = 28
-            visible_rows = min(max(1, self.count()), self.maxVisibleItems() or 8)
-            target_h = min(visible_rows * row_h + 12, 260)
-            container.setFixedSize(target_w, target_h)
-            view.setGeometry(0, 0, target_w, target_h)
-
-            anchor_below = self.mapToGlobal(QPoint(0, self.height() + 4))
-            anchor_above = self.mapToGlobal(QPoint(0, -target_h - 4))
-            screen = QGuiApplication.screenAt(anchor_below) or QGuiApplication.primaryScreen()
-            if screen is not None:
-                avail = screen.availableGeometry()
-                px = max(avail.left() + 6, min(anchor_below.x(), avail.right() - target_w - 6))
-                if anchor_below.y() + target_h <= avail.bottom() - 6:
-                    py = anchor_below.y()
-                else:
-                    py = max(avail.top() + 6, anchor_above.y())
-                container.move(px, py)
-
-            if is_offscreen_platform():
-                container.setWindowOpacity(1.0)
+        anchor_below = self.mapToGlobal(QPoint(0, self.height() + 4))
+        anchor_above = self.mapToGlobal(QPoint(0, -target_h - 4))
+        screen = QGuiApplication.screenAt(anchor_below) or QGuiApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            px = max(avail.left() + 6, min(anchor_below.x(), avail.right() - target_w - 6))
+            if anchor_below.y() + target_h <= avail.bottom() - 6:
+                py = anchor_below.y()
             else:
-                if self._popup_fade_anim is not None:
-                    self._popup_fade_anim.stop()
-                container.setWindowOpacity(0.0)
-                fade = QPropertyAnimation(container, b"windowOpacity", self)
-                fade.setDuration(150)
-                fade.setEasingCurve(QEasingCurve.Type.OutCubic)
-                fade.setStartValue(0.0)
-                fade.setEndValue(1.0)
-                self._popup_fade_anim = fade
-                fade.start()
+                py = max(avail.top() + 6, anchor_above.y())
+            self._popup.move(px, py)
+        else:
+            self._popup.move(anchor_below)
 
+        self._popup_open = True
+        self._popup.show()
+        self._popup.raise_()
         self.update()
 
     def hidePopup(self):
         self._popup_open = False
-        if self._popup_fade_anim is not None:
-            self._popup_fade_anim.stop()
-        super().hidePopup()
+        if hasattr(self, "_popup") and self._popup is not None and self._popup.isVisible():
+            self._popup.hide()
         self.update()
 
     def wheelEvent(self, event):

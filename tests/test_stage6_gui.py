@@ -1382,7 +1382,6 @@ class TestStage6GuiCrossplatform(unittest.TestCase):
 
     def test_19_combo_popup_design_and_slower_startup_tray_focus(self):
         from PyQt6.QtCore import QEasingCurve
-        from PyQt6.QtWidgets import QListView
         from gui.controllers.focus_animator import FOCUS_OPEN_DURATION_MS, FocusWindowAnimator
         from gui.controllers.tray_ipc_controller import TrayIpcController
         from gui.windows.settings_window import NoScrollComboBox, SettingsFrame
@@ -1391,23 +1390,31 @@ class TestStage6GuiCrossplatform(unittest.TestCase):
         try:
             combo.addItem("Тёмная", "dark")
             combo.addItem("Светлая", "light")
-            self.assertIsInstance(combo.view(), QListView)
-            container = combo.view().window()
-            self.assertTrue(bool(container.windowFlags() & Qt.WindowType.NoDropShadowWindowHint))
-            self.assertTrue(container.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground))
+            popup = combo._popup
+            self.assertTrue(bool(popup.windowFlags() & Qt.WindowType.NoDropShadowWindowHint))
+            self.assertTrue(popup.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground))
 
             combo.set_theme("dark")
-            self.assertEqual(combo.view().current_theme, "dark")
-            self.assertEqual(combo.view().border_radius, 10.0)
+            self.assertEqual(popup.current_theme, "dark")
+            self.assertEqual(popup.border_radius, 10.0)
             combo.set_theme("light")
-            self.assertEqual(combo.view().current_theme, "light")
+            self.assertEqual(popup.current_theme, "light")
 
             combo.show()
             combo.showPopup()
+            self.app.processEvents()
             self.assertTrue(combo._popup_open)
-            self.assertGreaterEqual(combo.view().window().width(), combo.width())
-            combo.hidePopup()
+            self.assertTrue(popup.isVisible())
+            self.assertGreaterEqual(popup.width(), combo.width())
+            img = popup.grab().toImage()
+            w, h = img.width(), img.height()
+            self.assertGreater(img.pixelColor(w // 2, 1).alpha(), 200)
+            self.assertGreater(img.pixelColor(w // 2, h - 2).alpha(), 200)
+            popup.item_chosen.emit(1)
+            self.app.processEvents()
+            self.assertEqual(combo.currentData(), "light")
             self.assertFalse(combo._popup_open)
+            self.assertFalse(popup.isVisible())
         finally:
             combo.close()
 
