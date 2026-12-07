@@ -881,6 +881,47 @@ class ApiGuideDialog(QDialog):
         painter.drawPath(path)
 
 
+class _RoundedComboListView(QListView):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.current_theme = "dark"
+        self.border_radius = 10.0
+        self.setMouseTracking(True)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setViewportMargins(0, 0, 0, 0)
+        if self.viewport() is not None:
+            self.viewport().setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+            self.viewport().setAutoFillBackground(False)
+
+    def paintEvent(self, event):
+        vp = self.viewport()
+        if vp is not None and vp.width() > 2 and vp.height() > 2:
+            rect = QRectF(0.75, 0.75, vp.width() - 1.5, vp.height() - 1.5)
+            path = QPainterPath()
+            path.addRoundedRect(rect, self.border_radius, self.border_radius)
+            is_light = self.current_theme == "light"
+            bg_col = QColor(246, 249, 253, 250) if is_light else QColor(15, 16, 19, 248)
+            border_col = QColor(17, 19, 24, 95) if is_light else QColor(120, 115, 95, 145)
+
+            bg_painter = QPainter(vp)
+            bg_painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            bg_painter.fillPath(path, bg_col)
+            bg_painter.end()
+
+            super().paintEvent(event)
+
+            fg_painter = QPainter(vp)
+            fg_painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            fg_painter.setPen(QPen(border_col, 1.2))
+            fg_painter.setBrush(Qt.BrushStyle.NoBrush)
+            fg_painter.drawPath(path)
+            fg_painter.end()
+            return
+        super().paintEvent(event)
+
+
 class NoScrollComboBox(QComboBox):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -890,11 +931,7 @@ class NoScrollComboBox(QComboBox):
         self._popup_open = False
         self._popup_fade_anim = None
 
-        popup_view = QListView(self)
-        popup_view.setMouseTracking(True)
-        popup_view.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
-        popup_view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        popup_view.setFrameShape(QFrame.Shape.NoFrame)
+        popup_view = _RoundedComboListView(self)
         self.setView(popup_view)
         self._configure_popup_container()
         self._apply_popup_style()
@@ -925,14 +962,14 @@ class NoScrollComboBox(QComboBox):
         view = self.view()
         if view is None:
             return
+        if hasattr(view, "current_theme"):
+            view.current_theme = self.current_theme
         if self.current_theme == "light":
             view.setStyleSheet("""
                 QListView {
-                    background-color: rgba(246, 249, 253, 250);
+                    background: transparent;
                     color: #111318;
-                    border: 1px solid rgba(17, 19, 24, 90);
-                    border-radius: 10px;
-                    padding: 4px;
+                    border: none;
                     outline: none;
                     font-size: 11px;
                 }
@@ -969,11 +1006,9 @@ class NoScrollComboBox(QComboBox):
         else:
             view.setStyleSheet("""
                 QListView {
-                    background-color: rgba(15, 16, 19, 248);
+                    background: transparent;
                     color: #ded7c4;
-                    border: 1px solid rgba(120, 115, 95, 130);
-                    border-radius: 10px;
-                    padding: 4px;
+                    border: none;
                     outline: none;
                     font-size: 11px;
                 }
@@ -1023,12 +1058,12 @@ class NoScrollComboBox(QComboBox):
         container = view.window() if view is not None else None
         if container is not None and container is not self.window():
             hint_w = view.sizeHintForColumn(0) if self.count() > 0 else self.width()
-            target_w = max(self.width(), hint_w + 30)
-            row_h = 30
+            target_w = max(self.width(), hint_w + 32)
+            row_h = 28
             visible_rows = min(max(1, self.count()), self.maxVisibleItems() or 8)
-            target_h = max(container.height(), min(visible_rows * row_h + 12, 260))
-            container.resize(target_w, target_h)
-            view.resize(target_w, target_h)
+            target_h = min(visible_rows * row_h + 12, 260)
+            container.setFixedSize(target_w, target_h)
+            view.setGeometry(0, 0, target_w, target_h)
 
             anchor_below = self.mapToGlobal(QPoint(0, self.height() + 4))
             anchor_above = self.mapToGlobal(QPoint(0, -target_h - 4))

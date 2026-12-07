@@ -1397,9 +1397,10 @@ class TestStage6GuiCrossplatform(unittest.TestCase):
             self.assertTrue(container.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground))
 
             combo.set_theme("dark")
-            self.assertIn("border-radius: 10px", combo.view().styleSheet())
+            self.assertEqual(combo.view().current_theme, "dark")
+            self.assertEqual(combo.view().border_radius, 10.0)
             combo.set_theme("light")
-            self.assertIn("246, 249, 253", combo.view().styleSheet())
+            self.assertEqual(combo.view().current_theme, "light")
 
             combo.show()
             combo.showPopup()
