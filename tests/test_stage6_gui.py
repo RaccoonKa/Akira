@@ -1131,6 +1131,194 @@ class TestStage6GuiCrossplatform(unittest.TestCase):
             win.animator.stop_active()
             win.deleteLater()
 
+    def test_18_settings_panel_focus_no_width_squeeze_and_sequential_mini_transition(self):
+        from PyQt6.QtWidgets import QGraphicsBlurEffect, QGraphicsOpacityEffect
+        from gui.controllers.focus_animator import FocusWindowAnimator
+        from gui.windows import chat_window as cw_mod
+
+        class _FakeSettingsPanel(QWidget):
+            def __init__(self, parent=None):
+                super().__init__(parent)
+                self.scroll = QWidget(self)
+                self.scroll.setGeometry(0, 0, 356, 500)
+                self.border_reset_count = 0
+                self.border_fade_count = 0
+
+            def reset_border(self):
+                self.border_reset_count += 1
+
+            def fade_in_border(self):
+                self.border_fade_count += 1
+
+        class _SettingsHostProbe(cw_mod.MainWindow):
+            def __init__(self):
+                QWidget.__init__(self)
+                self.NORMAL_WIDTH = 380
+                self.EXTENDED_WIDTH = 880
+                self.WINDOW_HEIGHT = 560
+                self.resize(self.NORMAL_WIDTH, self.WINDOW_HEIGHT)
+                self.settings_panel = _FakeSettingsPanel(self)
+                self.settings_panel.setFixedHeight(500)
+                self.settings_panel.setFixedWidth((self.NORMAL_WIDTH - 12) - 12)
+                self.settings_panel.hide()
+                self.right_panel = QWidget(self)
+                self.right_panel.hide()
+                self._settings_open = False
+                self._pending_action = None
+                self.is_mini_mode = False
+                self._settings_focus_animator = FocusWindowAnimator(
+                    self.settings_panel,
+                    blur_target=self.settings_panel.scroll,
+                    open_duration_ms=320,
+                    close_duration_ms=260,
+                    max_blur_radius=12.0,
+                    y_offset_px=0,
+                    use_opacity_effect=True,
+                    instant_on_offscreen=False,
+                    parent=self,
+                )
+
+            def invalidate_taskbar_thumbnail(self):
+                return None
+
+        host = _SettingsHostProbe()
+        try:
+            target_w = (host.NORMAL_WIDTH - 12) - 12
+            host.toggle_settings()
+            self.assertTrue(host._is_settings_open())
+            self.assertEqual(host.settings_panel.minimumWidth(), target_w)
+            self.assertEqual(host.settings_panel.maximumWidth(), target_w)
+            self.assertIsInstance(host.settings_anim_group, QParallelAnimationGroup)
+            self.assertIsInstance(host.settings_panel.graphicsEffect(), QGraphicsOpacityEffect)
+            self.assertIsInstance(host.settings_panel.scroll.graphicsEffect(), QGraphicsBlurEffect)
+            self.assertEqual(
+                host.settings_panel.scroll.graphicsEffect().blurHints(),
+                QGraphicsBlurEffect.BlurHint.PerformanceHint,
+            )
+
+            host.settings_anim_group.stop()
+            host.settings_anim_group.finished.emit()
+            self.app.processEvents()
+            self.assertIsNone(host.settings_panel.graphicsEffect())
+            self.assertIsNone(host.settings_panel.scroll.graphicsEffect())
+            self.assertEqual(host.settings_panel.border_fade_count, 1)
+
+            host.toggle_settings()
+            self.assertFalse(host._is_settings_open())
+            self.assertEqual(host.settings_panel.minimumWidth(), target_w)
+            self.assertEqual(host.settings_panel.maximumWidth(), target_w)
+
+            host.toggle_settings()
+            self.assertTrue(host._is_settings_open())
+            self.assertEqual(host._get_settings_animator().active_direction, "open")
+            host.settings_anim_group.stop()
+            host.settings_anim_group.finished.emit()
+            self.app.processEvents()
+            self.assertIsNone(host.settings_panel.graphicsEffect())
+            self.assertIsNone(host.settings_panel.scroll.graphicsEffect())
+
+            host.toggle_settings()
+            host.settings_anim_group.stop()
+            host.settings_anim_group.finished.emit()
+            self.app.processEvents()
+            self.assertFalse(host.settings_panel.isVisible())
+            self.assertEqual(host.settings_panel.minimumWidth(), target_w)
+            self.assertIsNone(host.settings_panel.graphicsEffect())
+            self.assertIsNone(host.settings_panel.scroll.graphicsEffect())
+        finally:
+            host._get_settings_animator().stop_active()
+            host.close()
+
+        class _FakeMiniMic:
+            target_emotion = "neutral"
+
+            def set_emotion(self, _e):
+                return None
+
+            def trigger_morph_bloom(self, start_scale=0.3, duration=400):
+                return None
+
+        class _FakeMiniWindow(QWidget):
+            def __init__(self, events):
+                super().__init__()
+                self.mini_mic = _FakeMiniMic()
+                self._events = events
+
+            def show_at(self, x, y):
+                self._events.append("mini_show")
+                self.move(x, y)
+                self.show()
+
+            def hide(self):
+                self._events.append("mini_hide")
+                super().hide()
+
+        class _MiniSeqProbe(cw_mod.MainWindow):
+            def __init__(self, events):
+                QWidget.__init__(self)
+                self._events = events
+                self.NORMAL_WIDTH = 380
+                self.EXTENDED_WIDTH = 880
+                self.WINDOW_HEIGHT = 560
+                self.resize(self.NORMAL_WIDTH, self.WINDOW_HEIGHT)
+                self.bg_frame = QWidget(self)
+                self.left_panel = _FakeMiniMic()
+                self.left_panel.set_processing = lambda _v: None
+                self.mini_window = _FakeMiniWindow(events)
+                self.config = {}
+                self.current_theme = "dark"
+                self._is_mode_animating = False
+                self._mini_transition_refs = []
+                self._focus_animator = FocusWindowAnimator(
+                    self,
+                    blur_target=self.bg_frame,
+                    open_duration_ms=300,
+                    close_duration_ms=260,
+                    instant_on_offscreen=True,
+                )
+                self._mini_focus_animator = FocusWindowAnimator(
+                    self.mini_window,
+                    blur_target=None,
+                    open_duration_ms=300,
+                    close_duration_ms=240,
+                    instant_on_offscreen=True,
+                )
+
+            def update_title_icons(self):
+                return None
+
+            def _apply_collapsed_geometry(self, on_done=None):
+                if callable(on_done):
+                    on_done()
+
+            def hide(self):
+                self._events.append("main_hide")
+                super().hide()
+
+        seq_events = []
+        seq_host = _MiniSeqProbe(seq_events)
+        try:
+            with patch.object(cw_mod, "load_config", return_value={}), \
+                    patch.object(cw_mod, "save_config"):
+                seq_host.show()
+                seq_host._start_mini_enter_transition()
+                self.app.processEvents()
+                self.assertIn("main_hide", seq_events)
+                self.assertIn("mini_show", seq_events)
+                self.assertLess(seq_events.index("main_hide"), seq_events.index("mini_show"))
+                self.assertFalse(seq_host._is_mode_animating)
+
+                seq_events.clear()
+                seq_host.restore_from_mini()
+                self.app.processEvents()
+                self.assertIn("mini_hide", seq_events)
+                self.assertTrue(seq_host.isVisible())
+                self.assertFalse(seq_host.mini_window.isVisible())
+                self.assertFalse(seq_host._is_mode_animating)
+        finally:
+            seq_host.mini_window.close()
+            seq_host.close()
+
 
 if __name__ == "__main__":
     unittest.main()

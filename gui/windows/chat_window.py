@@ -1021,7 +1021,7 @@ class MainWindow(QWidget):
         self.update_badge_btn.show()
 
     def open_settings_for_update(self):
-        if not (self.settings_panel.isVisible() and self.settings_panel.maximumWidth() > 0):
+        if not self._is_settings_open():
             self.toggle_settings()
         self.settings_panel.scroll_to_bottom()
 
@@ -1258,7 +1258,7 @@ class MainWindow(QWidget):
         # Если открыт маленький чат или настройки — мягко закрываем их перед уходом в мини-режим
         if self.right_panel.isVisible() and self.right_panel.height() > 10:
             self._do_toggle_chat(force_close=True)
-        if self.settings_panel.isVisible() and self.settings_panel.maximumWidth() > 0:
+        if self._is_settings_open():
             self._do_toggle_settings(force_close=True)
 
         # Фаза 1: если открыта Студия, сначала растворяем её и сворачиваем корпус
@@ -1301,6 +1301,23 @@ class MainWindow(QWidget):
         else:
             self._start_mini_enter_transition()
 
+    def _get_mini_focus_animator(self) -> FocusWindowAnimator:
+        animator = getattr(self, "_mini_focus_animator", None)
+        blur_target = getattr(self.mini_window, "container", None)
+        if animator is None:
+            animator = FocusWindowAnimator(
+                self.mini_window,
+                blur_target=blur_target,
+                open_duration_ms=300,
+                close_duration_ms=240,
+                max_blur_radius=12.0,
+                y_offset_px=0,
+            )
+            self._mini_focus_animator = animator
+        else:
+            animator.set_blur_target(blur_target)
+        return animator
+
     def _start_mini_enter_transition(self):
         screen = QGuiApplication.primaryScreen().availableGeometry()
         cur_pos = self.pos()
@@ -1317,63 +1334,45 @@ class MainWindow(QWidget):
         self.window_mode = "mini"
         self.update_title_icons()
 
-        # Лёгкое стягивание частиц большой сферы к ядру перед растворением
         self.left_panel.set_processing(True)
+        gap_ms = 0 if is_offscreen_platform() else 70
 
-        # Фаза 2А: большое окно плавно опускается вниз и растворяется
-        main_pos_anim = QPropertyAnimation(self, b"pos")
-        main_pos_anim.setDuration(290)
-        main_pos_anim.setEasingCurve(QEasingCurve.Type.InOutCubic)
-        main_pos_anim.setStartValue(cur_pos)
-        main_pos_anim.setEndValue(QPoint(cur_pos.x(), cur_pos.y() + 26))
-
-        main_op_anim = QPropertyAnimation(self, b"windowOpacity")
-        main_op_anim.setDuration(270)
-        main_op_anim.setEasingCurve(QEasingCurve.Type.InCubic)
-        main_op_anim.setStartValue(1.0)
-        main_op_anim.setEndValue(0.0)
-
-        def _on_main_faded():
-            self.hide()
-            self.move(cur_pos)
-            self.setWindowOpacity(1.0)
-            self.left_panel.set_processing(False)
-
-        main_op_anim.finished.connect(_on_main_faded)
-
-        # Фаза 2Б: с нахлёстом 110 мс снизу вверх выплывает мини-капсула
         def _spawn_mini():
             self.mini_window.mini_mic.set_emotion(self.left_panel.target_emotion)
             self.mini_window.mini_mic.trigger_morph_bloom(start_scale=0.30, duration=420)
             self.mini_window.setWindowOpacity(0.0)
-            self.mini_window.show_at(target_x, target_y + 22)
-
-            mini_pos_anim = QPropertyAnimation(self.mini_window, b"pos")
-            mini_pos_anim.setDuration(300)
-            mini_pos_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-            mini_pos_anim.setStartValue(QPoint(target_x, target_y + 22))
-            mini_pos_anim.setEndValue(QPoint(target_x, target_y))
-
-            mini_op_anim = QPropertyAnimation(self.mini_window, b"windowOpacity")
-            mini_op_anim.setDuration(280)
-            mini_op_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-            mini_op_anim.setStartValue(0.0)
-            mini_op_anim.setEndValue(1.0)
+            self.mini_window.show_at(target_x, target_y)
 
             def _on_mini_shown():
                 self.mini_window.setWindowOpacity(1.0)
                 self._is_mode_animating = False
                 self._mini_transition_refs.clear()
 
-            mini_pos_anim.finished.connect(_on_mini_shown)
-            self._mini_transition_refs.extend([mini_pos_anim, mini_op_anim])
-            mini_pos_anim.start()
-            mini_op_anim.start()
+            mini_anim = self._get_mini_focus_animator().animate_open(
+                start_opacity=0.0,
+                include_pos=False,
+                include_opacity=True,
+                on_finished=_on_mini_shown,
+            )
+            self._mini_transition_refs = [mini_anim]
 
-        self._mini_transition_refs = [main_pos_anim, main_op_anim]
-        main_pos_anim.start()
-        main_op_anim.start()
-        QTimer.singleShot(110, _spawn_mini)
+        def _on_main_faded():
+            self.hide()
+            self.move(cur_pos)
+            self.setWindowOpacity(1.0)
+            self.left_panel.set_processing(False)
+            if gap_ms > 0:
+                QTimer.singleShot(gap_ms, _spawn_mini)
+            else:
+                _spawn_mini()
+
+        main_anim = self._get_focus_animator().animate_close(
+            include_pos=False,
+            include_opacity=True,
+            clear_blur_on_finish=True,
+            on_finished=_on_main_faded,
+        )
+        self._mini_transition_refs = [main_anim]
 
         cfg = load_config()
         cfg["is_mini_mode"] = True
@@ -1400,26 +1399,8 @@ class MainWindow(QWidget):
         self.window_mode = "normal"
         self.update_title_icons()
 
-        # Фаза 1: мини-капсула мягко опускается вниз и растворяется
-        mini_pos_anim = QPropertyAnimation(self.mini_window, b"pos")
-        mini_pos_anim.setDuration(230)
-        mini_pos_anim.setEasingCurve(QEasingCurve.Type.InCubic)
-        mini_pos_anim.setStartValue(mini_pos)
-        mini_pos_anim.setEndValue(QPoint(mini_pos.x(), mini_pos.y() + 20))
+        gap_ms = 0 if is_offscreen_platform() else 70
 
-        mini_op_anim = QPropertyAnimation(self.mini_window, b"windowOpacity")
-        mini_op_anim.setDuration(210)
-        mini_op_anim.setEasingCurve(QEasingCurve.Type.InCubic)
-        mini_op_anim.setStartValue(1.0)
-        mini_op_anim.setEndValue(0.0)
-
-        def _on_mini_hidden():
-            self.mini_window.hide()
-            self.mini_window.setWindowOpacity(1.0)
-
-        mini_op_anim.finished.connect(_on_mini_hidden)
-
-        # Фаза 2: с нахлёстом 95 мс вверх выплывает основной корпус, а сфера распускается из ядра
         def _spawn_main():
             self._apply_collapsed_geometry()
 
@@ -1427,7 +1408,7 @@ class MainWindow(QWidget):
             self.left_panel.trigger_morph_bloom(start_scale=0.35, duration=480)
 
             self.setWindowOpacity(0.0)
-            self.move(target_x, target_y + 26)
+            self.move(target_x, target_y)
             QWidget.show(self)
             self.raise_()
             self.activateWindow()
@@ -1439,32 +1420,34 @@ class MainWindow(QWidget):
                 except Exception as e:
                     logger.debug("restore_from_mini acrylic skipped: %s", e)
 
-            main_pos_anim = QPropertyAnimation(self, b"pos")
-            main_pos_anim.setDuration(320)
-            main_pos_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-            main_pos_anim.setStartValue(QPoint(target_x, target_y + 26))
-            main_pos_anim.setEndValue(QPoint(target_x, target_y))
-
-            main_op_anim = QPropertyAnimation(self, b"windowOpacity")
-            main_op_anim.setDuration(300)
-            main_op_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-            main_op_anim.setStartValue(0.0)
-            main_op_anim.setEndValue(1.0)
-
             def _on_main_shown():
                 self.setWindowOpacity(1.0)
                 self._is_mode_animating = False
                 self._mini_transition_refs.clear()
 
-            main_pos_anim.finished.connect(_on_main_shown)
-            self._mini_transition_refs.extend([main_pos_anim, main_op_anim])
-            main_pos_anim.start()
-            main_op_anim.start()
+            main_anim = self._get_focus_animator().animate_open(
+                start_opacity=0.0,
+                include_pos=False,
+                include_opacity=True,
+                on_finished=_on_main_shown,
+            )
+            self._mini_transition_refs = [main_anim]
 
-        self._mini_transition_refs = [mini_pos_anim, mini_op_anim]
-        mini_pos_anim.start()
-        mini_op_anim.start()
-        QTimer.singleShot(95, _spawn_main)
+        def _on_mini_hidden():
+            self.mini_window.hide()
+            self.mini_window.setWindowOpacity(1.0)
+            if gap_ms > 0:
+                QTimer.singleShot(gap_ms, _spawn_main)
+            else:
+                _spawn_main()
+
+        mini_anim = self._get_mini_focus_animator().animate_close(
+            include_pos=False,
+            include_opacity=True,
+            clear_blur_on_finish=True,
+            on_finished=_on_mini_hidden,
+        )
+        self._mini_transition_refs = [mini_anim]
 
         cfg = load_config()
         cfg["is_mini_mode"] = False
@@ -1738,9 +1721,10 @@ class MainWindow(QWidget):
         self.settings_panel = SettingsFrame()
         self.settings_panel.setObjectName("SettingsPanel")
         self.settings_panel.setFixedHeight(500)
-        self.settings_panel.setMinimumWidth(0)
-        self.settings_panel.setMaximumWidth(0)
+        settings_target_w = (self.NORMAL_WIDTH - 12) - 12
+        self.settings_panel.setFixedWidth(settings_target_w)
         self.settings_panel.hide()
+        self._settings_open = False
         self.settings_panel.speak_requested.connect(self.speak_reply)
         self.settings_panel.vision_state_changed.connect(self.on_vision_state_changed)
         self.settings_panel.fps_changed.connect(self.apply_framerate)
@@ -1775,8 +1759,7 @@ class MainWindow(QWidget):
         self.title_btns_widget.hide()
         self.set_ui_interactive(False)
 
-        self.settings_anim_group = QParallelAnimationGroup(self)
-        self.settings_anim_group.finished.connect(self._on_settings_anim_finished)
+        self.settings_anim_group = None
 
         self.chat_anim = QVariantAnimation(self)
         self.chat_anim.setDuration(340)
@@ -3034,10 +3017,32 @@ class MainWindow(QWidget):
         if hasattr(self, 'command_parser') and hasattr(self.command_parser, 'reminder_manager'):
             self.command_parser.reminder_manager.stop_ringing()
 
+    def _is_settings_open(self) -> bool:
+        return bool(getattr(self, "_settings_open", False))
+
+    def _get_settings_animator(self) -> FocusWindowAnimator:
+        animator = getattr(self, "_settings_focus_animator", None)
+        blur_target = getattr(self.settings_panel, "scroll", None)
+        if animator is None:
+            animator = FocusWindowAnimator(
+                self.settings_panel,
+                blur_target=blur_target,
+                open_duration_ms=320,
+                close_duration_ms=260,
+                max_blur_radius=12.0,
+                y_offset_px=0,
+                use_opacity_effect=True,
+                parent=self,
+            )
+            self._settings_focus_animator = animator
+        else:
+            animator.set_blur_target(blur_target)
+        return animator
+
     def toggle_settings(self):
         if getattr(self, 'is_mini_mode', False):
             return
-        is_opening = not (self.settings_panel.isVisible() and self.settings_panel.maximumWidth() > 0)
+        is_opening = not self._is_settings_open()
         if is_opening and self.right_panel.isVisible() and self.right_panel.height() > 10:
             self._pending_action = "settings"
             self._do_toggle_chat(force_close=True)
@@ -3045,93 +3050,35 @@ class MainWindow(QWidget):
             self._do_toggle_settings()
 
     def _do_toggle_settings(self, force_close=False):
-        self.settings_anim_group.stop()
-        self.settings_anim_group.clear()
-
-        is_opening = not (self.settings_panel.isVisible() and self.settings_panel.maximumWidth() > 0)
+        is_opening = not self._is_settings_open()
         if force_close:
             is_opening = False
 
-        anim_settings_min = QPropertyAnimation(self.settings_panel, b"minimumWidth")
-        anim_settings_min.setDuration(380)
-        anim_settings_min.setEasingCurve(QEasingCurve.Type.OutQuart)
-
-        anim_settings_max = QPropertyAnimation(self.settings_panel, b"maximumWidth")
-        anim_settings_max.setDuration(380)
-        anim_settings_max.setEasingCurve(QEasingCurve.Type.OutQuart)
-
-        cur_w = self.settings_panel.width() if self.settings_panel.isVisible() else 0
         target_w = (self.NORMAL_WIDTH - 12) - 12
-
-        scroll = getattr(self.settings_panel, "scroll", None)
-        scroll_w = scroll.widget() if scroll is not None else None
-        if scroll is not None:
-            scroll._lock_content_width = True
-            if (not is_opening) and scroll.viewport() is not None and scroll.viewport().width() > 120:
-                lock_w = scroll.viewport().width()
-            elif getattr(scroll, "_last_vp_w", 0) > 120:
-                lock_w = int(scroll._last_vp_w)
-            else:
-                self.settings_panel.ensurePolished()
-                scroll.ensurePolished()
-                cm = self.settings_panel.contentsMargins()
-                lm = self.settings_panel.layout().contentsMargins() if self.settings_panel.layout() is not None else None
-                sc_cm = scroll.contentsMargins()
-                sb = scroll.verticalScrollBar()
-                if sb is not None:
-                    sb.ensurePolished()
-                    sb_w = sb.width() if (sb.isVisible() and sb.width() > 0) else max(4, sb.sizeHint().width())
-                else:
-                    sb_w = 4
-                extra_w = (
-                    cm.left() + cm.right()
-                    + (lm.left() + lm.right() if lm is not None else 0)
-                    + sc_cm.left() + sc_cm.right()
-                )
-                lock_w = max(120, target_w - extra_w - sb_w)
-        else:
-            lock_w = max(120, target_w - 26)
+        self.settings_panel.setFixedWidth(target_w)
+        animator = self._get_settings_animator()
 
         if is_opening:
+            self._settings_open = True
             self.settings_panel.reset_border()
-            self.settings_panel.setMinimumWidth(cur_w)
-            self.settings_panel.setMaximumWidth(cur_w)
             self.settings_panel.show()
-            if scroll_w is not None:
-                scroll_w.setFixedWidth(lock_w)
-                if scroll_w.layout() is not None:
-                    scroll_w.layout().activate()
-
-            anim_settings_min.setStartValue(cur_w)
-            anim_settings_min.setEndValue(target_w)
-            anim_settings_max.setStartValue(cur_w)
-            anim_settings_max.setEndValue(target_w)
+            self.settings_anim_group = animator.animate_open(
+                include_pos=False,
+                include_opacity=True,
+                on_finished=self._on_settings_anim_finished,
+            )
         else:
-            if scroll_w is not None:
-                scroll_w.setFixedWidth(lock_w)
+            self._settings_open = False
             self.settings_panel.reset_border()
-            anim_settings_min.setStartValue(cur_w)
-            anim_settings_min.setEndValue(0)
-            anim_settings_max.setStartValue(cur_w)
-            anim_settings_max.setEndValue(0)
-
-        self.settings_anim_group.addAnimation(anim_settings_min)
-        self.settings_anim_group.addAnimation(anim_settings_max)
-        self.settings_anim_group.start()
+            self.settings_anim_group = animator.animate_close(
+                include_pos=False,
+                include_opacity=True,
+                clear_blur_on_finish=True,
+                on_finished=self._on_settings_anim_finished,
+            )
 
     def _on_settings_anim_finished(self):
-        scroll = getattr(self.settings_panel, "scroll", None)
-        scroll_w = scroll.widget() if scroll is not None else None
-        if scroll is not None:
-            scroll._lock_content_width = False
-        if scroll_w is not None:
-            scroll_w.setMinimumWidth(0)
-            vp_w = scroll.viewport().width() if scroll is not None and scroll.viewport() is not None else 0
-            if vp_w > 120 and self.settings_panel.maximumWidth() > 0:
-                scroll._last_vp_w = vp_w
-            scroll_w.setMaximumWidth(vp_w if vp_w > 0 else 16777215)
-
-        if self.settings_panel.maximumWidth() == 0:
+        if not self._is_settings_open():
             self.settings_panel.hide()
             self.settings_panel.reset_border()
         else:
@@ -3153,7 +3100,7 @@ class MainWindow(QWidget):
             return
 
         is_opening = not (self.right_panel.isVisible() and self.right_panel.height() > 10)
-        if is_opening and self.settings_panel.isVisible() and self.settings_panel.maximumWidth() > 0:
+        if is_opening and self._is_settings_open():
             self._pending_action = "chat"
             self._do_toggle_settings(force_close=True)
         else:

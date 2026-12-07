@@ -10,12 +10,12 @@ from PyQt6.QtCore import (
     QPropertyAnimation,
 )
 from PyQt6.QtGui import QGuiApplication
-from PyQt6.QtWidgets import QGraphicsBlurEffect, QWidget
+from PyQt6.QtWidgets import QGraphicsBlurEffect, QGraphicsOpacityEffect, QWidget
 
-FOCUS_OPEN_DURATION_MS = 240
-FOCUS_CLOSE_DURATION_MS = 200
-FOCUS_BLUR_MAX_RADIUS = 14.0
-FOCUS_Y_OFFSET_PX = 10
+FOCUS_OPEN_DURATION_MS = 380
+FOCUS_CLOSE_DURATION_MS = 310
+FOCUS_BLUR_MAX_RADIUS = 18.0
+FOCUS_Y_OFFSET_PX = 0
 
 
 def is_offscreen_platform() -> bool:
@@ -28,7 +28,7 @@ def is_offscreen_platform() -> bool:
 
 
 class FocusWindowAnimator(QObject):
-    """Burn-My-Windows Focus effect (opacity + PerformanceHint blur + Y shift)."""
+    """Burn-My-Windows Focus effect (opacity + PerformanceHint blur, optional Y shift)."""
 
     def __init__(
         self,
@@ -38,6 +38,7 @@ class FocusWindowAnimator(QObject):
         close_duration_ms: int = FOCUS_CLOSE_DURATION_MS,
         max_blur_radius: float = FOCUS_BLUR_MAX_RADIUS,
         y_offset_px: int = FOCUS_Y_OFFSET_PX,
+        use_opacity_effect: bool = False,
         instant_on_offscreen: bool = True,
         parent: QObject | None = None,
     ):
@@ -48,11 +49,13 @@ class FocusWindowAnimator(QObject):
         self._close_duration_ms = max(0, int(close_duration_ms))
         self._max_blur_radius = max(0.0, float(max_blur_radius))
         self._y_offset_px = max(0, int(y_offset_px))
+        self._use_opacity_effect = bool(use_opacity_effect)
         self._instant_on_offscreen = bool(instant_on_offscreen)
 
         self._active_anim: QAbstractAnimation | None = None
         self._active_direction: str | None = None
         self._blur_effect: QGraphicsBlurEffect | None = None
+        self._opacity_effect: QGraphicsOpacityEffect | None = None
         self._closing_in_progress: bool = False
         self._allow_direct_close: bool = False
 
@@ -87,9 +90,35 @@ class FocusWindowAnimator(QObject):
             return 0
         return max(0, int(base_ms))
 
+    def _current_opacity(self, default_opacity: float) -> float:
+        if self._use_opacity_effect:
+            existing = self._window.graphicsEffect()
+            if isinstance(existing, QGraphicsOpacityEffect):
+                return float(existing.opacity())
+            return float(default_opacity)
+        return float(self._window.windowOpacity())
+
+    def _ensure_opacity_effect(self, initial_opacity: float) -> QGraphicsOpacityEffect:
+        existing = self._window.graphicsEffect()
+        if isinstance(existing, QGraphicsOpacityEffect):
+            effect = existing
+        else:
+            effect = QGraphicsOpacityEffect(self._window)
+            self._window.setGraphicsEffect(effect)
+        effect.setOpacity(float(initial_opacity))
+        self._opacity_effect = effect
+        return effect
+
+    def clear_opacity_effect(self) -> None:
+        if self._use_opacity_effect:
+            existing = self._window.graphicsEffect()
+            if isinstance(existing, QGraphicsOpacityEffect):
+                self._window.setGraphicsEffect(None)
+        self._opacity_effect = None
+
     def _current_blur_radius(self, default_radius: float) -> float:
         target = self._blur_target
-        if target is None:
+        if target is None or (self._use_opacity_effect and target is self._window):
             return default_radius
         existing = target.graphicsEffect()
         if isinstance(existing, QGraphicsBlurEffect):
@@ -98,7 +127,7 @@ class FocusWindowAnimator(QObject):
 
     def _ensure_blur_effect(self, initial_radius: float) -> QGraphicsBlurEffect | None:
         target = self._blur_target
-        if target is None:
+        if target is None or (self._use_opacity_effect and target is self._window):
             return None
         existing = target.graphicsEffect()
         if isinstance(existing, QGraphicsBlurEffect):
@@ -113,11 +142,15 @@ class FocusWindowAnimator(QObject):
 
     def clear_blur_effect(self) -> None:
         target = self._blur_target
-        if target is not None:
+        if target is not None and not (self._use_opacity_effect and target is self._window):
             existing = target.graphicsEffect()
             if isinstance(existing, QGraphicsBlurEffect):
                 target.setGraphicsEffect(None)
         self._blur_effect = None
+
+    def clear_effects(self) -> None:
+        self.clear_blur_effect()
+        self.clear_opacity_effect()
 
     def stop_active(self) -> None:
         if self._active_anim is not None:
@@ -137,12 +170,15 @@ class FocusWindowAnimator(QObject):
     ) -> QAbstractAnimation:
         was_closing = self._active_direction == "close" and self.is_running
         current_blur = self._current_blur_radius(self._max_blur_radius) if was_closing else self._max_blur_radius
+        current_op = self._current_opacity(0.0) if was_closing else (
+            float(start_opacity) if start_opacity is not None else self._current_opacity(0.0)
+        )
         self.stop_active()
         self._closing_in_progress = False
         self._allow_direct_close = False
 
         duration = self._effective_duration(self._open_duration_ms)
-        op_start = float(self._window.windowOpacity()) if start_opacity is None else float(start_opacity)
+        op_start = current_op
         if not was_closing and op_start >= 0.99:
             op_start = 0.0
 
@@ -156,8 +192,12 @@ class FocusWindowAnimator(QObject):
             animations.append(anim_pos)
 
         if include_opacity:
-            self._window.setWindowOpacity(op_start)
-            anim_op = QPropertyAnimation(self._window, b"windowOpacity")
+            if self._use_opacity_effect:
+                op_effect = self._ensure_opacity_effect(op_start)
+                anim_op = QPropertyAnimation(op_effect, b"opacity")
+            else:
+                self._window.setWindowOpacity(op_start)
+                anim_op = QPropertyAnimation(self._window, b"windowOpacity")
             anim_op.setDuration(duration)
             anim_op.setEasingCurve(QEasingCurve.Type.OutCubic)
             anim_op.setStartValue(op_start)
@@ -189,11 +229,11 @@ class FocusWindowAnimator(QObject):
                 return
             finished_once = True
             self._active_direction = None
-            if include_opacity:
+            if include_opacity and not self._use_opacity_effect:
                 self._window.setWindowOpacity(1.0)
             if include_pos and end_pos is not None:
                 self._window.move(end_pos)
-            self.clear_blur_effect()
+            self.clear_effects()
             if callable(on_finished):
                 on_finished()
 
@@ -214,10 +254,10 @@ class FocusWindowAnimator(QObject):
     ) -> QAbstractAnimation:
         was_opening = self._active_direction == "open" and self.is_running
         current_blur = self._current_blur_radius(0.0) if was_opening else 0.0
+        op_start = self._current_opacity(1.0)
         self.stop_active()
 
         duration = self._effective_duration(self._close_duration_ms)
-        op_start = float(self._window.windowOpacity())
 
         animations: list[QPropertyAnimation] = []
         if include_pos and start_pos is not None and end_pos is not None:
@@ -229,7 +269,11 @@ class FocusWindowAnimator(QObject):
             animations.append(anim_pos)
 
         if include_opacity:
-            anim_op = QPropertyAnimation(self._window, b"windowOpacity")
+            if self._use_opacity_effect:
+                op_effect = self._ensure_opacity_effect(op_start)
+                anim_op = QPropertyAnimation(op_effect, b"opacity")
+            else:
+                anim_op = QPropertyAnimation(self._window, b"windowOpacity")
             anim_op.setDuration(duration)
             anim_op.setEasingCurve(QEasingCurve.Type.InCubic)
             anim_op.setStartValue(op_start)
@@ -263,7 +307,7 @@ class FocusWindowAnimator(QObject):
             self._active_direction = None
             self._closing_in_progress = False
             if clear_blur_on_finish:
-                self.clear_blur_effect()
+                self.clear_effects()
             if callable(on_finished):
                 on_finished()
 
@@ -281,7 +325,7 @@ class FocusWindowAnimator(QObject):
     ) -> bool:
         if self._allow_direct_close:
             self._closing_in_progress = False
-            self.clear_blur_effect()
+            self.clear_effects()
             event.accept()
             return True
 
@@ -301,7 +345,7 @@ class FocusWindowAnimator(QObject):
         self.animate_close(
             start_pos=cur_pos,
             end_pos=target_pos,
-            include_pos=True,
+            include_pos=self._y_offset_px > 0,
             include_opacity=True,
             clear_blur_on_finish=True,
             on_finished=_complete_close,
