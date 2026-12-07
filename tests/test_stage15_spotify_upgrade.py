@@ -273,6 +273,51 @@ class TestStage15SpotifyUpgrade(unittest.TestCase):
             host.deleteLater()
             app.processEvents()
 
+    def test_07_auth_worker_cancel_does_not_freeze_and_is_authenticated_offline(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        import json
+        import time
+        from PyQt6.QtWidgets import QApplication
+        from gui.dialogs.spotify_auth_dialog import SpotifyAuthDialog
+        from services.spotify.spotify_manager import SpotifyManager
+
+        app = QApplication.instance() or QApplication(sys.argv)
+        with tempfile.TemporaryDirectory(prefix="akira_sp_freeze_") as tmp:
+            cache_dir = Path(tmp) / "cache"
+            cache_dir.mkdir(parents=True)
+            cache_file = cache_dir / ".spotify_cache"
+            cache_file.write_text(
+                json.dumps({"access_token": "old", "refresh_token": "ref", "expires_at": 1}),
+                encoding="utf-8",
+            )
+            cfg = {"theme": "dark", "api_keys": {"spotify_client_id": "a" * 32}}
+
+            with patch("services.spotify.spotify_manager.get_user_data_path", side_effect=lambda *p: str(Path(tmp).joinpath(*p))), \
+                    patch("services.spotify.spotify_manager.load_config", return_value=cfg), \
+                    patch("spotipy.oauth2.SpotifyPKCE.refresh_access_token", side_effect=AssertionError("Network call in is_authenticated")):
+                mgr = SpotifyManager()
+                self.assertTrue(mgr.is_authenticated())
+
+            with patch("gui.dialogs.spotify_auth_dialog.load_config", return_value=cfg), \
+                    patch("gui.dialogs.spotify_auth_dialog.save_config"), \
+                    patch("gui.dialogs.spotify_auth_dialog.get_user_data_path", side_effect=lambda *p: str(Path(tmp).joinpath(*p))), \
+                    patch("services.spotify.spotify_manager.get_user_data_path", side_effect=lambda *p: str(Path(tmp).joinpath(*p))), \
+                    patch("gui.dialogs.spotify_auth_dialog.webbrowser.open"):
+                dlg = SpotifyAuthDialog(theme="dark")
+                try:
+                    dlg.client_id_input.setText("b" * 32)
+                    dlg._on_auth_clicked()
+                    self.assertFalse(cache_file.exists())
+                    time.sleep(0.15)
+                    t0 = time.monotonic()
+                    dlg.reject()
+                    elapsed = time.monotonic() - t0
+                    self.assertLess(elapsed, 2.0)
+                    self.assertIsNone(dlg.worker)
+                finally:
+                    dlg.deleteLater()
+                    app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

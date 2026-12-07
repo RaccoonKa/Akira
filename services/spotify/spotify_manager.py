@@ -146,7 +146,10 @@ class SpotifyManager:
                 cache_path=cache_path,
                 open_browser=False,
             )
-            return auth_manager.get_cached_token() is not None
+            cached = auth_manager.cache_handler.get_cached_token()
+            if not isinstance(cached, dict):
+                return False
+            return bool(cached.get("access_token") or cached.get("refresh_token"))
         except Exception as e:
             logger.debug("Spotify cached token check failed: %s", e)
             return False

@@ -1,11 +1,13 @@
+from http.server import HTTPServer
 import os
+import threading
 import webbrowser
 from PyQt6.QtWidgets import (
     QApplication, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QFrame, QLineEdit
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QPoint, QRectF, QTimer, QThread
 from PyQt6.QtGui import QPainter, QPen, QColor, QFont, QPainterPath, QGuiApplication
-from spotipy.oauth2 import SpotifyPKCE
+from spotipy.oauth2 import RequestHandler, SpotifyPKCE
 from core.logger import get_logger
 from core.utils.config import load_config, save_config, get_user_data_path
 from gui.styles import get_main_style
@@ -19,6 +21,10 @@ from services.spotify.spotify_manager import (
 logger = get_logger("spotify_auth")
 
 
+class _ReusableCallbackServer(HTTPServer):
+    allow_reuse_address = True
+
+
 class SpotifyAuthWorker(QThread):
     auth_success = pyqtSignal()
     auth_error = pyqtSignal(str)
@@ -29,6 +35,7 @@ class SpotifyAuthWorker(QThread):
         self.is_running = True
 
     def run(self):
+        server = None
         try:
             cache_dir = get_user_data_path("cache")
             os.makedirs(cache_dir, exist_ok=True)
@@ -38,9 +45,41 @@ class SpotifyAuthWorker(QThread):
                 redirect_uri=SPOTIFY_REDIRECT_URI,
                 scope=SPOTIFY_SCOPES,
                 cache_path=cache_path,
-                open_browser=True,
+                open_browser=False,
+                requests_timeout=8,
             )
-            token_info = auth_manager.get_access_token(check_cache=False)
+            auth_url = auth_manager.get_authorize_url()
+
+            server = _ReusableCallbackServer(("127.0.0.1", 8888), RequestHandler)
+            server.timeout = 0.25
+            server.auth_code = None
+            server.auth_token_form = None
+            server.error = None
+            server.state = None
+
+            threading.Thread(target=webbrowser.open, args=(auth_url,), daemon=True).start()
+
+            while self.is_running:
+                server.handle_request()
+                if server.auth_code is not None or server.error is not None:
+                    break
+
+            if not self.is_running:
+                return
+
+            if auth_manager.state is not None and server.state != auth_manager.state:
+                self.auth_error.emit("Ошибка проверки состояния авторизации (state mismatch).")
+                return
+
+            if server.error is not None:
+                self.auth_error.emit(SpotifyManager.format_auth_error(server.error))
+                return
+
+            if not server.auth_code:
+                self.auth_error.emit("Не удалось получить код авторизации.")
+                return
+
+            token_info = auth_manager.get_access_token(code=server.auth_code, check_cache=False)
             if token_info and self.is_running:
                 self.auth_success.emit()
             elif self.is_running:
@@ -49,6 +88,12 @@ class SpotifyAuthWorker(QThread):
             logger.warning("Spotify auth error: %s", e)
             if self.is_running:
                 self.auth_error.emit(SpotifyManager.format_auth_error(e))
+        finally:
+            if server is not None:
+                try:
+                    server.server_close()
+                except Exception:
+                    pass
 
     def stop(self):
         self.is_running = False
@@ -78,6 +123,7 @@ class SpotifyAuthDialog(QDialog):
             str(cfg.get("api_keys", {}).get("spotify_client_id", "") or "").strip()
             or str(os.environ.get("AKIRA_SPOTIFY_CLIENT_ID", "") or "").strip()
         )
+        self._initial_client_id = self.client_id
 
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -172,7 +218,9 @@ class SpotifyAuthDialog(QDialog):
         self.open_dashboard_btn.setFixedHeight(28)
         self.open_dashboard_btn.setFont(QFont(self.font_family, 8, QFont.Weight.Bold))
         self.open_dashboard_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.open_dashboard_btn.clicked.connect(lambda: webbrowser.open(SPOTIFY_DASHBOARD_URL))
+        self.open_dashboard_btn.clicked.connect(
+            lambda: threading.Thread(target=webbrowser.open, args=(SPOTIFY_DASHBOARD_URL,), daemon=True).start()
+        )
         guide_layout.addWidget(self.open_dashboard_btn)
 
         layout.addWidget(guide_card)
@@ -225,6 +273,19 @@ class SpotifyAuthDialog(QDialog):
         self.copy_uri_btn.setText("СКОПИРОВАНО ✓")
         QTimer.singleShot(1600, lambda: self.copy_uri_btn.setText("КОПИРОВАТЬ URI"))
 
+    def _stop_worker(self):
+        if self.worker is not None:
+            self.worker.stop()
+            if self.worker.isRunning():
+                self.worker.wait(1200)
+            if not self.worker.isRunning():
+                self.worker.deleteLater()
+                self.worker = None
+            else:
+                self.worker.setParent(None)
+                self.worker.finished.connect(self.worker.deleteLater)
+                self.worker = None
+
     def _on_auth_clicked(self):
         cid = self.client_id_input.text().strip()
         valid, err_msg = SpotifyManager.validate_client_id(cid)
@@ -233,6 +294,12 @@ class SpotifyAuthDialog(QDialog):
             err_col = "#e53935" if self.current_theme == "light" else "#ff5252"
             self.status_lbl.setStyleSheet(f"color: {err_col};")
             return
+
+        if cid != self._initial_client_id:
+            SpotifyManager().disconnect()
+            self._initial_client_id = cid
+
+        self._stop_worker()
 
         self.client_id = cid
         cfg = load_config()
@@ -265,23 +332,18 @@ class SpotifyAuthDialog(QDialog):
         self.auth_btn.setEnabled(True)
 
     def reject(self):
-        if self.worker and self.worker.isRunning():
-            self.worker.stop()
-            self.worker.quit()
-            self.worker.wait(300)
+        self._stop_worker()
         self._restore_parent_focus()
         super().reject()
 
     def accept(self):
-        if self.worker and self.worker.isRunning():
-            self.worker.stop()
-            self.worker.quit()
-            self.worker.wait(300)
+        self._stop_worker()
         self._restore_parent_focus()
         super().accept()
 
     def closeEvent(self, event):
-        self.reject()
+        self._stop_worker()
+        self._restore_parent_focus()
         event.accept()
 
     def mousePressEvent(self, event):
