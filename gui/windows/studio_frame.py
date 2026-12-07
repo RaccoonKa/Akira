@@ -3585,7 +3585,7 @@ class StudioFrame(QFrame):
                 blur_target=self.drawer,
                 open_duration_ms=320,
                 close_duration_ms=260,
-                max_blur_radius=10.0,
+                max_blur_radius=12.0,
                 y_offset_px=0,
                 use_opacity_effect=False,
                 opacity_property=b"transitionOpacity",

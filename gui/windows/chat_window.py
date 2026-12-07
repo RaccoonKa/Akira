@@ -1154,6 +1154,24 @@ class MainWindow(QWidget):
             if on_done is not None:
                 on_done()
 
+    def _ensure_studio_opacity_effect(self, initial_opacity: float) -> QGraphicsOpacityEffect:
+        existing = self.studio_panel.graphicsEffect()
+        if isinstance(existing, QGraphicsOpacityEffect):
+            effect = existing
+        else:
+            effect = QGraphicsOpacityEffect(self.studio_panel)
+            self.studio_panel.setGraphicsEffect(effect)
+        effect.setOpacity(float(initial_opacity))
+        self.studio_opacity = effect
+        if hasattr(self, "studio_fade_anim") and self.studio_fade_anim is not None:
+            self.studio_fade_anim.setTargetObject(effect)
+        return effect
+
+    def _clear_studio_opacity_effect(self) -> None:
+        existing = self.studio_panel.graphicsEffect()
+        if isinstance(existing, QGraphicsOpacityEffect):
+            self.studio_panel.setGraphicsEffect(None)
+
     def _apply_expanded_geometry(self):
         if sys.platform == "win32":
             self.bg_frame.set_reveal_width(self.EXTENDED_WIDTH, anchor_right=True)
@@ -1184,7 +1202,7 @@ class MainWindow(QWidget):
                 self._do_toggle_chat(force_close=True)
 
             self.studio_panel.hide()
-            self.studio_opacity.setOpacity(0.0)
+            self._ensure_studio_opacity_effect(0.0)
 
             try:
                 self.expand_anim.finished.disconnect()
@@ -1199,7 +1217,7 @@ class MainWindow(QWidget):
 
             def on_expand_finished():
                 self._apply_expanded_geometry()
-                self.studio_opacity.setOpacity(0.0)
+                self._ensure_studio_opacity_effect(0.0)
                 self.studio_panel.show()
                 try:
                     self.studio_fade_anim.finished.disconnect()
@@ -1212,6 +1230,7 @@ class MainWindow(QWidget):
                 self.studio_fade_anim.setEndValue(1.0)
 
                 def on_fade_in_finished():
+                    self._clear_studio_opacity_effect()
                     self._is_mode_animating = False
                     self.invalidate_taskbar_thumbnail()
 
@@ -1232,9 +1251,15 @@ class MainWindow(QWidget):
             except Exception as e:
                 logger.debug("studio_fade_anim collapse disconnect skipped: %s", e)
             self.studio_fade_anim.stop()
+            cur_op = (
+                float(self.studio_panel.graphicsEffect().opacity())
+                if isinstance(self.studio_panel.graphicsEffect(), QGraphicsOpacityEffect)
+                else 1.0
+            )
+            self._ensure_studio_opacity_effect(cur_op)
             self.studio_fade_anim.setDuration(200)
             self.studio_fade_anim.setEasingCurve(QEasingCurve.Type.InQuad)
-            self.studio_fade_anim.setStartValue(self.studio_opacity.opacity())
+            self.studio_fade_anim.setStartValue(cur_op)
             self.studio_fade_anim.setEndValue(0.0)
 
             def on_fade_out_finished():
@@ -1293,9 +1318,15 @@ class MainWindow(QWidget):
             except Exception as e:
                 logger.debug("studio_fade_anim mini disconnect skipped: %s", e)
             self.studio_fade_anim.stop()
+            cur_op = (
+                float(self.studio_panel.graphicsEffect().opacity())
+                if isinstance(self.studio_panel.graphicsEffect(), QGraphicsOpacityEffect)
+                else 1.0
+            )
+            self._ensure_studio_opacity_effect(cur_op)
             self.studio_fade_anim.setDuration(170)
             self.studio_fade_anim.setEasingCurve(QEasingCurve.Type.InQuad)
-            self.studio_fade_anim.setStartValue(self.studio_opacity.opacity())
+            self.studio_fade_anim.setStartValue(cur_op)
             self.studio_fade_anim.setEndValue(0.0)
 
             def _after_studio_fade():
