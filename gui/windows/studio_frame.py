@@ -25,6 +25,7 @@ from core.utils.config import get_api_key, get_resource_path, load_config
 
 logger = get_logger("studio_frame")
 from gui.styles import get_main_style
+from gui.controllers.focus_animator import FocusSnapshotMixin, FocusWindowAnimator
 from gui.ui_helpers import open_files_dialog, save_file_dialog
 from core.utils.attachments import (
     MAX_STUDIO_ATTACHMENTS,
@@ -3076,7 +3077,7 @@ class HistorySessionCard(QFrame):
         """)
 
 
-class StudioHistoryDrawer(QFrame):
+class StudioHistoryDrawer(QFrame, FocusSnapshotMixin):
     """Парящая стеклянная панель истории, не вылезающая за пределы окна."""
     close_requested = pyqtSignal()
     new_chat_requested = pyqtSignal()
@@ -3092,6 +3093,7 @@ class StudioHistoryDrawer(QFrame):
         self.current_theme = "dark"
         self.card_widgets = {}
         self._last_sessions_sig = None
+        self._init_focus_snapshot()
         self.hide()
 
         layout = QVBoxLayout(self)
@@ -3148,6 +3150,19 @@ class StudioHistoryDrawer(QFrame):
         layout.addWidget(self.scroll, 1)
 
         self.update_drawer_style()
+
+    def _prepare_focus_layout(self):
+        if getattr(self, "list_container", None) is not None and self.list_container.layout() is not None:
+            self.list_container.layout().activate()
+        if getattr(self, "scroll", None) is not None:
+            self.scroll.updateGeometry()
+        if self.layout() is not None:
+            self.layout().activate()
+
+    def paintEvent(self, event):
+        if self._paint_focus_snapshot():
+            return
+        super().paintEvent(event)
 
     def randomize_new_chat_text(self):
         cur = self.btn_new_chat.text()
@@ -3384,13 +3399,8 @@ class StudioFrame(QFrame):
         self.drawer.session_deleted.connect(self.delete_session)
         self.drawer.session_renamed.connect(self._on_session_renamed)
 
-        self._drawer_progress = 0.0
-        self._drawer_anim_seq = 0
-        self.drawer_anim = QVariantAnimation(self)
-        self.drawer_anim.setDuration(520)
-        self.drawer_anim.setEasingCurve(QEasingCurve.Type.InOutSine)
-        self.drawer_anim.valueChanged.connect(self._on_drawer_step)
-        self.drawer_anim.finished.connect(self._on_drawer_finished)
+        self._drawer_focus_animator = None
+        self.drawer_anim = None
         self._is_drawer_open = False
 
         self.set_theme(self.current_theme)
@@ -3555,6 +3565,27 @@ class StudioFrame(QFrame):
         self.setStyleSheet(get_main_style(theme))
         self.update()
 
+    def _get_drawer_animator(self) -> FocusWindowAnimator:
+        animator = getattr(self, "_drawer_focus_animator", None)
+        if animator is None:
+            animator = FocusWindowAnimator(
+                self.drawer,
+                blur_target=self.drawer,
+                open_duration_ms=280,
+                close_duration_ms=220,
+                max_blur_radius=10.0,
+                y_offset_px=0,
+                use_opacity_effect=False,
+                opacity_property=b"transitionOpacity",
+                open_easing=QEasingCurve.Type.OutCubic,
+                close_easing=QEasingCurve.Type.InCubic,
+                parent=self,
+            )
+            self._drawer_focus_animator = animator
+        else:
+            animator.set_blur_target(self.drawer)
+        return animator
+
     def toggle_drawer(self):
         if self._is_drawer_open:
             self.close_drawer()
@@ -3562,66 +3593,50 @@ class StudioFrame(QFrame):
             self.open_drawer()
 
     def open_drawer(self):
-        self._drawer_anim_seq += 1
-        seq = self._drawer_anim_seq
         self._is_drawer_open = True
-        target_h = max(120, self.height() - 16)
-        self.drawer.setFixedSize(self.DRAWER_TARGET_WIDTH, target_h)
-        if self.drawer.layout() is not None:
-            self.drawer.layout().activate()
-        self._apply_drawer_layout(self._drawer_progress)
+        self._apply_drawer_layout()
         sessions = studio_db.get_sessions()
         self.drawer.refresh_sessions(sessions, self.current_session_id)
+        self.drawer.set_transition_opacity(0.0)
         self.drawer.show()
         self.drawer.raise_()
         self.drawer.ensurePolished()
-        self.drawer_anim.stop()
-        self.drawer_anim.setDuration(520)
-        self.drawer_anim.setEasingCurve(QEasingCurve.Type.InOutSine)
-        self.drawer_anim.setStartValue(float(self._drawer_progress))
-        self.drawer_anim.setEndValue(1.0)
-
-        def _start_open():
-            if seq == self._drawer_anim_seq and self._is_drawer_open:
-                self.drawer_anim.start()
-
-        QTimer.singleShot(0, _start_open)
+        if self.drawer.layout() is not None:
+            self.drawer.layout().activate()
+        self.drawer_anim = self._get_drawer_animator().animate_open(
+            include_pos=False,
+            include_opacity=True,
+            on_finished=self._on_drawer_finished,
+        )
 
     def close_drawer(self):
-        self._drawer_anim_seq += 1
+        if not self._is_drawer_open and not self.drawer.isVisible():
+            return
         self._is_drawer_open = False
-        self.drawer_anim.stop()
-        self.drawer_anim.setDuration(460)
-        self.drawer_anim.setEasingCurve(QEasingCurve.Type.InOutSine)
-        self.drawer_anim.setStartValue(float(self._drawer_progress))
-        self.drawer_anim.setEndValue(0.0)
-        self.drawer_anim.start()
+        self.drawer_anim = self._get_drawer_animator().animate_close(
+            include_pos=False,
+            include_opacity=True,
+            clear_blur_on_finish=True,
+            on_finished=self._on_drawer_finished,
+        )
 
-    def _apply_drawer_layout(self, progress: float):
-        p = max(0.0, min(1.0, float(progress)))
-        self._drawer_progress = p
-        cur_x = int(round(-self.DRAWER_TARGET_WIDTH + (self.DRAWER_TARGET_WIDTH + 8) * p))
-        target_h = max(0, self.height() - 16)
+    def _apply_drawer_layout(self, progress: float = 1.0):
+        target_h = max(120, self.height() - 16)
         if self.drawer.width() != self.DRAWER_TARGET_WIDTH or self.drawer.height() != target_h:
             self.drawer.setFixedSize(self.DRAWER_TARGET_WIDTH, target_h)
-        self.drawer.move(cur_x, 8)
-
-    def _on_drawer_step(self, val):
-        self._apply_drawer_layout(float(val))
+        self.drawer.move(8, 8)
 
     def _on_drawer_finished(self):
         if not self._is_drawer_open:
-            self._apply_drawer_layout(0.0)
             self.drawer.hide()
         else:
-            self._apply_drawer_layout(1.0)
+            self._apply_drawer_layout()
             self.drawer.raise_()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if hasattr(self, 'drawer'):
-            target_p = self._drawer_progress if self.drawer_anim.state() == QVariantAnimation.State.Running else (1.0 if self._is_drawer_open else 0.0)
-            self._apply_drawer_layout(target_p)
+            self._apply_drawer_layout()
         if hasattr(self, 'dock') and hasattr(self.dock, 'model_combo'):
             if self.dock.model_combo.popup.is_open:
                 self.dock.model_combo.popup.close_animated()

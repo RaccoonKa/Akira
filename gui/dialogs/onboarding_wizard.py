@@ -780,57 +780,8 @@ class OnboardingWizard(QDialog):
             self.theme_overlay.setGeometry(self.rect())
 
     def _style_combo_view(self, combo: NoScrollComboBox, theme: str):
-        if combo is None or combo.view() is None:
-            return
-
-        if theme == "light":
-            combo.view().setStyleSheet("""
-                QListView {
-                    background-color: #ffffff;
-                    color: #111318;
-                    selection-background-color: #e2e8f0;
-                    selection-color: #000000;
-                    border: 1.5px solid #111318;
-                    border-radius: 7px;
-                    padding: 3px;
-                    outline: none;
-                    font-size: 11px;
-                }
-                QListView::item {
-                    min-height: 24px;
-                    padding: 3px 10px;
-                    color: #111318;
-                    border-radius: 5px;
-                }
-                QListView::item:hover, QListView::item:selected {
-                    background-color: #e2e8f0;
-                    color: #000000;
-                }
-            """)
-        else:
-            combo.view().setStyleSheet("""
-                QListView {
-                    background-color: #12110d;
-                    color: #ded7c4;
-                    selection-background-color: #2b2820;
-                    selection-color: #ffffff;
-                    border: 1px solid #78735f;
-                    border-radius: 7px;
-                    padding: 3px;
-                    outline: none;
-                    font-size: 11px;
-                }
-                QListView::item {
-                    min-height: 24px;
-                    padding: 3px 10px;
-                    color: #ded7c4;
-                    border-radius: 5px;
-                }
-                QListView::item:hover, QListView::item:selected {
-                    background-color: #2b2820;
-                    color: #ffffff;
-                }
-            """)
+        if combo is not None and hasattr(combo, "set_theme"):
+            combo.set_theme(theme)
 
     def apply_theme(self, theme: str, initial: bool = False):
         if not initial and hasattr(self, 'theme_overlay'):

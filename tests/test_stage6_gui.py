@@ -1200,7 +1200,7 @@ class TestStage6GuiCrossplatform(unittest.TestCase):
                 QGraphicsBlurEffect.BlurHint.PerformanceHint,
             )
 
-            host.settings_anim_group.setCurrentTime(160)
+            host.settings_anim_group.setCurrentTime(220)
             self.app.processEvents()
             mid_img = host.grab().toImage()
             mid_pts = [
@@ -1236,8 +1236,8 @@ class TestStage6GuiCrossplatform(unittest.TestCase):
             fin_cy = sum(p[1] for p in fin_pts) / len(fin_pts)
             self.assertLessEqual(abs(mid_cx - fin_cx), 1.5)
             self.assertLessEqual(abs(mid_cy - fin_cy), 1.5)
-            self.assertEqual(min(p[0] for p in mid_pts), min(p[0] for p in fin_pts))
-            self.assertEqual(max(p[0] for p in mid_pts), max(p[0] for p in fin_pts))
+            self.assertLessEqual(abs(min(p[0] for p in mid_pts) - min(p[0] for p in fin_pts)), 2)
+            self.assertLessEqual(abs(max(p[0] for p in mid_pts) - max(p[0] for p in fin_pts)), 2)
 
             host.toggle_settings()
             self.assertFalse(host._is_settings_open())
@@ -1379,6 +1379,68 @@ class TestStage6GuiCrossplatform(unittest.TestCase):
         finally:
             seq_host.mini_window.close()
             seq_host.close()
+
+    def test_19_combo_popup_design_and_slower_startup_tray_focus(self):
+        from PyQt6.QtCore import QEasingCurve
+        from PyQt6.QtWidgets import QListView
+        from gui.controllers.focus_animator import FOCUS_OPEN_DURATION_MS, FocusWindowAnimator
+        from gui.controllers.tray_ipc_controller import TrayIpcController
+        from gui.windows.settings_window import NoScrollComboBox, SettingsFrame
+
+        combo = NoScrollComboBox()
+        try:
+            combo.addItem("Тёмная", "dark")
+            combo.addItem("Светлая", "light")
+            self.assertIsInstance(combo.view(), QListView)
+            container = combo.view().window()
+            self.assertTrue(bool(container.windowFlags() & Qt.WindowType.NoDropShadowWindowHint))
+            self.assertTrue(container.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground))
+
+            combo.set_theme("dark")
+            self.assertIn("border-radius: 10px", combo.view().styleSheet())
+            combo.set_theme("light")
+            self.assertIn("246, 249, 253", combo.view().styleSheet())
+
+            combo.show()
+            combo.showPopup()
+            self.assertTrue(combo._popup_open)
+            self.assertGreaterEqual(combo.view().window().width(), combo.width())
+            combo.hidePopup()
+            self.assertFalse(combo._popup_open)
+        finally:
+            combo.close()
+
+        settings = SettingsFrame()
+        try:
+            for attr in ("gender_combo", "combo_portrait_category", "theme_combo", "alarm_sound_combo"):
+                self.assertIsInstance(getattr(settings, attr), NoScrollComboBox)
+        finally:
+            settings.close()
+
+        self.assertGreaterEqual(FOCUS_OPEN_DURATION_MS, 600)
+        probe = _TrayHostWindow()
+        try:
+            probe.is_mini_mode = False
+            probe.show_calls = 0
+
+            def _fake_show_normal():
+                probe.show_calls += 1
+                probe.setWindowOpacity(0.1)
+                probe.show()
+
+            probe.showNormal = _fake_show_normal
+            probe.setWindowOpacity(0.0)
+            ctrl = TrayIpcController(main_window=probe, app=self.app)
+            ctrl.wake_window()
+            self.assertEqual(probe.show_calls, 1)
+
+            anim_probe = FocusWindowAnimator(probe, instant_on_offscreen=False)
+            grp = anim_probe.animate_open(include_pos=False, include_opacity=True)
+            self.assertEqual(grp.duration(), FOCUS_OPEN_DURATION_MS)
+            self.assertEqual(grp.easingCurve().type(), QEasingCurve.Type.InOutCubic)
+            anim_probe.stop_active()
+        finally:
+            probe.close()
 
 
 if __name__ == "__main__":

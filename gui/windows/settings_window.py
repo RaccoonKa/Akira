@@ -8,11 +8,12 @@ import wave
 from PyQt6.QtWidgets import (
     QFrame, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QScrollArea, QWidget, QComboBox, QDialog,
-    QSlider, QProgressBar, QLineEdit, QTextEdit, QSizePolicy, QLayout
+    QSlider, QProgressBar, QLineEdit, QTextEdit, QSizePolicy, QLayout,
+    QListView, QAbstractItemView
 )
 from PyQt6.QtCore import (
-    Qt, QTimer, QRectF, QPoint, QPointF, pyqtProperty, pyqtSignal,
-    QVariantAnimation, QEasingCurve, QUrl, QSize, QByteArray, QEvent,
+    Qt, QTimer, QRectF, QPoint, QPointF, pyqtSignal,
+    QVariantAnimation, QPropertyAnimation, QEasingCurve, QUrl, QSize, QByteArray, QEvent,
 )
 from PyQt6.QtGui import (
     QPainter, QPen, QColor, QLinearGradient, QBrush, QPainterPath,
@@ -36,6 +37,7 @@ from services.spotify.spotify_manager import SpotifyManager
 from gui.dialogs.mode_config_dialog import ModeConfigDialog
 from gui.dialogs.face_manager_dialog import FaceManagerDialog
 from gui.ui_helpers import MONO_CSS_FAMILY, open_file_dialog, open_files_dialog
+from gui.controllers.focus_animator import FocusSnapshotMixin, is_offscreen_platform
 
 
 def is_valid_wav(path: str) -> bool:
@@ -883,10 +885,184 @@ class NoScrollComboBox(QComboBox):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setMouseTracking(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.current_theme = "dark"
+        self._popup_open = False
+        self._popup_fade_anim = None
+
+        popup_view = QListView(self)
+        popup_view.setMouseTracking(True)
+        popup_view.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        popup_view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        popup_view.setFrameShape(QFrame.Shape.NoFrame)
+        self.setView(popup_view)
+        self._configure_popup_container()
+        self._apply_popup_style()
+
+    def _configure_popup_container(self):
+        view = self.view()
+        if view is None:
+            return
+        if view.viewport() is not None:
+            view.viewport().setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+            view.viewport().setAutoFillBackground(False)
+        container = view.window()
+        if container is not None and container is not self.window():
+            container.setWindowFlags(
+                Qt.WindowType.Popup
+                | Qt.WindowType.FramelessWindowHint
+                | Qt.WindowType.NoDropShadowWindowHint
+            )
+            container.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+            container.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+            container.setAutoFillBackground(False)
+            container.setStyleSheet("background: transparent; border: none;")
+            if container.layout() is not None:
+                container.layout().setContentsMargins(0, 0, 0, 0)
+                container.layout().setSpacing(0)
+
+    def _apply_popup_style(self):
+        view = self.view()
+        if view is None:
+            return
+        if self.current_theme == "light":
+            view.setStyleSheet("""
+                QListView {
+                    background-color: rgba(246, 249, 253, 250);
+                    color: #111318;
+                    border: 1px solid rgba(17, 19, 24, 90);
+                    border-radius: 10px;
+                    padding: 4px;
+                    outline: none;
+                    font-size: 11px;
+                }
+                QListView::item {
+                    min-height: 26px;
+                    padding: 4px 10px;
+                    margin: 1px 0px;
+                    border-radius: 6px;
+                    color: #111318;
+                    background: transparent;
+                }
+                QListView::item:hover {
+                    background-color: rgba(17, 19, 24, 0.08);
+                    color: #000000;
+                }
+                QListView::item:selected {
+                    background-color: rgba(17, 19, 24, 0.16);
+                    color: #000000;
+                }
+                QScrollBar:vertical {
+                    width: 4px;
+                    background: transparent;
+                    margin: 4px 1px;
+                }
+                QScrollBar::handle:vertical {
+                    background: rgba(17, 19, 24, 0.25);
+                    border-radius: 2px;
+                    min-height: 18px;
+                }
+                QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+                    height: 0px;
+                }
+            """)
+        else:
+            view.setStyleSheet("""
+                QListView {
+                    background-color: rgba(15, 16, 19, 248);
+                    color: #ded7c4;
+                    border: 1px solid rgba(120, 115, 95, 130);
+                    border-radius: 10px;
+                    padding: 4px;
+                    outline: none;
+                    font-size: 11px;
+                }
+                QListView::item {
+                    min-height: 26px;
+                    padding: 4px 10px;
+                    margin: 1px 0px;
+                    border-radius: 6px;
+                    color: #ded7c4;
+                    background: transparent;
+                }
+                QListView::item:hover {
+                    background-color: rgba(222, 215, 196, 0.13);
+                    color: #ffffff;
+                }
+                QListView::item:selected {
+                    background-color: rgba(222, 215, 196, 0.22);
+                    color: #ffffff;
+                }
+                QScrollBar:vertical {
+                    width: 4px;
+                    background: transparent;
+                    margin: 4px 1px;
+                }
+                QScrollBar::handle:vertical {
+                    background: rgba(222, 215, 196, 0.28);
+                    border-radius: 2px;
+                    min-height: 18px;
+                }
+                QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+                    height: 0px;
+                }
+            """)
 
     def set_theme(self, theme: str):
         self.current_theme = theme
+        self._apply_popup_style()
+        self.update()
+
+    def showPopup(self):
+        self._configure_popup_container()
+        self._apply_popup_style()
+        self._popup_open = True
+        super().showPopup()
+
+        view = self.view()
+        container = view.window() if view is not None else None
+        if container is not None and container is not self.window():
+            hint_w = view.sizeHintForColumn(0) if self.count() > 0 else self.width()
+            target_w = max(self.width(), hint_w + 30)
+            row_h = 30
+            visible_rows = min(max(1, self.count()), self.maxVisibleItems() or 8)
+            target_h = max(container.height(), min(visible_rows * row_h + 12, 260))
+            container.resize(target_w, target_h)
+            view.resize(target_w, target_h)
+
+            anchor_below = self.mapToGlobal(QPoint(0, self.height() + 4))
+            anchor_above = self.mapToGlobal(QPoint(0, -target_h - 4))
+            screen = QGuiApplication.screenAt(anchor_below) or QGuiApplication.primaryScreen()
+            if screen is not None:
+                avail = screen.availableGeometry()
+                px = max(avail.left() + 6, min(anchor_below.x(), avail.right() - target_w - 6))
+                if anchor_below.y() + target_h <= avail.bottom() - 6:
+                    py = anchor_below.y()
+                else:
+                    py = max(avail.top() + 6, anchor_above.y())
+                container.move(px, py)
+
+            if is_offscreen_platform():
+                container.setWindowOpacity(1.0)
+            else:
+                if self._popup_fade_anim is not None:
+                    self._popup_fade_anim.stop()
+                container.setWindowOpacity(0.0)
+                fade = QPropertyAnimation(container, b"windowOpacity", self)
+                fade.setDuration(150)
+                fade.setEasingCurve(QEasingCurve.Type.OutCubic)
+                fade.setStartValue(0.0)
+                fade.setEndValue(1.0)
+                self._popup_fade_anim = fade
+                fade.start()
+
+        self.update()
+
+    def hidePopup(self):
+        self._popup_open = False
+        if self._popup_fade_anim is not None:
+            self._popup_fade_anim.stop()
+        super().hidePopup()
         self.update()
 
     def wheelEvent(self, event):
@@ -899,14 +1075,14 @@ class NoScrollComboBox(QComboBox):
 
         w = self.width()
         h = self.height()
-        arrow_x = w - 14
+        arrow_x = w - 13
         arrow_y = h / 2.0
 
-        is_hovered = self.underMouse()
+        is_hovered = self.underMouse() or self._popup_open
         if self.current_theme == "light":
             pen_color = QColor("#000000") if is_hovered else QColor("#111318")
         else:
-            pen_color = QColor("#ded7c4") if is_hovered else QColor("#78735f")
+            pen_color = QColor("#ded7c4") if is_hovered else QColor("#8e8874")
 
         pen = QPen(pen_color, 1.6)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
@@ -916,9 +1092,14 @@ class NoScrollComboBox(QComboBox):
         painter.setBrush(Qt.BrushStyle.NoBrush)
 
         path = QPainterPath()
-        path.moveTo(arrow_x - 3.5, arrow_y - 2)
-        path.lineTo(arrow_x, arrow_y + 2)
-        path.lineTo(arrow_x + 3.5, arrow_y - 2)
+        if self._popup_open:
+            path.moveTo(arrow_x - 3.5, arrow_y + 1.5)
+            path.lineTo(arrow_x, arrow_y - 2.0)
+            path.lineTo(arrow_x + 3.5, arrow_y + 1.5)
+        else:
+            path.moveTo(arrow_x - 3.5, arrow_y - 1.5)
+            path.lineTo(arrow_x, arrow_y + 2.0)
+            path.lineTo(arrow_x + 3.5, arrow_y - 1.5)
         painter.drawPath(path)
 
 
@@ -1085,7 +1266,7 @@ class ModernToggle(QWidget):
         painter.drawEllipse(QPointF(thumb_cx, thumb_cy), thumb_radius, thumb_radius)
 
 
-class SettingsFrame(QFrame):
+class SettingsFrame(QFrame, FocusSnapshotMixin):
     speak_requested = pyqtSignal(str)
     vision_state_changed = pyqtSignal(bool)
     fps_changed = pyqtSignal(int)
@@ -1097,10 +1278,7 @@ class SettingsFrame(QFrame):
         self.current_theme = "dark"
         self.border_phase = 0.0
         self.border_opacity = 0.0
-        self._transition_active = False
-        self._transition_opacity = 1.0
-        self._transition_pixmap = None
-        self._transition_hidden_children = []
+        self._init_focus_snapshot()
         self.border_anim = QVariantAnimation(self)
         self.border_anim.setDuration(350)
         self.border_anim.setEasingCurve(QEasingCurve.Type.InOutSine)
@@ -1421,7 +1599,7 @@ class SettingsFrame(QFrame):
         af_ctrl_row = QHBoxLayout()
         af_ctrl_row.setContentsMargins(0, 0, 0, 0)
         af_ctrl_row.setSpacing(6)
-        self.combo_portrait_category = QComboBox(add_fact_cell)
+        self.combo_portrait_category = NoScrollComboBox(add_fact_cell)
         self.combo_portrait_category.setObjectName("SettingCombo")
         self.combo_portrait_category.setFixedHeight(26)
         self.combo_portrait_category.setMinimumWidth(0)
@@ -3192,6 +3370,10 @@ class SettingsFrame(QFrame):
             self.gestures_toggle,
         ):
             tog.set_theme(self.current_theme)
+        for combo_attr in ("gender_combo", "combo_portrait_category", "theme_combo", "alarm_sound_combo"):
+            combo = getattr(self, combo_attr, None)
+            if combo is not None and hasattr(combo, "set_theme"):
+                combo.set_theme(self.current_theme)
         if hasattr(self, 'cards'):
             for card in self.cards:
                 card.set_theme(self.current_theme)
@@ -3497,81 +3679,16 @@ class SettingsFrame(QFrame):
         if self.layout() is not None:
             self.layout().activate()
 
-    def get_transition_opacity(self) -> float:
-        return float(getattr(self, "_transition_opacity", 1.0))
-
-    def set_transition_opacity(self, value: float):
-        clamped = max(0.0, min(1.0, float(value)))
-        if abs(clamped - float(getattr(self, "_transition_opacity", 1.0))) < 1e-4:
-            return
-        self._transition_opacity = clamped
-        self.update()
-
-    transitionOpacity = pyqtProperty(float, fget=get_transition_opacity, fset=set_transition_opacity)
-
-    def begin_focus_transition(self):
-        if getattr(self, "_transition_active", False) and getattr(self, "_transition_pixmap", None) is not None:
-            return
-        for child in getattr(self, "_transition_hidden_children", ()):
-            child.show()
-        self._transition_hidden_children = []
-        self._transition_active = False
-        self._transition_pixmap = None
-
-        self._prepare_focus_layout()
-
+    def _capture_focus_snapshot_state(self):
         prev_border = float(getattr(self, "border_opacity", 0.0))
         self.border_opacity = 0.0
-        w = max(1, self.width())
-        h = max(1, self.height())
-        dpr = float(self.devicePixelRatioF() or 1.0)
-        pm = QPixmap(max(1, int(round(w * dpr))), max(1, int(round(h * dpr))))
-        pm.setDevicePixelRatio(dpr)
-        pm.fill(Qt.GlobalColor.transparent)
-        was_updates = self.updatesEnabled()
-        if not was_updates:
-            self.setUpdatesEnabled(True)
-        self.render(pm)
-        if not was_updates:
-            self.setUpdatesEnabled(False)
-        self.border_opacity = prev_border
+        return prev_border
 
-        self._transition_pixmap = pm
-        self._transition_active = True
-        hidden_children = []
-        for child in self.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly):
-            if not child.isHidden():
-                child.hide()
-                hidden_children.append(child)
-        self._transition_hidden_children = hidden_children
-        self.update()
-
-    def end_focus_transition(self):
-        if not getattr(self, "_transition_active", False) and not getattr(self, "_transition_hidden_children", None):
-            self._transition_opacity = 1.0
-            self._transition_pixmap = None
-            return
-        was_updates = self.updatesEnabled()
-        self.setUpdatesEnabled(False)
-        try:
-            for child in getattr(self, "_transition_hidden_children", ()):
-                child.show()
-            self._transition_hidden_children = []
-            self._transition_active = False
-            self._transition_pixmap = None
-            self._transition_opacity = 1.0
-        finally:
-            self.setUpdatesEnabled(was_updates)
-        self.update()
+    def _restore_focus_snapshot_state(self, state):
+        self.border_opacity = float(state or 0.0)
 
     def paintEvent(self, event):
-        if getattr(self, "_transition_active", False) and getattr(self, "_transition_pixmap", None) is not None:
-            op = max(0.0, min(1.0, float(getattr(self, "_transition_opacity", 1.0))))
-            if op <= 0.001:
-                return
-            painter = QPainter(self)
-            painter.setOpacity(op)
-            painter.drawPixmap(0, 0, self._transition_pixmap)
+        if self._paint_focus_snapshot():
             return
 
         painter = QPainter(self)

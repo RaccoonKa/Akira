@@ -8,12 +8,14 @@ from PyQt6.QtCore import (
     QParallelAnimationGroup,
     QPoint,
     QPropertyAnimation,
+    Qt,
+    pyqtProperty,
 )
-from PyQt6.QtGui import QGuiApplication
+from PyQt6.QtGui import QGuiApplication, QPainter, QPixmap
 from PyQt6.QtWidgets import QGraphicsBlurEffect, QGraphicsOpacityEffect, QWidget
 
-FOCUS_OPEN_DURATION_MS = 380
-FOCUS_CLOSE_DURATION_MS = 310
+FOCUS_OPEN_DURATION_MS = 650
+FOCUS_CLOSE_DURATION_MS = 380
 FOCUS_BLUR_MAX_RADIUS = 18.0
 FOCUS_Y_OFFSET_PX = 0
 
@@ -25,6 +27,106 @@ def is_offscreen_platform() -> bool:
         return QGuiApplication.platformName().strip().lower() == "offscreen"
     except Exception:
         return False
+
+
+class FocusSnapshotMixin:
+    """Shared HiDPI snapshot fade helper for child QWidget/QFrame panels animated via Focus."""
+
+    def _init_focus_snapshot(self) -> None:
+        self._transition_active = False
+        self._transition_opacity = 1.0
+        self._transition_pixmap: QPixmap | None = None
+        self._transition_hidden_children: list[QWidget] = []
+
+    def _prepare_focus_layout(self) -> None:
+        if hasattr(self, "layout") and self.layout() is not None:
+            self.layout().activate()
+
+    def _capture_focus_snapshot_state(self):
+        return None
+
+    def _restore_focus_snapshot_state(self, state) -> None:
+        return None
+
+    def get_transition_opacity(self) -> float:
+        return float(getattr(self, "_transition_opacity", 1.0))
+
+    def set_transition_opacity(self, value: float) -> None:
+        clamped = max(0.0, min(1.0, float(value)))
+        if abs(clamped - float(getattr(self, "_transition_opacity", 1.0))) < 1e-4:
+            return
+        self._transition_opacity = clamped
+        self.update()
+
+    transitionOpacity = pyqtProperty(float, fget=get_transition_opacity, fset=set_transition_opacity)
+
+    def begin_focus_transition(self) -> None:
+        if getattr(self, "_transition_active", False) and getattr(self, "_transition_pixmap", None) is not None:
+            return
+        for child in getattr(self, "_transition_hidden_children", ()):
+            child.show()
+        self._transition_hidden_children = []
+        self._transition_active = False
+        self._transition_pixmap = None
+
+        self._prepare_focus_layout()
+
+        saved_state = self._capture_focus_snapshot_state()
+        w = max(1, self.width())
+        h = max(1, self.height())
+        dpr = float(self.devicePixelRatioF() or 1.0)
+        pm = QPixmap(max(1, int(round(w * dpr))), max(1, int(round(h * dpr))))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.GlobalColor.transparent)
+        was_updates = self.updatesEnabled()
+        if not was_updates:
+            self.setUpdatesEnabled(True)
+        self.render(pm)
+        if not was_updates:
+            self.setUpdatesEnabled(False)
+        self._restore_focus_snapshot_state(saved_state)
+
+        self._transition_pixmap = pm
+        self._transition_active = True
+        hidden_children: list[QWidget] = []
+        for child in self.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly):
+            if not child.isHidden():
+                child.hide()
+                hidden_children.append(child)
+        self._transition_hidden_children = hidden_children
+        self.update()
+
+    def end_focus_transition(self) -> None:
+        if not getattr(self, "_transition_active", False) and not getattr(self, "_transition_hidden_children", None):
+            self._transition_opacity = 1.0
+            self._transition_pixmap = None
+            return
+        was_updates = self.updatesEnabled()
+        self.setUpdatesEnabled(False)
+        try:
+            for child in getattr(self, "_transition_hidden_children", ()):
+                child.show()
+            self._transition_hidden_children = []
+            self._transition_active = False
+            self._transition_pixmap = None
+            self._transition_opacity = 1.0
+        finally:
+            self.setUpdatesEnabled(was_updates)
+        self.update()
+
+    def _paint_focus_snapshot(self) -> bool:
+        if not getattr(self, "_transition_active", False):
+            return False
+        pm = getattr(self, "_transition_pixmap", None)
+        if pm is None:
+            return False
+        op = max(0.0, min(1.0, float(getattr(self, "_transition_opacity", 1.0))))
+        if op <= 0.001:
+            return True
+        painter = QPainter(self)
+        painter.setOpacity(op)
+        painter.drawPixmap(0, 0, pm)
+        return True
 
 
 class FocusWindowAnimator(QObject):
@@ -40,6 +142,8 @@ class FocusWindowAnimator(QObject):
         y_offset_px: int = FOCUS_Y_OFFSET_PX,
         use_opacity_effect: bool = False,
         opacity_property: bytes | None = None,
+        open_easing: QEasingCurve.Type = QEasingCurve.Type.InOutCubic,
+        close_easing: QEasingCurve.Type = QEasingCurve.Type.InCubic,
         instant_on_offscreen: bool = True,
         parent: QObject | None = None,
     ):
@@ -53,6 +157,8 @@ class FocusWindowAnimator(QObject):
         self._opacity_property = bytes(opacity_property) if opacity_property else None
         self._opacity_prop_name = self._opacity_property.decode("ascii") if self._opacity_property else None
         self._use_opacity_effect = False if self._opacity_property else bool(use_opacity_effect)
+        self._open_easing = open_easing
+        self._close_easing = close_easing
         self._instant_on_offscreen = bool(instant_on_offscreen)
 
         self._active_anim: QAbstractAnimation | None = None
@@ -234,21 +340,21 @@ class FocusWindowAnimator(QObject):
         if include_pos and start_pos is not None and end_pos is not None:
             anim_pos = QPropertyAnimation(self._window, b"pos")
             anim_pos.setDuration(duration)
-            anim_pos.setEasingCurve(QEasingCurve.Type.OutCubic)
+            anim_pos.setEasingCurve(self._open_easing)
             anim_pos.setStartValue(QPoint(start_pos))
             anim_pos.setEndValue(QPoint(end_pos))
             animations.append(anim_pos)
 
         if include_opacity:
             animations.append(
-                self._create_opacity_animation(op_start, 1.0, duration, QEasingCurve.Type.OutCubic)
+                self._create_opacity_animation(op_start, 1.0, duration, self._open_easing)
             )
 
         blur_effect = self._ensure_blur_effect(current_blur)
         if blur_effect is not None:
             anim_blur = QPropertyAnimation(blur_effect, b"blurRadius")
             anim_blur.setDuration(duration)
-            anim_blur.setEasingCurve(QEasingCurve.Type.OutCubic)
+            anim_blur.setEasingCurve(self._open_easing)
             anim_blur.setStartValue(current_blur)
             anim_blur.setEndValue(0.0)
             animations.append(anim_blur)
@@ -305,21 +411,21 @@ class FocusWindowAnimator(QObject):
         if include_pos and start_pos is not None and end_pos is not None:
             anim_pos = QPropertyAnimation(self._window, b"pos")
             anim_pos.setDuration(duration)
-            anim_pos.setEasingCurve(QEasingCurve.Type.InCubic)
+            anim_pos.setEasingCurve(self._close_easing)
             anim_pos.setStartValue(QPoint(start_pos))
             anim_pos.setEndValue(QPoint(end_pos))
             animations.append(anim_pos)
 
         if include_opacity:
             animations.append(
-                self._create_opacity_animation(op_start, 0.0, duration, QEasingCurve.Type.InCubic)
+                self._create_opacity_animation(op_start, 0.0, duration, self._close_easing)
             )
 
         blur_effect = self._ensure_blur_effect(current_blur)
         if blur_effect is not None:
             anim_blur = QPropertyAnimation(blur_effect, b"blurRadius")
             anim_blur.setDuration(duration)
-            anim_blur.setEasingCurve(QEasingCurve.Type.InCubic)
+            anim_blur.setEasingCurve(self._close_easing)
             anim_blur.setStartValue(current_blur)
             anim_blur.setEndValue(self._max_blur_radius)
             animations.append(anim_blur)

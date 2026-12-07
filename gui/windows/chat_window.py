@@ -52,7 +52,7 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import (
     Qt, QPoint, QRect, QRectF, QTimer, QPropertyAnimation, QVariantAnimation,
-    QEasingCurve, QParallelAnimationGroup, QThread, pyqtSignal, QEvent,
+    QEasingCurve, QThread, pyqtSignal, QEvent,
     QPointF, QAbstractNativeEventFilter, QCoreApplication, QUrl
 )
 try:
@@ -897,6 +897,7 @@ class MainWindow(QWidget):
             self.opening_anim = animator.animate_open(
                 start_pos=anim_start,
                 end_pos=QPoint(x, y),
+                start_opacity=0.0 if was_hidden_or_min else None,
                 include_pos=True,
                 include_opacity=has_blur_target,
                 on_finished=_on_opened,

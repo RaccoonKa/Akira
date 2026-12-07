@@ -78,14 +78,18 @@ class SystemTray(QSystemTrayIcon):
                 target.activateWindow()
             return
 
-        if hasattr(self.window, "setWindowOpacity") and not hasattr(self.window, "show_animated"):
-            self.window.setWindowOpacity(1.0)
-        self.window.setWindowState((self.window.windowState() & ~Qt.WindowState.WindowMinimized) | Qt.WindowState.WindowActive)
+        if not hasattr(self.window, "show_animated"):
+            if hasattr(self.window, "setWindowOpacity"):
+                self.window.setWindowOpacity(1.0)
+            self.window.setWindowState((self.window.windowState() & ~Qt.WindowState.WindowMinimized) | Qt.WindowState.WindowActive)
+            self.window.showNormal()
         if hasattr(self.window, "bring_to_front"):
-            self.window.showNormal()
             self.window.bring_to_front()
-        else:
+        elif hasattr(self.window, "show_animated"):
             self.window.showNormal()
+            self.window.raise_()
+            self.window.activateWindow()
+        else:
             self.window.raise_()
             self.window.activateWindow()
 

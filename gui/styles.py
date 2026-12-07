@@ -219,15 +219,19 @@ QLineEdit#SettingInput:focus {
 }
 
 QComboBox#SettingCombo {
-    background-color: rgba(7, 7, 5, 0.90);
+    background-color: rgba(18, 18, 15, 0.92);
     color: #ded7c4;
-    border: 1px solid #78735f;
-    border-radius: 6px;
-    padding: 4px 28px 4px 10px;
+    border: 1px solid rgba(158, 151, 128, 0.45);
+    border-radius: 8px;
+    padding: 4px 26px 4px 10px;
     font-size: 11px;
 }
+QComboBox#SettingCombo:hover {
+    border: 1px solid rgba(222, 215, 196, 0.68);
+    background-color: rgba(28, 27, 22, 0.96);
+}
 QComboBox#SettingCombo:focus {
-    border: 1px solid #9e9780;
+    border: 1px solid #ded7c4;
 }
 QComboBox#SettingCombo::drop-down {
     border: none;
@@ -242,12 +246,13 @@ QComboBox#SettingCombo::down-arrow {
     background: transparent;
 }
 QComboBox QAbstractItemView {
-    background-color: #0c0b08;
+    background-color: rgba(15, 16, 19, 248);
     color: #ded7c4;
-    selection-background-color: #2b2820;
+    selection-background-color: rgba(222, 215, 196, 0.22);
     selection-color: #ffffff;
-    border: 1px solid #78735f;
-    border-radius: 6px;
+    border: 1px solid rgba(120, 115, 95, 130);
+    border-radius: 10px;
+    padding: 4px;
     outline: none;
 }
 
@@ -1091,15 +1096,19 @@ QLineEdit#SettingInput:focus {
 }
 
 QComboBox#SettingCombo {
-    background-color: #ffffff;
+    background-color: rgba(255, 255, 255, 0.96);
     color: #111318;
-    border: 1.5px solid #111318;
-    border-radius: 6px;
-    padding: 4px 28px 4px 10px;
+    border: 1px solid rgba(17, 19, 24, 0.28);
+    border-radius: 8px;
+    padding: 4px 26px 4px 10px;
     font-size: 11px;
 }
+QComboBox#SettingCombo:hover {
+    border: 1px solid rgba(17, 19, 24, 0.65);
+    background-color: #ffffff;
+}
 QComboBox#SettingCombo:focus {
-    border: 2px solid #000000;
+    border: 1.5px solid #111318;
 }
 QComboBox#SettingCombo::drop-down {
     border: none;
@@ -1114,12 +1123,13 @@ QComboBox#SettingCombo::down-arrow {
     background: transparent;
 }
 QComboBox QAbstractItemView {
-    background-color: #ffffff;
+    background-color: rgba(246, 249, 253, 250);
     color: #111318;
-    selection-background-color: #e2e8f0;
+    selection-background-color: rgba(17, 19, 24, 0.16);
     selection-color: #000000;
-    border: 1.5px solid #111318;
-    border-radius: 6px;
+    border: 1px solid rgba(17, 19, 24, 90);
+    border-radius: 10px;
+    padding: 4px;
     outline: none;
 }
 

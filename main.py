@@ -517,6 +517,11 @@ def main():
     else:
         apply_native_linux_icon(int(window.winId()), ico_path)
 
+    window.init_tray(app)
+    window.register_hotkeys()
+
+    app.aboutToQuit.connect(window.shutdown)
+
     window.show()
     window.bring_to_front()
     if sys.platform == "win32":
@@ -526,11 +531,6 @@ def main():
             apply_native_windows_icon(int(window.mini_window.winId()), ico_path)
     else:
         apply_native_linux_icon(int(window.winId()), ico_path)
-
-    window.init_tray(app)
-    window.register_hotkeys()
-
-    app.aboutToQuit.connect(window.shutdown)
 
     sys.exit(app.exec())
 

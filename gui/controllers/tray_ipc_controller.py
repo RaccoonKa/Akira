@@ -204,7 +204,7 @@ class TrayIpcController(QObject):
         if (
             not win.isVisible()
             or win.isMinimized()
-            or (sys.platform != "win32" and win.windowOpacity() < 0.99)
+            or win.windowOpacity() < 0.99
         ):
             win.setWindowState(
                 (win.windowState() & ~Qt.WindowState.WindowMinimized) | Qt.WindowState.WindowActive

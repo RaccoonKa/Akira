@@ -480,8 +480,10 @@ class TestStage14StudioMediaScrollProactiveSync(unittest.TestCase):
                 self.assertEqual(len(sync_calls), 2)
 
     def test_07_studio_history_drawer_slow_smooth_slide_and_opacity(self):
-        from PyQt6.QtCore import QEasingCurve
+        from PyQt6.QtCore import QParallelAnimationGroup
+        from PyQt6.QtWidgets import QGraphicsBlurEffect, QGraphicsOpacityEffect
         from core.database import chat_db as cdb
+        from gui.controllers import focus_animator as fa_mod
         from gui.windows import studio_frame as sf_mod
 
         with tempfile.TemporaryDirectory(prefix="akira_drawer_anim_") as tmp, \
@@ -491,32 +493,45 @@ class TestStage14StudioMediaScrollProactiveSync(unittest.TestCase):
             class _FakeMain:
                 command_parser = None
 
-            with patch("gui.windows.studio_frame.studio_db", test_db):
+            with patch("gui.windows.studio_frame.studio_db", test_db), \
+                    patch.object(fa_mod, "is_offscreen_platform", return_value=False):
                 frame = sf_mod.StudioFrame(main_window=_FakeMain())
                 try:
                     frame.resize(498, 556)
                     self.assertIsNone(frame.drawer.graphicsEffect())
                     frame.open_drawer()
-                    self.assertEqual(frame.drawer_anim.duration(), 520)
-                    self.assertEqual(frame.drawer_anim.easingCurve().type(), QEasingCurve.Type.InOutSine)
-                    self.assertEqual(frame.drawer.width(), frame.DRAWER_TARGET_WIDTH)
-                    self.app.processEvents()
-                    frame._on_drawer_step(0.5)
-                    self.assertEqual(frame.drawer.width(), frame.DRAWER_TARGET_WIDTH)
-                    self.assertGreater(frame.drawer.x(), -frame.DRAWER_TARGET_WIDTH)
-                    self.assertLess(frame.drawer.x(), 8)
-
-                    frame._on_drawer_step(1.0)
-                    frame._on_drawer_finished()
                     self.assertEqual(frame.drawer.x(), 8)
+                    self.assertEqual(frame.drawer.width(), frame.DRAWER_TARGET_WIDTH)
+                    self.assertIsInstance(frame.drawer_anim, QParallelAnimationGroup)
+                    self.assertIsInstance(frame.drawer.graphicsEffect(), QGraphicsBlurEffect)
+                    self.assertNotIsInstance(frame.drawer.graphicsEffect(), QGraphicsOpacityEffect)
+                    self.assertEqual(
+                        frame.drawer.graphicsEffect().blurHints(),
+                        QGraphicsBlurEffect.BlurHint.PerformanceHint,
+                    )
+
+                    frame.drawer_anim.setCurrentTime(120)
+                    self.app.processEvents()
+                    self.assertEqual(frame.drawer.x(), 8)
+                    self.assertEqual(frame.drawer.width(), frame.DRAWER_TARGET_WIDTH)
+
+                    frame.drawer_anim.stop()
+                    frame.drawer_anim.finished.emit()
+                    self.app.processEvents()
+                    self.assertEqual(frame.drawer.x(), 8)
+                    self.assertIsNone(frame.drawer.graphicsEffect())
+                    self.assertFalse(frame.drawer._transition_active)
 
                     frame.close_drawer()
-                    self.assertEqual(frame.drawer_anim.duration(), 460)
-                    self.assertEqual(frame.drawer_anim.easingCurve().type(), QEasingCurve.Type.InOutSine)
-                    frame._on_drawer_step(0.0)
-                    frame._on_drawer_finished()
+                    self.assertIsInstance(frame.drawer_anim, QParallelAnimationGroup)
+                    self.assertIsInstance(frame.drawer.graphicsEffect(), QGraphicsBlurEffect)
+                    frame.drawer_anim.stop()
+                    frame.drawer_anim.finished.emit()
+                    self.app.processEvents()
                     self.assertTrue(frame.drawer.isHidden())
+                    self.assertIsNone(frame.drawer.graphicsEffect())
                 finally:
+                    frame._get_drawer_animator().stop_active()
                     frame.anim_timer.stop()
                     frame.close()
 
