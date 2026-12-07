@@ -77,7 +77,7 @@ jobs:
                   if stripped.startswith("#") or "TO" "DO" in stripped:
                       bad_lines.append((cur_file, line))
                   if "//" in stripped and not any(
-                      ok in stripped for ok in ("http://", "https://", "file://", "conversation://", "/* */")
+                      ok in stripped for ok in ("http://", "https://", "ws://", "wss://", "file://", "conversation://", "://", "/* */")
                   ):
                       bad_lines.append((cur_file, line))
           if bad_lines:

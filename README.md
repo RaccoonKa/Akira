@@ -9,7 +9,7 @@
   <img src="https://img.shields.io/badge/ONNX-CUDA%20%2B%20DirectML-67e8f9?style=for-the-badge&logo=onnx&logoColor=white&labelColor=181c29" alt="ONNX Runtime"/>
   <img src="https://img.shields.io/badge/TTS-Piper%20INT8-a78bfa?style=for-the-badge&labelColor=181c29" alt="Piper TTS"/>
   <img src="https://img.shields.io/badge/OS-Windows%20%7C%20Linux%20Mint-f43f5e?style=for-the-badge&logo=linux&logoColor=white&labelColor=181c29" alt="OS"/>
-  <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/"><img src="https://img.shields.io/badge/LICENSE-CC%20BY--NC--ND%204.0-94a3b8?style=for-the-badge&labelColor=181c29" alt="License"/></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/LICENSE-MIT-94a3b8?style=for-the-badge&labelColor=181c29" alt="License MIT"/></a>
 </p>
 
 <p align="center">
@@ -223,10 +223,10 @@
 </details>
 
 > [!NOTE]
-> **Full Documentation (Edition 6.0 / v6.0.0):** Read [`documentation/Akira_Documentation.pdf`](documentation/Akira_Documentation.pdf) or edit [`documentation/Akira_Documentation.docx`](documentation/Akira_Documentation.docx) (complete manual covering architecture, Memory v3, IDE Bridge, ModelResolver, Ambient Chatter, Telegram Cloud Sync, Linux/Windows setup, and troubleshooting; Markdown source in [`docs/Akira_Documentation.md`](docs/Akira_Documentation.md)).
+> **Open-Core Architecture &amp; Private Layer:** This repository contains the open-source MIT core (`core/`, `services/`, `gui/`, `audio/`, `tests/`) together with neutral templates ([`assets/akira_manifesto.template.md`](assets/akira_manifesto.template.md), [`personal_data/configs/config.template.json`](personal_data/configs/config.template.json)). Local ONNX weights (`optimized_models/`), custom voice/laughter assets, and private persona prompts are excluded from Git and can be supplied locally via `personal_data/private/` or synced from a self-hosted `akira-hub` server (`AKIRA_HUB_URL` + `AKIRA_HUB_TOKEN`).
 
 ---
 
 <p align="center">
-  <b>📄 License:</b> <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a> (Attribution-NonCommercial-NoDerivatives 4.0 International) • Crafted by <b>Svetozar (RaccoonKa)</b>
+  <b>📄 License:</b> <a href="LICENSE">MIT License</a> • Crafted by <b>Svetozar (RaccoonKa)</b>
 </p>
