@@ -273,6 +273,204 @@ class TestStage11UnifiedMemorySync(unittest.TestCase):
             tg_mod.outgoing_queue = orig_queue
             loop.close()
 
+    def test_06_remote_portrait_ops_applied_before_snapshot_and_acked(self):
+        import threading
+        from core.nlp.generative.llm_provider import LLMProvider
+        from core.nlp.generative.memory import MemoryManager
+        from services.telegram import telegram_bot as tg_mod
+
+        with tempfile.TemporaryDirectory(prefix="akira_portrait_ops_sync_") as tmp:
+            sync_file = Path(tmp) / "telegram_sync_state.json"
+            sync_file.write_text(json.dumps({"last_pulled_cloud_id": 10}), encoding="utf-8")
+            back_sync_calls = []
+
+            with patch("core.nlp.generative.memory.get_user_data_path", side_effect=lambda *p: str(Path(tmp).joinpath(*p))), \
+                    patch("core.nlp.generative.memory._notify_telegram_memory_sync", side_effect=lambda: back_sync_calls.append("sync")):
+                mem = MemoryManager()
+                mem.add_fact("Работает на Ubuntu", category="tech_and_projects", push_sync=False)
+                mem.add_fact("Пьёт американо", category="preferences_and_style", push_sync=False)
+                extracted_calls = []
+                mem.extract_facts_async = lambda client, mid, u, a: extracted_calls.append((u, a))
+
+                llm = LLMProvider.__new__(LLMProvider)
+                llm.max_history = 20
+                llm.history = []
+                llm.compact_history = []
+                llm.max_compact_history = 14
+                llm._history_lock = threading.RLock()
+                llm.memory = mem
+                llm.routerai_client = object()
+                llm.giga_client = None
+                llm.giga_model_name = "GigaChat"
+                llm.get_key_status = lambda: (False, True)
+                llm._init_routerai = lambda: (True, "")
+
+                class _Parser:
+                    pass
+
+                parser = _Parser()
+                parser.llm = llm
+
+                sent = []
+
+                class _FakeWS:
+                    closed = False
+
+                    async def send(self, raw_msg: str):
+                        sent.append(json.loads(raw_msg))
+
+                loop = asyncio.new_event_loop()
+                bot = tg_mod.TelegramBotThread.__new__(tg_mod.TelegramBotThread)
+                bot.ws = _FakeWS()
+                bot.loop = loop
+
+                orig_client = tg_mod.active_ws_client
+                orig_queue = tg_mod.outgoing_queue
+                tg_mod.active_ws_client = bot
+                tg_mod.outgoing_queue = asyncio.Queue()
+                tg_mod._initial_pull_completed = False
+                tg_mod._last_snapshot_push_ts = 0.0
+
+                async def _drain():
+                    while not tg_mod.outgoing_queue.empty():
+                        sent.append(json.loads(tg_mod.outgoing_queue.get_nowait()))
+
+                try:
+                    with patch.object(tg_mod, "SYNC_STATE_PATH", sync_file), \
+                            patch.object(tg_mod, "get_command_parser", return_value=parser), \
+                            patch.object(tg_mod, "_get_existing_parser", return_value=parser):
+                        loop.run_until_complete(bot._handle_server_message({
+                            "action": "cloud_history_pulled",
+                            "messages": [
+                                {"id": 15, "role": "user", "content": "Я перешёл на Mint и перестал пить американо", "created_at": 300.0},
+                                {"id": 16, "role": "assistant", "content": "Запомнила!", "created_at": 301.0},
+                            ],
+                            "portrait_ops": [
+                                {"id": 1, "op": "update", "category": "tech_and_projects", "text": "Работает на Linux Mint", "old_text": "Работает на Ubuntu"},
+                                {"id": 2, "op": "remove", "category": "preferences_and_style", "text": "", "old_text": "Пьёт американо"},
+                                {"id": 3, "op": "add", "category": "preferences_and_style", "text": "Пьёт матчу", "old_text": ""},
+                            ],
+                        }))
+                        loop.run_until_complete(_drain())
+
+                        self.assertEqual(back_sync_calls, [])
+                        self.assertEqual(extracted_calls, [])
+                        self.assertEqual([m["action"] for m in sent], ["ack_cloud_history", "push_context_snapshot"])
+                        self.assertEqual(sent[0]["max_id"], 16)
+                        self.assertEqual(sent[0]["max_portrait_op_id"], 3)
+
+                        pushed_summary = sent[1]["memory_summary"]
+                        self.assertIn("Работает на Linux Mint", pushed_summary)
+                        self.assertIn("Пьёт матчу", pushed_summary)
+                        self.assertNotIn("Ubuntu", pushed_summary)
+                        self.assertNotIn("американо", pushed_summary)
+
+                        sent.clear()
+                        loop.run_until_complete(bot._handle_server_message({
+                            "action": "cloud_history_pulled",
+                            "messages": [],
+                            "portrait_ops": [
+                                {"id": 3, "op": "add", "category": "preferences_and_style", "text": "Дубль старой ops", "old_text": ""},
+                                {"id": 4, "op": "add", "category": "identity", "text": "Зовут Свят", "old_text": ""},
+                            ],
+                        }))
+                        loop.run_until_complete(_drain())
+
+                        self.assertEqual([m["action"] for m in sent], ["ack_cloud_history", "push_context_snapshot"])
+                        self.assertEqual(sent[0]["max_id"], 16)
+                        self.assertEqual(sent[0]["max_portrait_op_id"], 4)
+                        self.assertIn("Зовут Свят", sent[1]["memory_summary"])
+                        self.assertNotIn("Дубль старой ops", sent[1]["memory_summary"])
+
+                        saved_state = json.loads(sync_file.read_text(encoding="utf-8"))
+                        self.assertEqual(saved_state["last_pulled_cloud_id"], 16)
+                        self.assertEqual(saved_state["last_pulled_portrait_op_id"], 4)
+                finally:
+                    tg_mod.active_ws_client = orig_client
+                    tg_mod.outgoing_queue = orig_queue
+                    loop.close()
+
+    def test_07_fallback_extract_facts_async_when_portrait_ops_empty(self):
+        import threading
+        from core.nlp.generative.llm_provider import LLMProvider
+        from core.nlp.generative.memory import MemoryManager
+        from services.telegram import telegram_bot as tg_mod
+
+        with tempfile.TemporaryDirectory(prefix="akira_portrait_fallback_") as tmp:
+            sync_file = Path(tmp) / "telegram_sync_state.json"
+            sync_file.write_text(json.dumps({"last_pulled_cloud_id": 20, "last_pulled_portrait_op_id": 5}), encoding="utf-8")
+
+            with patch("core.nlp.generative.memory.get_user_data_path", side_effect=lambda *p: str(Path(tmp).joinpath(*p))):
+                mem = MemoryManager()
+                extracted_calls = []
+                mem.extract_facts_async = lambda client, mid, u, a: extracted_calls.append((u, a))
+
+                llm = LLMProvider.__new__(LLMProvider)
+                llm.max_history = 20
+                llm.history = []
+                llm.compact_history = []
+                llm.max_compact_history = 14
+                llm._history_lock = threading.RLock()
+                llm.memory = mem
+                llm.routerai_client = object()
+                llm.giga_client = None
+                llm.giga_model_name = "GigaChat"
+                llm.get_key_status = lambda: (False, True)
+                llm._init_routerai = lambda: (True, "")
+
+                class _Parser:
+                    pass
+
+                parser = _Parser()
+                parser.llm = llm
+
+                sent = []
+
+                class _FakeWS:
+                    closed = False
+
+                    async def send(self, raw_msg: str):
+                        sent.append(json.loads(raw_msg))
+
+                loop = asyncio.new_event_loop()
+                bot = tg_mod.TelegramBotThread.__new__(tg_mod.TelegramBotThread)
+                bot.ws = _FakeWS()
+                bot.loop = loop
+
+                orig_client = tg_mod.active_ws_client
+                orig_queue = tg_mod.outgoing_queue
+                tg_mod.active_ws_client = bot
+                tg_mod.outgoing_queue = asyncio.Queue()
+                tg_mod._initial_pull_completed = False
+                tg_mod._last_snapshot_push_ts = 0.0
+
+                async def _drain():
+                    while not tg_mod.outgoing_queue.empty():
+                        sent.append(json.loads(tg_mod.outgoing_queue.get_nowait()))
+
+                try:
+                    with patch.object(tg_mod, "SYNC_STATE_PATH", sync_file), \
+                            patch.object(tg_mod, "get_command_parser", return_value=parser), \
+                            patch.object(tg_mod, "_get_existing_parser", return_value=parser):
+                        loop.run_until_complete(bot._handle_server_message({
+                            "action": "cloud_history_pulled",
+                            "messages": [
+                                {"id": 21, "role": "user", "content": "Я купил новую видеокарту RTX 5080", "created_at": 400.0},
+                                {"id": 22, "role": "assistant", "content": "Крутой апгрейд!", "created_at": 401.0},
+                            ],
+                            "portrait_ops": [],
+                        }))
+                        loop.run_until_complete(_drain())
+
+                        self.assertEqual(extracted_calls, [("Я купил новую видеокарту RTX 5080", "Крутой апгрейд!")])
+                        self.assertEqual([m["action"] for m in sent], ["ack_cloud_history", "push_context_snapshot"])
+                        self.assertEqual(sent[0]["max_id"], 22)
+                        self.assertEqual(sent[0]["max_portrait_op_id"], 5)
+                finally:
+                    tg_mod.active_ws_client = orig_client
+                    tg_mod.outgoing_queue = orig_queue
+                    loop.close()
+
 
 if __name__ == "__main__":
     unittest.main()

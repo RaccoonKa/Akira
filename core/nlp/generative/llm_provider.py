@@ -953,7 +953,12 @@ class LLMProvider:
             logger.debug("Cloud timestamp parse failed for %r: %s", text, exc)
             return 0.0
 
-    def merge_cloud_history(self, cloud_messages: list[dict], max_turns: int = 14) -> int:
+    def merge_cloud_history(
+        self,
+        cloud_messages: list[dict],
+        max_turns: int = 14,
+        extract_facts: bool = True,
+    ) -> int:
         valid = []
         for msg in (cloud_messages or []):
             if not isinstance(msg, dict):
@@ -1002,7 +1007,7 @@ class LLMProvider:
             if len(self.compact_history) > limit:
                 self.compact_history = self.compact_history[-limit:]
 
-        if pairs_for_memory:
+        if extract_facts and pairs_for_memory:
             client, model_id = self._get_memory_extraction_target()
             if client is not None:
                 for u_txt, a_txt in pairs_for_memory:

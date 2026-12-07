@@ -211,6 +211,88 @@ class TestStage12UserPortraitMemory(unittest.TestCase):
                     host.deleteLater()
                     app.processEvents()
 
+    def test_06_apply_remote_portrait_ops_without_back_sync_and_thread_safe(self):
+        import threading
+        from core.nlp.generative.memory import MAX_ITEMS_PER_CATEGORY, MemoryManager
+
+        with tempfile.TemporaryDirectory(prefix="akira_mem_remote_ops_") as tmp:
+            sync_calls = []
+            with patch("core.nlp.generative.memory.get_user_data_path", side_effect=lambda *p: str(Path(tmp).joinpath(*p))), \
+                    patch("core.nlp.generative.memory._notify_telegram_memory_sync", side_effect=lambda: sync_calls.append("sync")):
+                mm = MemoryManager()
+                mm.add_fact("Работает на Windows 10", category="tech_and_projects", push_sync=False)
+                mm.add_fact("Пьёт зелёный чай", category="preferences_and_style", push_sync=False)
+                mm.set_portrait_summary("Работает на Windows 10. Пьёт зелёный чай.", push_sync=False)
+
+                applied = mm.apply_remote_portrait_ops([
+                    {
+                        "id": 3,
+                        "op": "remove",
+                        "category": "preferences_and_style",
+                        "text": "",
+                        "old_text": "Пьёт зелёный чай",
+                    },
+                    {
+                        "id": 1,
+                        "op": "add",
+                        "category": "IDENTITY",
+                        "text": "живёт в Калининграде",
+                        "old_text": "",
+                    },
+                    {
+                        "id": 2,
+                        "op": "update",
+                        "category": "tech_and_projects",
+                        "text": "Перешёл на Linux Mint Cinnamon",
+                        "old_text": "Работает на Windows 10",
+                    },
+                    {
+                        "id": 4,
+                        "op": "add",
+                        "category": "identity",
+                        "text": "Живёт в Калининграде",
+                        "old_text": "",
+                    },
+                ])
+
+                self.assertEqual(applied, 3)
+                self.assertEqual(sync_calls, [])
+
+                snap = mm.get_portrait_snapshot()
+                self.assertIn("Живёт в Калининграде", snap["categories"]["identity"])
+                self.assertEqual(len(snap["categories"]["identity"]), 1)
+                self.assertIn("Перешёл на Linux Mint Cinnamon", snap["categories"]["tech_and_projects"])
+                self.assertNotIn("Работает на Windows 10", snap["categories"]["tech_and_projects"])
+                self.assertNotIn("Пьёт зелёный чай", snap["categories"]["preferences_and_style"])
+                self.assertNotIn("Windows 10", snap["portrait_summary"])
+                self.assertNotIn("зелёный чай", snap["portrait_summary"])
+
+                reloaded = MemoryManager()
+                self.assertEqual(reloaded.get_portrait_snapshot()["categories"], snap["categories"])
+
+                def _worker(idx: int):
+                    ops = [
+                        {
+                            "id": 100 + idx * 10 + j,
+                            "op": "add",
+                            "category": "goals_and_context",
+                            "text": f"Цель потока {idx}-{j}",
+                            "old_text": "",
+                        }
+                        for j in range(6)
+                    ]
+                    mm.apply_remote_portrait_ops(ops)
+
+                threads = [threading.Thread(target=_worker, args=(i,)) for i in range(4)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join(timeout=5.0)
+
+                self.assertEqual(sync_calls, [])
+                final_snap = mm.get_portrait_snapshot()
+                self.assertLessEqual(len(final_snap["categories"]["goals_and_context"]), MAX_ITEMS_PER_CATEGORY)
+
 
 if __name__ == "__main__":
     unittest.main()

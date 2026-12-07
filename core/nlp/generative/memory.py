@@ -794,6 +794,75 @@ class MemoryManager:
     def _apply_portrait_action(self, parsed: dict) -> bool:
         return self._apply_extraction_result(parsed)
 
+    def apply_remote_portrait_ops(self, ops: list[dict]) -> int:
+        if not isinstance(ops, (list, tuple)) or not ops:
+            return 0
+
+        indexed_ops: list[tuple[int, int, int, dict]] = []
+        for idx, raw_op in enumerate(ops):
+            if not isinstance(raw_op, dict):
+                continue
+            raw_id = raw_op.get("id")
+            if raw_id is None:
+                indexed_ops.append((1, 0, idx, raw_op))
+            else:
+                try:
+                    num_id = int(raw_id)
+                except (TypeError, ValueError):
+                    num_id = 0
+                indexed_ops.append((0, num_id, idx, raw_op))
+
+        if not indexed_ops:
+            return 0
+
+        indexed_ops.sort(key=lambda item: (item[0], item[1], item[2]))
+
+        applied_count = 0
+        with self.lock:
+            if not hasattr(self, "_categories") or not isinstance(self._categories, dict):
+                self._categories = _empty_categories()
+            if not hasattr(self, "_portrait_summary"):
+                self._portrait_summary = ""
+            if not hasattr(self, "_open_loops"):
+                self._open_loops = []
+            if not hasattr(self, "_chronicle"):
+                self._chronicle = []
+
+            saw_remove = False
+            saw_stale_summary = False
+            for _, _, _, raw_op in indexed_ops:
+                action = str(raw_op.get("op") or raw_op.get("action") or "NONE").strip().upper()
+                old_text_raw = raw_op.get("old_text")
+                if old_text_raw is None:
+                    old_text_raw = raw_op.get("old_item")
+                new_text_raw = raw_op.get("text")
+                if new_text_raw is None:
+                    new_text_raw = raw_op.get("new_item")
+
+                normalized_op = {
+                    "action": action,
+                    "category": raw_op.get("category") or "",
+                    "old_item": str(old_text_raw or "").strip(),
+                    "new_item": str(new_text_raw or "").strip(),
+                }
+                op_changed, op_action = self._apply_single_portrait_op_unlocked(normalized_op)
+                if op_changed:
+                    applied_count += 1
+                    if op_action == "REMOVE":
+                        saw_remove = True
+                    elif op_action == "UPDATE" and normalized_op["old_item"] and self._portrait_summary:
+                        old_norm = _normalize_item(normalized_op["old_item"])
+                        if old_norm and old_norm.lower() in self._portrait_summary.lower():
+                            saw_stale_summary = True
+
+            if applied_count > 0:
+                self._enforce_limits_unlocked()
+                if not self._portrait_summary or saw_remove or saw_stale_summary:
+                    self._portrait_summary = self._build_fallback_summary_unlocked()
+                self._save_portrait_unlocked()
+
+        return applied_count
+
     def get_memory_context(self) -> str:
         with self.lock:
             now = time.time()

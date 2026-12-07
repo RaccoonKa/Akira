@@ -1021,11 +1021,16 @@ class MainWindow(QWidget):
         if hasattr(self, "settings_panel") and hasattr(self.settings_panel, "update_ide_bridge_status_ui"):
             self.settings_panel.update_ide_bridge_status_ui()
 
+    def _on_remote_portrait_synced(self):
+        if hasattr(self, "settings_panel") and hasattr(self.settings_panel, "refresh_portrait_ui"):
+            self.settings_panel.refresh_portrait_ui(reload_disk=False)
+
     def _start_telegram_delayed(self):
         if getattr(self, "_is_shutting_down", False):
             return
         if self.telegram_thread is None:
             self.telegram_thread = TelegramBotThread(parent=self)
+            self.telegram_thread.portrait_synced.connect(self._on_remote_portrait_synced)
             self.telegram_thread.start()
 
     def _check_updates(self):

@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 import cv2
 import psutil
 import websockets
-from PyQt6.QtCore import QThread
+from PyQt6.QtCore import QThread, pyqtSignal
 
 from core.logger import get_logger
 
@@ -292,23 +292,36 @@ def _load_sync_state() -> dict:
                 data = json.load(f)
             if isinstance(data, dict):
                 val = int(data.get("last_pulled_cloud_id", 0) or 0)
+                op_val = int(data.get("last_pulled_portrait_op_id", 0) or 0)
                 if migrated_legacy:
-                    _save_sync_state(val)
+                    _save_sync_state(val, op_val)
                     try:
                         legacy_path.unlink()
                     except Exception as e:
                         logger.debug("Legacy sync state cleanup failed: %s", e)
-                return {"last_pulled_cloud_id": val}
+                return {"last_pulled_cloud_id": val, "last_pulled_portrait_op_id": op_val}
         except Exception as e:
             logger.warning("Failed to load sync state %s: %s", source_path, e)
-    return {"last_pulled_cloud_id": 0}
+    return {"last_pulled_cloud_id": 0, "last_pulled_portrait_op_id": 0}
 
 
-def _save_sync_state(last_pulled_cloud_id: int):
+def _save_sync_state(last_pulled_cloud_id: int, last_pulled_portrait_op_id: int | None = None):
     try:
+        if last_pulled_portrait_op_id is None:
+            op_val = int(_load_sync_state().get("last_pulled_portrait_op_id", 0) or 0)
+        else:
+            op_val = int(last_pulled_portrait_op_id)
         os.makedirs(SYNC_STATE_PATH.parent, exist_ok=True)
         with open(SYNC_STATE_PATH, "w", encoding="utf-8") as f:
-            json.dump({"last_pulled_cloud_id": int(last_pulled_cloud_id)}, f, ensure_ascii=False, indent=2)
+            json.dump(
+                {
+                    "last_pulled_cloud_id": int(last_pulled_cloud_id),
+                    "last_pulled_portrait_op_id": op_val,
+                },
+                f,
+                ensure_ascii=False,
+                indent=2,
+            )
     except Exception as e:
         logger.warning("Failed to save sync state %s: %s", SYNC_STATE_PATH, e)
 
@@ -600,6 +613,8 @@ class DownloadWatcher:
 
 
 class TelegramBotThread(QThread):
+    portrait_synced = pyqtSignal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
         global main_window_instance, active_ws_client
@@ -804,8 +819,11 @@ class TelegramBotThread(QThread):
 
         if action == "cloud_history_pulled":
             incoming = data.get("messages") or []
+            incoming_ops = data.get("portrait_ops") or []
             state = _load_sync_state()
             last_id = int(state.get("last_pulled_cloud_id", 0) or 0)
+            last_op_id = int(state.get("last_pulled_portrait_op_id", 0) or 0)
+
             fresh = []
             max_id = last_id
             for m in incoming:
@@ -820,23 +838,78 @@ class TelegramBotThread(QThread):
                     if mid > max_id:
                         max_id = mid
 
+            fresh_ops = []
+            max_portrait_op_id = last_op_id
+            if isinstance(incoming_ops, list):
+                for op in incoming_ops:
+                    if not isinstance(op, dict):
+                        continue
+                    raw_op_id = op.get("id")
+                    if raw_op_id is None:
+                        if op.get("op") or op.get("action"):
+                            fresh_ops.append(op)
+                        continue
+                    try:
+                        op_id = int(raw_op_id or 0)
+                    except (TypeError, ValueError):
+                        op_id = 0
+                    if op_id > last_op_id:
+                        fresh_ops.append(op)
+                        if op_id > max_portrait_op_id:
+                            max_portrait_op_id = op_id
+
+            parser = get_command_parser() if (fresh or fresh_ops) else None
+            llm = getattr(parser, "llm", None) if parser is not None else None
+            mem = getattr(llm, "memory", None) if llm is not None else None
+            if fresh_ops and mem is None:
+                from core.nlp.generative.memory import MemoryManager
+                mem = MemoryManager()
+
+            ops_applied_ok = True
+            applied_ops_count = 0
+            if fresh_ops:
+                apply_fn = getattr(mem, "apply_remote_portrait_ops", None)
+                if callable(apply_fn):
+                    try:
+                        applied_ops_count = int(apply_fn(fresh_ops) or 0)
+                    except Exception as e:
+                        ops_applied_ok = False
+                        max_portrait_op_id = last_op_id
+                        logger.warning("Applying remote portrait_ops failed: %s", e)
+
+            if applied_ops_count > 0:
+                try:
+                    self.portrait_synced.emit()
+                except Exception as e:
+                    logger.debug("Portrait UI sync signal skipped: %s", e)
+
             if fresh:
-                parser = get_command_parser()
-                llm = getattr(parser, "llm", None) if parser is not None else None
                 if llm is not None and hasattr(llm, "merge_cloud_history"):
-                    llm.merge_cloud_history(fresh)
+                    has_server_ops = bool(fresh_ops) and ops_applied_ok
+                    try:
+                        llm.merge_cloud_history(fresh, extract_facts=not has_server_ops)
+                    except TypeError:
+                        llm.merge_cloud_history(fresh)
                 _render_pulled_messages_to_ui(fresh)
-                _save_sync_state(max_id)
+
+            should_ack = bool(fresh) or (bool(fresh_ops) and ops_applied_ok)
+            if should_ack:
+                _save_sync_state(max_id, max_portrait_op_id)
                 _last_acked_cloud_id = max_id
-                ack_msg = json.dumps({"action": "ack_cloud_history", "max_id": max_id})
+                ack_payload = {
+                    "action": "ack_cloud_history",
+                    "max_id": max_id,
+                    "max_portrait_op_id": max_portrait_op_id,
+                }
+                ack_msg = json.dumps(ack_payload)
                 if self.ws is not None and not getattr(self.ws, "closed", False):
                     try:
                         await self.ws.send(ack_msg)
                     except Exception as e:
                         logger.debug("Immediate cloud history ack failed, queued: %s", e)
-                        _enqueue_message({"action": "ack_cloud_history", "max_id": max_id})
+                        _enqueue_message(ack_payload)
                 else:
-                    _enqueue_message({"action": "ack_cloud_history", "max_id": max_id})
+                    _enqueue_message(ack_payload)
 
             _initial_pull_completed = True
             push_context_snapshot_to_server(force=True)
