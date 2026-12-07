@@ -22,6 +22,7 @@ STAGE6_FILES = [
     "gui/components/blur.py",
     "gui/components/tray.py",
     "gui/controllers/tray_ipc_controller.py",
+    "gui/controllers/focus_animator.py",
     "gui/workers/chat_workers.py",
     "gui/widgets/chat_widgets.py",
     "gui/styles.py",
@@ -1003,6 +1004,132 @@ class TestStage6GuiCrossplatform(unittest.TestCase):
         m_close_all.assert_called_once()
         m_quit.assert_called_once()
         probe.close()
+
+    def test_17_focus_window_animation_blur_cleanup_reverse_and_close_guard(self):
+        from PyQt6.QtCore import QPoint
+        from PyQt6.QtWidgets import QGraphicsBlurEffect
+        from gui.controllers.focus_animator import (
+            FOCUS_BLUR_MAX_RADIUS,
+            FOCUS_Y_OFFSET_PX,
+            FocusWindowAnimator,
+        )
+
+        class _FocusWindowProbe(QWidget):
+            def __init__(self):
+                super().__init__()
+                self.resize(320, 240)
+                self.inner = QWidget(self)
+                self.inner.setGeometry(0, 0, 320, 240)
+                self.animator = FocusWindowAnimator(
+                    self,
+                    blur_target=self.inner,
+                    instant_on_offscreen=False,
+                )
+                self.close_events_seen = 0
+                self.before_close_calls = 0
+
+            def closeEvent(self, event):
+                self.close_events_seen += 1
+                self.animator.handle_close_event(
+                    event,
+                    on_before_close=lambda: setattr(self, "before_close_calls", self.before_close_calls + 1),
+                )
+
+        win = _FocusWindowProbe()
+        try:
+            target_pos = QPoint(100, 100)
+            start_pos = QPoint(100, 100 + FOCUS_Y_OFFSET_PX)
+            win.setWindowOpacity(0.0)
+            win.move(start_pos)
+            win.show()
+
+            open_done = []
+            anim_open = win.animator.animate_open(
+                start_pos=start_pos,
+                end_pos=target_pos,
+                start_opacity=0.0,
+                on_finished=lambda: open_done.append(True),
+            )
+            self.assertIsInstance(anim_open, QParallelAnimationGroup)
+            self.assertEqual(anim_open.animationCount(), 3)
+            self.assertIsInstance(win.inner.graphicsEffect(), QGraphicsBlurEffect)
+            self.assertEqual(
+                win.inner.graphicsEffect().blurHints(),
+                QGraphicsBlurEffect.BlurHint.PerformanceHint,
+            )
+            self.assertEqual(anim_open.animationAt(2).startValue(), FOCUS_BLUR_MAX_RADIUS)
+            self.assertEqual(anim_open.animationAt(2).endValue(), 0.0)
+
+            anim_open.stop()
+            anim_open.finished.emit()
+            self.app.processEvents()
+            self.assertEqual(open_done, [True])
+            self.assertAlmostEqual(win.windowOpacity(), 1.0, places=2)
+            self.assertIsNone(win.inner.graphicsEffect())
+
+            anim_close = win.animator.animate_close(
+                start_pos=target_pos,
+                end_pos=start_pos,
+                clear_blur_on_finish=True,
+            )
+            self.assertIsInstance(anim_close, QParallelAnimationGroup)
+            self.assertEqual(win.animator.active_direction, "close")
+            self.assertIsInstance(win.inner.graphicsEffect(), QGraphicsBlurEffect)
+
+            reversed_open = win.animator.animate_open(
+                start_pos=win.pos(),
+                end_pos=target_pos,
+            )
+            self.assertEqual(win.animator.active_direction, "open")
+            reversed_open.stop()
+            reversed_open.finished.emit()
+            self.app.processEvents()
+            self.assertAlmostEqual(win.windowOpacity(), 1.0, places=2)
+            self.assertIsNone(win.inner.graphicsEffect())
+
+            win.close()
+            self.assertEqual(win.close_events_seen, 1)
+            self.assertEqual(win.before_close_calls, 0)
+            self.assertFalse(win.animator.allow_direct_close)
+
+            win.close()
+            self.assertEqual(win.close_events_seen, 2)
+            self.assertEqual(win.before_close_calls, 0)
+
+            active_close = win.animator.active_animation
+            self.assertIsNotNone(active_close)
+            active_close.stop()
+            active_close.finished.emit()
+            self.app.processEvents()
+            self.assertEqual(win.before_close_calls, 1)
+            self.assertTrue(win.animator.allow_direct_close)
+            self.assertEqual(win.close_events_seen, 3)
+            self.assertIsNone(win.inner.graphicsEffect())
+
+            instant_win = QWidget()
+            instant_inner = QWidget(instant_win)
+            instant_anim = FocusWindowAnimator(
+                instant_win,
+                blur_target=instant_inner,
+                instant_on_offscreen=True,
+            )
+            try:
+                instant_done = []
+                grp = instant_anim.animate_open(
+                    start_pos=QPoint(10, 20),
+                    end_pos=QPoint(10, 10),
+                    start_opacity=0.0,
+                    on_finished=lambda: instant_done.append(True),
+                )
+                self.assertEqual(grp.animationAt(0).duration(), 0)
+                self.assertEqual(instant_done, [True])
+                self.assertAlmostEqual(instant_win.windowOpacity(), 1.0, places=2)
+                self.assertIsNone(instant_inner.graphicsEffect())
+            finally:
+                instant_win.close()
+        finally:
+            win.animator.stop_active()
+            win.deleteLater()
 
 
 if __name__ == "__main__":

@@ -86,6 +86,11 @@ from core.system.volume_ducker import volume_ducker
 from core.system.activity_tracker import activity_tracker
 
 from core.utils.platform_utils import is_wayland
+from gui.controllers.focus_animator import (
+    FOCUS_Y_OFFSET_PX,
+    FocusWindowAnimator,
+    is_offscreen_platform,
+)
 from gui.ui_helpers import (
     get_ui_fallback_font,
     handle_drag_press,
@@ -777,6 +782,16 @@ class MainWindow(QWidget):
                 logger.debug("Win32 iconic thumbnail generation skipped: %s", e)
         return False, 0
     
+    def _get_focus_animator(self) -> FocusWindowAnimator:
+        animator = getattr(self, "_focus_animator", None)
+        blur_target = getattr(self, "bg_frame", None)
+        if animator is None:
+            animator = FocusWindowAnimator(self, blur_target=blur_target)
+            self._focus_animator = animator
+        else:
+            animator.set_blur_target(blur_target)
+        return animator
+
     def show_animated(self, from_minimize: bool = False):
         if getattr(self, 'is_mini_mode', False) and hasattr(self, 'mini_window'):
             screen = QGuiApplication.primaryScreen().availableGeometry()
@@ -787,11 +802,9 @@ class MainWindow(QWidget):
             self._check_and_reveal()
             return
 
-        if hasattr(self, 'opening_anim') and self.opening_anim.state() == QPropertyAnimation.State.Running:
+        animator = self._get_focus_animator()
+        if animator.is_running and animator.active_direction == "open":
             return
-
-        if hasattr(self, 'closing_anim') and self.closing_anim.state() == QPropertyAnimation.State.Running:
-            self.closing_anim.stop()
 
         self._is_animating_window = True
         screen = QGuiApplication.primaryScreen()
@@ -810,8 +823,8 @@ class MainWindow(QWidget):
         y = avail.y() + avail.height() - h - 20
 
         def _on_opened():
-            if sys.platform != "win32":
-                self.setWindowOpacity(1.0)
+            self.setWindowOpacity(1.0)
+            animator.clear_blur_effect()
             self._is_animating_window = False
             self._window_ready = True
             self._check_and_reveal()
@@ -826,20 +839,21 @@ class MainWindow(QWidget):
             self.raise_()
             self.activateWindow()
 
-            self.opening_anim = QPropertyAnimation(self, b"windowOpacity")
-            self.opening_anim.setDuration(280)
-            self.opening_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-            self.opening_anim.setStartValue(float(self.windowOpacity()))
-            self.opening_anim.setEndValue(1.0)
-            self.opening_anim.finished.connect(_on_opened)
-            self.opening_anim.start()
+            self.opening_anim = animator.animate_open(
+                include_pos=False,
+                include_opacity=True,
+                on_finished=_on_opened,
+            )
             return
 
         if sys.platform == "win32":
-            start_y = avail.y() + avail.height() + 50
+            has_blur_target = getattr(self, "bg_frame", None) is not None
+            start_y = y + FOCUS_Y_OFFSET_PX if has_blur_target else (avail.y() + avail.height() + 50)
             was_hidden_or_min = not self.isVisible() or self.isMinimized() or from_minimize
             if was_hidden_or_min:
                 self.setWindowState(Qt.WindowState.WindowNoState)
+                if has_blur_target:
+                    self.setWindowOpacity(0.0)
                 self.move(x, start_y)
                 super().showNormal()
                 anim_start = QPoint(x, start_y)
@@ -863,18 +877,17 @@ class MainWindow(QWidget):
                 except Exception as e:
                     logger.debug("Win32 show_animated SetWindowPos skipped: %s", e)
 
-            self.opening_anim = QPropertyAnimation(self, b"pos")
-            self.opening_anim.setDuration(450)
-            self.opening_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-            self.opening_anim.setStartValue(anim_start)
-            self.opening_anim.setEndValue(QPoint(x, y))
-            self.opening_anim.finished.connect(_on_opened)
-            self.opening_anim.start()
+            self.opening_anim = animator.animate_open(
+                start_pos=anim_start,
+                end_pos=QPoint(x, y),
+                include_pos=True,
+                include_opacity=has_blur_target,
+                on_finished=_on_opened,
+            )
             return
 
-        # Linux X11 (Cinnamon): стартуем строго внутри рабочей области (не пересекая нижнюю панель WM)
         max_safe_y = max(avail.y(), avail.y() + avail.height() - h)
-        start_y = min(y + 20, max_safe_y)
+        start_y = min(y + FOCUS_Y_OFFSET_PX, max_safe_y)
         was_hidden_or_min = not self.isVisible() or self.isMinimized() or from_minimize
         if was_hidden_or_min:
             self.setWindowState((self.windowState() & ~Qt.WindowState.WindowMinimized) | Qt.WindowState.WindowNoState)
@@ -890,30 +903,19 @@ class MainWindow(QWidget):
         self.raise_()
         self.activateWindow()
 
-        anim_pos = QPropertyAnimation(self, b"pos")
-        anim_pos.setDuration(280)
-        anim_pos.setEasingCurve(QEasingCurve.Type.OutCubic)
-        anim_pos.setStartValue(QPoint(x, start_y))
-        anim_pos.setEndValue(QPoint(x, y))
-
-        anim_op = QPropertyAnimation(self, b"windowOpacity")
-        anim_op.setDuration(280)
-        anim_op.setEasingCurve(QEasingCurve.Type.OutCubic)
-        anim_op.setStartValue(start_op)
-        anim_op.setEndValue(1.0)
-
-        self.opening_anim = QParallelAnimationGroup(self)
-        self.opening_anim.addAnimation(anim_pos)
-        self.opening_anim.addAnimation(anim_op)
-        self.opening_anim.finished.connect(_on_opened)
-        self.opening_anim.start()
+        self.opening_anim = animator.animate_open(
+            start_pos=QPoint(x, start_y),
+            end_pos=QPoint(x, y),
+            start_opacity=start_op,
+            include_pos=True,
+            include_opacity=True,
+            on_finished=_on_opened,
+        )
 
     def _animate_down_and_do(self, action_func):
-        if hasattr(self, 'closing_anim') and self.closing_anim.state() == QPropertyAnimation.State.Running:
+        animator = self._get_focus_animator()
+        if animator.is_running and animator.active_direction == "close":
             return
-
-        if hasattr(self, 'opening_anim') and self.opening_anim.state() == QPropertyAnimation.State.Running:
-            self.opening_anim.stop()
 
         self._is_animating_window = True
 
@@ -921,58 +923,50 @@ class MainWindow(QWidget):
             try:
                 action_func()
                 if sys.platform != "win32":
-                    # Не возвращаем opacity=1.0 сразу после showMinimized()/hide(): на X11/Cinnamon WM
-                    # окно при сворачивании остаётся видимым на экране во время анимации WM,
-                    # из-за чего мгновенный сброс opacity создаёт телепортацию обратно и повторное скрытие.
                     self.setWindowOpacity(0.0)
             finally:
                 self._is_animating_window = False
 
         if sys.platform != "win32" and is_wayland():
-            self.closing_anim = QPropertyAnimation(self, b"windowOpacity")
-            self.closing_anim.setDuration(240)
-            self.closing_anim.setEasingCurve(QEasingCurve.Type.InCubic)
-            self.closing_anim.setStartValue(float(self.windowOpacity()))
-            self.closing_anim.setEndValue(0.0)
-            self.closing_anim.finished.connect(_on_closed)
-            self.closing_anim.start()
+            self.closing_anim = animator.animate_close(
+                include_pos=False,
+                include_opacity=True,
+                clear_blur_on_finish=True,
+                on_finished=_on_closed,
+            )
             return
 
         if sys.platform == "win32":
-            full = QGuiApplication.primaryScreen().geometry()
-            target_y = full.y() + full.height() + 15
+            has_blur_target = getattr(self, "bg_frame", None) is not None
+            if has_blur_target:
+                target_y = self.y() + FOCUS_Y_OFFSET_PX
+            else:
+                full = QGuiApplication.primaryScreen().geometry()
+                target_y = full.y() + full.height() + 15
 
-            self.closing_anim = QPropertyAnimation(self, b"pos")
-            self.closing_anim.setDuration(450)
-            self.closing_anim.setEasingCurve(QEasingCurve.Type.InCubic)
-            self.closing_anim.setStartValue(self.pos())
-            self.closing_anim.setEndValue(QPoint(self.x(), target_y))
-            self.closing_anim.finished.connect(_on_closed)
-            self.closing_anim.start()
+            self.closing_anim = animator.animate_close(
+                start_pos=self.pos(),
+                end_pos=QPoint(self.x(), target_y),
+                include_pos=True,
+                include_opacity=has_blur_target,
+                clear_blur_on_finish=True,
+                on_finished=_on_closed,
+            )
             return
 
         avail = QGuiApplication.primaryScreen().availableGeometry()
         win_h = self.height() if self.height() > 0 else self.WINDOW_HEIGHT
         max_safe_y = max(avail.y(), avail.y() + avail.height() - win_h)
-        target_y = min(self.y() + 20, max(self.y(), max_safe_y))
+        target_y = min(self.y() + FOCUS_Y_OFFSET_PX, max(self.y(), max_safe_y))
 
-        anim_pos = QPropertyAnimation(self, b"pos")
-        anim_pos.setDuration(240)
-        anim_pos.setEasingCurve(QEasingCurve.Type.InCubic)
-        anim_pos.setStartValue(self.pos())
-        anim_pos.setEndValue(QPoint(self.x(), target_y))
-
-        anim_op = QPropertyAnimation(self, b"windowOpacity")
-        anim_op.setDuration(240)
-        anim_op.setEasingCurve(QEasingCurve.Type.InCubic)
-        anim_op.setStartValue(float(self.windowOpacity()))
-        anim_op.setEndValue(0.0)
-
-        self.closing_anim = QParallelAnimationGroup(self)
-        self.closing_anim.addAnimation(anim_pos)
-        self.closing_anim.addAnimation(anim_op)
-        self.closing_anim.finished.connect(_on_closed)
-        self.closing_anim.start()
+        self.closing_anim = animator.animate_close(
+            start_pos=self.pos(),
+            end_pos=QPoint(self.x(), target_y),
+            include_pos=True,
+            include_opacity=True,
+            clear_blur_on_finish=True,
+            on_finished=_on_closed,
+        )
 
     def minimize_animated(self):
         self._animate_down_and_do(self.showMinimized)
@@ -2115,6 +2109,15 @@ class MainWindow(QWidget):
         save_config(cfg)
 
     def exit_app(self):
+        if getattr(self, "_exit_in_progress", False):
+            return
+        self._exit_in_progress = True
+        if self.isVisible() and not is_offscreen_platform():
+            self._animate_down_and_do(self._finalize_exit_app)
+            return
+        self._finalize_exit_app()
+
+    def _finalize_exit_app(self):
         self._save_exit_timestamp()
         if hasattr(self, 'mini_window'):
             self.mini_window.hide()

@@ -1,0 +1,309 @@
+import os
+from typing import Callable
+
+from PyQt6.QtCore import (
+    QAbstractAnimation,
+    QEasingCurve,
+    QObject,
+    QParallelAnimationGroup,
+    QPoint,
+    QPropertyAnimation,
+)
+from PyQt6.QtGui import QGuiApplication
+from PyQt6.QtWidgets import QGraphicsBlurEffect, QWidget
+
+FOCUS_OPEN_DURATION_MS = 240
+FOCUS_CLOSE_DURATION_MS = 200
+FOCUS_BLUR_MAX_RADIUS = 14.0
+FOCUS_Y_OFFSET_PX = 10
+
+
+def is_offscreen_platform() -> bool:
+    if os.environ.get("QT_QPA_PLATFORM", "").strip().lower() == "offscreen":
+        return True
+    try:
+        return QGuiApplication.platformName().strip().lower() == "offscreen"
+    except Exception:
+        return False
+
+
+class FocusWindowAnimator(QObject):
+    """Burn-My-Windows Focus effect (opacity + PerformanceHint blur + Y shift)."""
+
+    def __init__(
+        self,
+        window: QWidget,
+        blur_target: QWidget | None = None,
+        open_duration_ms: int = FOCUS_OPEN_DURATION_MS,
+        close_duration_ms: int = FOCUS_CLOSE_DURATION_MS,
+        max_blur_radius: float = FOCUS_BLUR_MAX_RADIUS,
+        y_offset_px: int = FOCUS_Y_OFFSET_PX,
+        instant_on_offscreen: bool = True,
+        parent: QObject | None = None,
+    ):
+        super().__init__(parent or window)
+        self._window = window
+        self._blur_target = blur_target
+        self._open_duration_ms = max(0, int(open_duration_ms))
+        self._close_duration_ms = max(0, int(close_duration_ms))
+        self._max_blur_radius = max(0.0, float(max_blur_radius))
+        self._y_offset_px = max(0, int(y_offset_px))
+        self._instant_on_offscreen = bool(instant_on_offscreen)
+
+        self._active_anim: QAbstractAnimation | None = None
+        self._active_direction: str | None = None
+        self._blur_effect: QGraphicsBlurEffect | None = None
+        self._closing_in_progress: bool = False
+        self._allow_direct_close: bool = False
+
+    @property
+    def active_animation(self) -> QAbstractAnimation | None:
+        return self._active_anim
+
+    @property
+    def is_running(self) -> bool:
+        return (
+            self._active_anim is not None
+            and self._active_anim.state() == QAbstractAnimation.State.Running
+        )
+
+    @property
+    def active_direction(self) -> str | None:
+        return self._active_direction
+
+    @property
+    def allow_direct_close(self) -> bool:
+        return self._allow_direct_close
+
+    @property
+    def closing_in_progress(self) -> bool:
+        return self._closing_in_progress
+
+    def set_blur_target(self, blur_target: QWidget | None) -> None:
+        self._blur_target = blur_target
+
+    def _effective_duration(self, base_ms: int) -> int:
+        if self._instant_on_offscreen and is_offscreen_platform():
+            return 0
+        return max(0, int(base_ms))
+
+    def _current_blur_radius(self, default_radius: float) -> float:
+        target = self._blur_target
+        if target is None:
+            return default_radius
+        existing = target.graphicsEffect()
+        if isinstance(existing, QGraphicsBlurEffect):
+            return float(existing.blurRadius())
+        return default_radius
+
+    def _ensure_blur_effect(self, initial_radius: float) -> QGraphicsBlurEffect | None:
+        target = self._blur_target
+        if target is None:
+            return None
+        existing = target.graphicsEffect()
+        if isinstance(existing, QGraphicsBlurEffect):
+            effect = existing
+        else:
+            effect = QGraphicsBlurEffect(target)
+            effect.setBlurHints(QGraphicsBlurEffect.BlurHint.PerformanceHint)
+            target.setGraphicsEffect(effect)
+        effect.setBlurRadius(float(initial_radius))
+        self._blur_effect = effect
+        return effect
+
+    def clear_blur_effect(self) -> None:
+        target = self._blur_target
+        if target is not None:
+            existing = target.graphicsEffect()
+            if isinstance(existing, QGraphicsBlurEffect):
+                target.setGraphicsEffect(None)
+        self._blur_effect = None
+
+    def stop_active(self) -> None:
+        if self._active_anim is not None:
+            if self._active_anim.state() == QAbstractAnimation.State.Running:
+                self._active_anim.stop()
+            self._active_anim = None
+        self._active_direction = None
+
+    def animate_open(
+        self,
+        start_pos: QPoint | None = None,
+        end_pos: QPoint | None = None,
+        start_opacity: float | None = None,
+        include_pos: bool = True,
+        include_opacity: bool = True,
+        on_finished: Callable[[], None] | None = None,
+    ) -> QAbstractAnimation:
+        was_closing = self._active_direction == "close" and self.is_running
+        current_blur = self._current_blur_radius(self._max_blur_radius) if was_closing else self._max_blur_radius
+        self.stop_active()
+        self._closing_in_progress = False
+        self._allow_direct_close = False
+
+        duration = self._effective_duration(self._open_duration_ms)
+        op_start = float(self._window.windowOpacity()) if start_opacity is None else float(start_opacity)
+        if not was_closing and op_start >= 0.99:
+            op_start = 0.0
+
+        animations: list[QPropertyAnimation] = []
+        if include_pos and start_pos is not None and end_pos is not None:
+            anim_pos = QPropertyAnimation(self._window, b"pos")
+            anim_pos.setDuration(duration)
+            anim_pos.setEasingCurve(QEasingCurve.Type.OutCubic)
+            anim_pos.setStartValue(QPoint(start_pos))
+            anim_pos.setEndValue(QPoint(end_pos))
+            animations.append(anim_pos)
+
+        if include_opacity:
+            self._window.setWindowOpacity(op_start)
+            anim_op = QPropertyAnimation(self._window, b"windowOpacity")
+            anim_op.setDuration(duration)
+            anim_op.setEasingCurve(QEasingCurve.Type.OutCubic)
+            anim_op.setStartValue(op_start)
+            anim_op.setEndValue(1.0)
+            animations.append(anim_op)
+
+        blur_effect = self._ensure_blur_effect(current_blur)
+        if blur_effect is not None:
+            anim_blur = QPropertyAnimation(blur_effect, b"blurRadius")
+            anim_blur.setDuration(duration)
+            anim_blur.setEasingCurve(QEasingCurve.Type.OutCubic)
+            anim_blur.setStartValue(current_blur)
+            anim_blur.setEndValue(0.0)
+            animations.append(anim_blur)
+
+        if len(animations) == 1:
+            anim: QAbstractAnimation = animations[0]
+        else:
+            group = QParallelAnimationGroup(self._window)
+            for child in animations:
+                group.addAnimation(child)
+            anim = group
+
+        finished_once = False
+
+        def _handle_open_finished():
+            nonlocal finished_once
+            if finished_once:
+                return
+            finished_once = True
+            self._active_direction = None
+            if include_opacity:
+                self._window.setWindowOpacity(1.0)
+            if include_pos and end_pos is not None:
+                self._window.move(end_pos)
+            self.clear_blur_effect()
+            if callable(on_finished):
+                on_finished()
+
+        anim.finished.connect(_handle_open_finished)
+        self._active_anim = anim
+        self._active_direction = "open"
+        anim.start()
+        return anim
+
+    def animate_close(
+        self,
+        start_pos: QPoint | None = None,
+        end_pos: QPoint | None = None,
+        include_pos: bool = True,
+        include_opacity: bool = True,
+        clear_blur_on_finish: bool = True,
+        on_finished: Callable[[], None] | None = None,
+    ) -> QAbstractAnimation:
+        was_opening = self._active_direction == "open" and self.is_running
+        current_blur = self._current_blur_radius(0.0) if was_opening else 0.0
+        self.stop_active()
+
+        duration = self._effective_duration(self._close_duration_ms)
+        op_start = float(self._window.windowOpacity())
+
+        animations: list[QPropertyAnimation] = []
+        if include_pos and start_pos is not None and end_pos is not None:
+            anim_pos = QPropertyAnimation(self._window, b"pos")
+            anim_pos.setDuration(duration)
+            anim_pos.setEasingCurve(QEasingCurve.Type.InCubic)
+            anim_pos.setStartValue(QPoint(start_pos))
+            anim_pos.setEndValue(QPoint(end_pos))
+            animations.append(anim_pos)
+
+        if include_opacity:
+            anim_op = QPropertyAnimation(self._window, b"windowOpacity")
+            anim_op.setDuration(duration)
+            anim_op.setEasingCurve(QEasingCurve.Type.InCubic)
+            anim_op.setStartValue(op_start)
+            anim_op.setEndValue(0.0)
+            animations.append(anim_op)
+
+        blur_effect = self._ensure_blur_effect(current_blur)
+        if blur_effect is not None:
+            anim_blur = QPropertyAnimation(blur_effect, b"blurRadius")
+            anim_blur.setDuration(duration)
+            anim_blur.setEasingCurve(QEasingCurve.Type.InCubic)
+            anim_blur.setStartValue(current_blur)
+            anim_blur.setEndValue(self._max_blur_radius)
+            animations.append(anim_blur)
+
+        if len(animations) == 1:
+            anim: QAbstractAnimation = animations[0]
+        else:
+            group = QParallelAnimationGroup(self._window)
+            for child in animations:
+                group.addAnimation(child)
+            anim = group
+
+        finished_once = False
+
+        def _handle_close_finished():
+            nonlocal finished_once
+            if finished_once:
+                return
+            finished_once = True
+            self._active_direction = None
+            self._closing_in_progress = False
+            if clear_blur_on_finish:
+                self.clear_blur_effect()
+            if callable(on_finished):
+                on_finished()
+
+        anim.finished.connect(_handle_close_finished)
+        self._active_anim = anim
+        self._active_direction = "close"
+        self._closing_in_progress = True
+        anim.start()
+        return anim
+
+    def handle_close_event(
+        self,
+        event,
+        on_before_close: Callable[[], None] | None = None,
+    ) -> bool:
+        if self._allow_direct_close:
+            self._closing_in_progress = False
+            self.clear_blur_effect()
+            event.accept()
+            return True
+
+        event.ignore()
+        if self._closing_in_progress and self.is_running:
+            return False
+
+        cur_pos = self._window.pos()
+        target_pos = QPoint(cur_pos.x(), cur_pos.y() + self._y_offset_px)
+
+        def _complete_close():
+            self._allow_direct_close = True
+            if callable(on_before_close):
+                on_before_close()
+            self._window.close()
+
+        self.animate_close(
+            start_pos=cur_pos,
+            end_pos=target_pos,
+            include_pos=True,
+            include_opacity=True,
+            clear_blur_on_finish=True,
+            on_finished=_complete_close,
+        )
+        return False

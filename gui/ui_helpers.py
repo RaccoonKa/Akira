@@ -9,6 +9,14 @@ from PyQt6.QtGui import QFont, QFontDatabase, QGuiApplication
 from PyQt6.QtWidgets import QDialog, QFileDialog, QWidget
 from core.logger import get_logger
 from core.utils.platform_utils import is_wayland
+from gui.controllers.focus_animator import (
+    FOCUS_BLUR_MAX_RADIUS as FOCUS_BLUR_MAX_RADIUS,
+    FOCUS_CLOSE_DURATION_MS as FOCUS_CLOSE_DURATION_MS,
+    FOCUS_OPEN_DURATION_MS as FOCUS_OPEN_DURATION_MS,
+    FOCUS_Y_OFFSET_PX as FOCUS_Y_OFFSET_PX,
+    FocusWindowAnimator as FocusWindowAnimator,
+    is_offscreen_platform as is_offscreen_platform,
+)
 
 logger = get_logger("ui_helpers")
 
