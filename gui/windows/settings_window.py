@@ -2002,7 +2002,17 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         self.btn_spotify_auth.setObjectName("BentoActionBtn")
         self.btn_spotify_auth.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_spotify_auth.clicked.connect(self._open_spotify_auth)
-        self.card_cloud.add_widget(_make_service_cell("SPOTIFY", "spotify", "spotify", self.lbl_spotify_status, self.btn_spotify_auth))
+        self.btn_spotify_disconnect = QPushButton("✕")
+        self.btn_spotify_disconnect.setObjectName("BentoActionBtn")
+        self.btn_spotify_disconnect.setProperty("compact", True)
+        self.btn_spotify_disconnect.setFixedSize(22, 20)
+        self.btn_spotify_disconnect.setToolTip("Отвязать Spotify")
+        self.btn_spotify_disconnect.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_spotify_disconnect.clicked.connect(self._disconnect_spotify)
+        self.btn_spotify_disconnect.hide()
+        sp_cell = _make_service_cell("SPOTIFY", "spotify", "spotify", self.lbl_spotify_status, self.btn_spotify_auth)
+        sp_cell.layout().addWidget(self.btn_spotify_disconnect, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.card_cloud.add_widget(sp_cell)
 
         cell_sp_toggle = QFrame(self.card_cloud.content_widget)
         cell_sp_toggle.setObjectName("BentoCell")
@@ -3203,19 +3213,32 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
             self.window().setFocus()
 
     def _on_spotify_auth_completed(self):
+        self.spotify_manager.sp = None
+        self.spotify_manager._cached_profile_name = ""
+        self._update_spotify_status_ui()
+        self.auto_save()
+
+    def _disconnect_spotify(self):
+        self.spotify_manager.disconnect()
         self._update_spotify_status_ui()
         self.auto_save()
 
     def _update_spotify_status_ui(self):
         active_col, idle_col = self._get_status_colors()
         if self.spotify_manager.is_authenticated():
-            self.lbl_spotify_status.setText("ПРИВЯЗАН ✓")
+            profile_name = self.spotify_manager.get_profile_display_name(allow_network=False)
+            status_txt = f"ПРИВЯЗАН · {profile_name} ✓" if profile_name else "ПРИВЯЗАН ✓"
+            self.lbl_spotify_status.setText(status_txt)
             self.lbl_spotify_status.setStyleSheet(f"color: {active_col}")
             self.btn_spotify_auth.setText("ИЗМЕНИТЬ")
+            if hasattr(self, "btn_spotify_disconnect"):
+                self.btn_spotify_disconnect.show()
         else:
             self.lbl_spotify_status.setText("НЕ ПРИВЯЗАН")
             self.lbl_spotify_status.setStyleSheet(f"color: {idle_col};")
             self.btn_spotify_auth.setText("ВОЙТИ")
+            if hasattr(self, "btn_spotify_disconnect"):
+                self.btn_spotify_disconnect.hide()
 
     def _update_update_status_ui(self):
         active_col, idle_col = self._get_status_colors()
@@ -3279,7 +3302,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
             action_buttons = [
                 self.btn_enroll_owner, self.btn_manage_faces, self.pair_btn,
                 self.btn_routerai_auth, self.btn_gigachat_auth, self.btn_ide_bridge_copy,
-                self.btn_ya_auth, self.btn_ya_iot_auth, self.btn_spotify_auth,
+                self.btn_ya_auth, self.btn_ya_iot_auth, self.btn_spotify_auth, self.btn_spotify_disconnect,
                 self.btn_portrait_clear, self.btn_portrait_save_summary, self.btn_portrait_add_fact,
                 self.btn_finops_continue,
             ]
@@ -3338,7 +3361,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
             action_buttons = [
                 self.btn_enroll_owner, self.btn_manage_faces, self.pair_btn,
                 self.btn_routerai_auth, self.btn_gigachat_auth, self.btn_ide_bridge_copy,
-                self.btn_ya_auth, self.btn_ya_iot_auth, self.btn_spotify_auth,
+                self.btn_ya_auth, self.btn_ya_iot_auth, self.btn_spotify_auth, self.btn_spotify_disconnect,
                 self.btn_portrait_clear, self.btn_portrait_save_summary, self.btn_portrait_add_fact,
                 self.btn_finops_continue,
             ]

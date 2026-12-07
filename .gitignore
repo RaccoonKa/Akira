@@ -70,9 +70,12 @@ personal_data/configs/creator.key
 personal_data/creator.key
 
 # AI agents
-.cursorrules
+.agent
+.clinerules
 scratch/
 SECURITY_AND_PRIVACY_PLAN.md
+SPOTIFY_UPGRADE_PLAN.md
+
 
 # Персональные данные и токены
 personal_data/private/

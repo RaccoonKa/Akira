@@ -75,6 +75,13 @@ CANONICAL_USER_TEXTS = {
     "media_play_pause": "Пауза / Возобновить",
     "media_next_track": "Следующий трек",
     "media_previous_track": "Предыдущий трек",
+    "spotify_now_playing": "Что сейчас играет?",
+    "spotify_add_to_queue": "Добавь в очередь",
+    "spotify_shuffle": "Перемешивание треков",
+    "spotify_repeat": "Повтор трека",
+    "spotify_seek": "Перемотка трека",
+    "spotify_volume": "Громкость Spotify",
+    "spotify_devices": "Устройства Spotify",
     "toggle_fullscreen": "Разверни на весь экран",
     "stop_music": "Выключи музыку",
     "stop_movie": "Выключи фильм",
@@ -550,7 +557,63 @@ class CommandParser:
             "спотик", "спотика", "спотику", "спотиком", "спотике",
             "споти", "spotify"
         ]
-        if any(trig in text_low for trig in spotify_case_triggers):
+        has_spotify_mention = any(trig in text_low for trig in spotify_case_triggers)
+
+        now_playing_triggers = (
+            "что сейчас играет", "какой трек играет", "какая песня играет",
+            "что за трек играет", "что за песня играет", "что играет в споти",
+            "что сейчас в споти", "какая сейчас песня", "какой сейчас трек",
+        )
+        if any(np in text_low for np in now_playing_triggers):
+            return "spotify_now_playing"
+
+        queue_triggers = (
+            "поставь следующим", "поставь следующей", "добавь в очередь",
+            "кинь в очередь", "следующим треком", "в очередь споти",
+        )
+        if any(qt in text_low for qt in queue_triggers):
+            return "spotify_add_to_queue"
+
+        if "перемота" in text_low:
+            return "spotify_seek"
+
+        shuffle_triggers = (
+            "перемешай трек", "перемешай музык", "перемешай плейлист",
+            "перемешиван", "шафл", "shuffle",
+        )
+        if any(st in text_low for st in shuffle_triggers):
+            return "spotify_shuffle"
+
+        repeat_triggers = (
+            "на повтор", "включи повтор", "выключи повтор", "отключи повтор",
+            "убери повтор", "сними повтор", "повтор трек", "повтор плейлист",
+        )
+        if any(rt in text_low for rt in repeat_triggers):
+            return "spotify_repeat"
+
+        if (
+            (has_spotify_mention and "устройств" in text_low)
+            or (
+                any(v in text_low for v in ("переключ", "перевед", "перенес"))
+                and (has_spotify_mention or "музык" in text_low)
+                and " на " in text_low
+            )
+        ):
+            return "spotify_devices"
+
+        if has_spotify_mention and any(vr in text_low for vr in ("громк", "звук", "потише", "погромче")):
+            return "spotify_volume"
+
+        track_ref_triggers = (
+            "этот трек", "эту песню", "этой песни", "этого трека",
+            "эту группу", "этого исполнителя", "то что сейчас играет", "то, что сейчас играет",
+        )
+        if any(tr in text_low for tr in track_ref_triggers) and any(
+            ask in text_low for ask in ("расскажи", "посоветуй", "подскажи", "кто поёт", "кто поет", "что за группа")
+        ):
+            return "chat"
+
+        if has_spotify_mention:
             if any(verb in text_low for verb in
                    ["включ", "постав", "сыграй", "вруби", "запуст", "проиграй", "найди", "открой", "слуша"]):
                 return "play_music"
@@ -1959,6 +2022,15 @@ class CommandParser:
             is_confident_emo = (emotion != "neutral") and (emo_conf >= 0.75) and (words_count >= 3)
             emo_prefix = f"[Эмоциональный тон пользователя: {emo_desc}] " if is_confident_emo else ""
             prompt_with_emotion = f"{user_prefix}{emo_prefix}{text}"
+            track_ref_markers = (
+                "этот трек", "эту песню", "этой песни", "этого трека", "эту группу",
+                "этого исполнителя", "то что сейчас играет", "то, что сейчас играет",
+            )
+            if any(m in text_low for m in track_ref_markers):
+                from core.system.actions import spotify_manager as _sp_mgr
+                sp_ctx = _sp_mgr.get_prompt_context()
+                if sp_ctx:
+                    prompt_with_emotion = f"{sp_ctx}\n{prompt_with_emotion}"
             ans = self.llm.ask(prompt_with_emotion, raw_user_text=text, source=source, is_voice=is_voice)
             return {"user_display": user_display, "chat": ans, "voice": ans, "emotion": emotion,
                     "is_whisper": is_whisper, "followup": True}
@@ -2033,6 +2105,16 @@ class CommandParser:
         words_count = len(text.split())
         is_confident_emo = (emotion != "neutral") and (emo_conf >= 0.75) and (words_count >= 3)
         prompt_with_emotion = f"[Эмоциональный тон пользователя: {emo_desc}] {text}" if is_confident_emo else text
+
+        track_ref_markers = (
+            "этот трек", "эту песню", "этой песни", "этого трека", "эту группу",
+            "этого исполнителя", "то что сейчас играет", "то, что сейчас играет",
+        )
+        if any(m in text_low for m in track_ref_markers):
+            from core.system.actions import spotify_manager as _sp_mgr
+            sp_ctx = _sp_mgr.get_prompt_context()
+            if sp_ctx:
+                prompt_with_emotion = f"{sp_ctx}\n{prompt_with_emotion}"
 
         if getattr(self, "is_stress_mode", False):
             stress_directive = (

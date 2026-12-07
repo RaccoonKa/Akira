@@ -1,6 +1,7 @@
 import os
+import webbrowser
 from PyQt6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QFrame, QLineEdit
+    QApplication, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QFrame, QLineEdit
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QPoint, QRectF, QTimer, QThread
 from PyQt6.QtGui import QPainter, QPen, QColor, QFont, QPainterPath, QGuiApplication
@@ -8,6 +9,12 @@ from spotipy.oauth2 import SpotifyPKCE
 from core.logger import get_logger
 from core.utils.config import load_config, save_config, get_user_data_path
 from gui.styles import get_main_style
+from services.spotify.spotify_manager import (
+    SPOTIFY_DASHBOARD_URL,
+    SPOTIFY_REDIRECT_URI,
+    SPOTIFY_SCOPES,
+    SpotifyManager,
+)
 
 logger = get_logger("spotify_auth")
 
@@ -26,20 +33,12 @@ class SpotifyAuthWorker(QThread):
             cache_dir = get_user_data_path("cache")
             os.makedirs(cache_dir, exist_ok=True)
             cache_path = os.path.join(cache_dir, ".spotify_cache")
-            scope = (
-                "user-read-playback-state "
-                "user-modify-playback-state "
-                "user-read-currently-playing "
-                "user-library-read "
-                "user-library-modify "
-                "playlist-read-private"
-            )
             auth_manager = SpotifyPKCE(
                 client_id=self.client_id,
-                redirect_uri="http://127.0.0.1:8888/callback",
-                scope=scope,
+                redirect_uri=SPOTIFY_REDIRECT_URI,
+                scope=SPOTIFY_SCOPES,
                 cache_path=cache_path,
-                open_browser=True
+                open_browser=True,
             )
             token_info = auth_manager.get_access_token(check_cache=False)
             if token_info and self.is_running:
@@ -49,7 +48,7 @@ class SpotifyAuthWorker(QThread):
         except Exception as e:
             logger.warning("Spotify auth error: %s", e)
             if self.is_running:
-                self.auth_error.emit(str(e))
+                self.auth_error.emit(SpotifyManager.format_auth_error(e))
 
     def stop(self):
         self.is_running = False
@@ -66,27 +65,30 @@ class SpotifyAuthDialog(QDialog):
 
         if theme:
             self.current_theme = theme
-        elif parent and hasattr(parent, 'current_theme'):
+        elif parent and hasattr(parent, "current_theme"):
             self.current_theme = parent.current_theme
-        elif parent and hasattr(parent, 'window') and hasattr(parent.window(), 'current_theme'):
+        elif parent and hasattr(parent, "window") and hasattr(parent.window(), "current_theme"):
             self.current_theme = parent.window().current_theme
         else:
             cfg = load_config()
             self.current_theme = cfg.get("theme", "dark")
 
         cfg = load_config()
-        self.client_id = cfg.get("api_keys", {}).get("spotify_client_id", "").strip()
+        self.client_id = (
+            str(cfg.get("api_keys", {}).get("spotify_client_id", "") or "").strip()
+            or str(os.environ.get("AKIRA_SPOTIFY_CLIENT_ID", "") or "").strip()
+        )
 
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setFixedSize(410, 310)
+        self.setFixedSize(460, 440)
         self.setStyleSheet(get_main_style(self.current_theme))
 
         self._center_on_screen(parent)
         self.init_ui()
 
     def _center_on_screen(self, parent=None):
-        if parent and hasattr(parent, 'window') and parent.window() and parent.window().screen():
+        if parent and hasattr(parent, "window") and parent.window() and parent.window().screen():
             screen = parent.window().screen().availableGeometry()
         else:
             screen = QGuiApplication.primaryScreen().availableGeometry()
@@ -124,12 +126,56 @@ class SpotifyAuthDialog(QDialog):
         header.addWidget(close_btn)
         layout.addLayout(header)
 
-        self.desc_lbl = QLabel("Для подключения укажи Client ID приложения.")
-        self.desc_lbl.setFont(QFont(self.font_family, 10))
-        desc_color = "rgba(17, 19, 24, 0.70)" if self.current_theme == "light" else "rgba(255, 253, 231, 0.65)"
+        guide_card = QFrame()
+        guide_card.setObjectName("BentoCard")
+        guide_layout = QVBoxLayout(guide_card)
+        guide_layout.setContentsMargins(12, 10, 12, 10)
+        guide_layout.setSpacing(6)
+
+        lbl_steps_title = QLabel("БЫСТРАЯ НАСТРОЙКА (3 ШАГА):")
+        lbl_steps_title.setObjectName("BentoSectionTitle")
+        lbl_steps_title.setFont(QFont(self.font_family, 9, QFont.Weight.Bold))
+        guide_layout.addWidget(lbl_steps_title)
+
+        desc_color = "rgba(17, 19, 24, 0.78)" if self.current_theme == "light" else "rgba(255, 253, 231, 0.76)"
+        self.desc_lbl = QLabel(
+            "1. Открой Spotify Dashboard -> Create app (отметь Web API).\n"
+            "2. В поле Redirect URI вставь адрес ниже и сохрани.\n"
+            "3. Скопируй Client ID сюда и нажми «Войти через браузер»."
+        )
+        self.desc_lbl.setFont(QFont(self.font_family, 9))
         self.desc_lbl.setStyleSheet(f"color: {desc_color};")
         self.desc_lbl.setWordWrap(True)
-        layout.addWidget(self.desc_lbl)
+        guide_layout.addWidget(self.desc_lbl)
+
+        from gui.ui_helpers import get_monospace_font
+
+        uri_row = QHBoxLayout()
+        uri_row.setSpacing(6)
+        self.uri_display = QLineEdit(SPOTIFY_REDIRECT_URI)
+        self.uri_display.setObjectName("SettingInput")
+        self.uri_display.setReadOnly(True)
+        self.uri_display.setFont(get_monospace_font(9))
+        uri_row.addWidget(self.uri_display, 1)
+
+        self.copy_uri_btn = QPushButton("КОПИРОВАТЬ URI")
+        self.copy_uri_btn.setObjectName("BentoActionBtn")
+        self.copy_uri_btn.setFixedHeight(28)
+        self.copy_uri_btn.setFont(QFont(self.font_family, 8, QFont.Weight.Bold))
+        self.copy_uri_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.copy_uri_btn.clicked.connect(self._copy_redirect_uri)
+        uri_row.addWidget(self.copy_uri_btn)
+        guide_layout.addLayout(uri_row)
+
+        self.open_dashboard_btn = QPushButton("ОТКРЫТЬ SPOTIFY DASHBOARD ↗")
+        self.open_dashboard_btn.setObjectName("BentoActionBtn")
+        self.open_dashboard_btn.setFixedHeight(28)
+        self.open_dashboard_btn.setFont(QFont(self.font_family, 8, QFont.Weight.Bold))
+        self.open_dashboard_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.open_dashboard_btn.clicked.connect(lambda: webbrowser.open(SPOTIFY_DASHBOARD_URL))
+        guide_layout.addWidget(self.open_dashboard_btn)
+
+        layout.addWidget(guide_card)
 
         self.card = QFrame()
         self.card.setObjectName("BentoCard")
@@ -142,11 +188,10 @@ class SpotifyAuthDialog(QDialog):
         lbl_cid.setFont(QFont(self.font_family, 9, QFont.Weight.Bold))
         card_layout.addWidget(lbl_cid)
 
-        from gui.ui_helpers import get_monospace_font
         self.client_id_input = QLineEdit()
         self.client_id_input.setObjectName("SettingInput")
         self.client_id_input.setFont(get_monospace_font(10))
-        self.client_id_input.setPlaceholderText("Вставь Client ID из developer.spotify.com...")
+        self.client_id_input.setPlaceholderText("Вставь 32-символьный Client ID...")
         self.client_id_input.setText(self.client_id)
         card_layout.addWidget(self.client_id_input)
 
@@ -154,9 +199,10 @@ class SpotifyAuthDialog(QDialog):
 
         self.status_lbl = QLabel("Нажми «Войти через браузер» для авторизации")
         self.status_lbl.setFont(QFont(self.font_family, 9, QFont.Weight.Bold))
-        status_color = "rgba(17, 19, 24, 0.65)" if self.current_theme == "light" else "rgba(255, 253, 231, 0.6)"
+        status_color = "rgba(17, 19, 24, 0.65)" if self.current_theme == "light" else "rgba(255, 253, 231, 0.65)"
         self.status_lbl.setStyleSheet(f"color: {status_color};")
         self.status_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.status_lbl.setWordWrap(True)
         layout.addWidget(self.status_lbl)
 
         btn_row = QHBoxLayout()
@@ -172,10 +218,18 @@ class SpotifyAuthDialog(QDialog):
 
         layout.addLayout(btn_row)
 
+    def _copy_redirect_uri(self):
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(SPOTIFY_REDIRECT_URI)
+        self.copy_uri_btn.setText("СКОПИРОВАНО ✓")
+        QTimer.singleShot(1600, lambda: self.copy_uri_btn.setText("КОПИРОВАТЬ URI"))
+
     def _on_auth_clicked(self):
         cid = self.client_id_input.text().strip()
-        if not cid:
-            self.status_lbl.setText("✕ Введи Spotify Client ID")
+        valid, err_msg = SpotifyManager.validate_client_id(cid)
+        if not valid:
+            self.status_lbl.setText(f"✕ {err_msg}")
             err_col = "#e53935" if self.current_theme == "light" else "#ff5252"
             self.status_lbl.setStyleSheet(f"color: {err_col};")
             return
@@ -205,7 +259,7 @@ class SpotifyAuthDialog(QDialog):
         QTimer.singleShot(1400, self.accept)
 
     def _on_auth_error(self, err):
-        self.status_lbl.setText("✕ Ошибка авторизации")
+        self.status_lbl.setText(f"✕ {err}" if err else "✕ Ошибка авторизации")
         err_col = "#e53935" if self.current_theme == "light" else "#ff5252"
         self.status_lbl.setStyleSheet(f"color: {err_col};")
         self.auth_btn.setEnabled(True)

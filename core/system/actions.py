@@ -644,7 +644,7 @@ class SystemActions:
         return wiki_manager.search(query)
 
     @staticmethod
-    def play_music(text="", slots=None):
+    def play_music(text="", slots=None, llm=None):
         text_low = text.lower() if text else ""
         spotify_keywords = [
             "спотифай", "спотифая", "спотифаю", "спотифаем", "спотифае",
@@ -659,17 +659,17 @@ class SystemActions:
         has_yandex = any(w in text_low for w in yandex_keywords)
 
         if has_spotify and not has_yandex:
-            return SystemActions.play_spotify(text=text, slots=slots)
+            return SystemActions.play_spotify(text=text, slots=slots, llm=llm)
         elif has_yandex and not has_spotify:
             return SystemActions.open_yandex_music(text=text, slots=slots, force_yandex=True)
         else:
             if _is_spotify_active():
-                return SystemActions.play_spotify(text=text, slots=slots)
+                return SystemActions.play_spotify(text=text, slots=slots, llm=llm)
             else:
                 return SystemActions.open_yandex_music(text=text, slots=slots, force_yandex=True)
 
     @staticmethod
-    def open_yandex_music(text="", slots=None, force_yandex=False):
+    def open_yandex_music(text="", slots=None, force_yandex=False, llm=None):
         text_low = text.lower() if text else ""
         spotify_keywords = [
             "спотифай", "спотифая", "спотифаю", "спотифаем", "спотифае",
@@ -682,9 +682,9 @@ class SystemActions:
 
         if not force_yandex:
             if any(w in text_low for w in spotify_keywords):
-                return SystemActions.play_spotify(text=text, slots=slots)
+                return SystemActions.play_spotify(text=text, slots=slots, llm=llm)
             if not any(w in text_low for w in yandex_keywords) and _is_spotify_active():
-                return SystemActions.play_spotify(text=text, slots=slots)
+                return SystemActions.play_spotify(text=text, slots=slots, llm=llm)
 
         playlist_name = SystemActions.extract_playlist_query(text, slots)
         if playlist_name is not None:
@@ -760,8 +760,8 @@ class SystemActions:
     @staticmethod
     def like_yandex_track(text=""):
         if _is_spotify_active():
-            spotify_manager.like_current()
-            return random.choice(LIKE_TRACK_PHRASES)
+            ok, msg = spotify_manager.like_current()
+            return random.choice(LIKE_TRACK_PHRASES) if ok else msg
         if not ym_manager.current_track:
             return "Сейчас ничего не играет, чтобы поставить лайк."
         ym_manager.like_current()
@@ -770,9 +770,9 @@ class SystemActions:
     @staticmethod
     def unlike_yandex_track(text=""):
         if _is_spotify_active():
-            spotify_manager.unlike_current()
-        else:
-            ym_manager.unlike_current()
+            _, msg = spotify_manager.unlike_current()
+            return msg
+        ym_manager.unlike_current()
         return ""
 
     @staticmethod
@@ -834,8 +834,9 @@ class SystemActions:
     @staticmethod
     def open_media_player():
         if _is_spotify_active():
-            if spotify_manager.play_my_wave():
-                return random.choice(MUSIC_PHRASES)
+            res = spotify_manager.play_my_wave()
+            if isinstance(res, str) and res:
+                return res
             return "Открываю Spotify"
         res = ym_manager.play_my_wave()
         if isinstance(res, str):
@@ -894,28 +895,187 @@ class SystemActions:
         return SystemActions.play_music(text=text, slots=slots)
 
     @staticmethod
-    def play_spotify(text="", slots=None):
-        if not spotify_manager._is_spotify_installed():
-            return "Прости, я не нашла на твоем ПК Спотик! Установи приложение, и я сразу включу музыку."
+    def extract_album_query(text: str = "", slots=None) -> str | None:
+        raw = (text or "").strip()
+        low = raw.lower()
+        match = re.search(r'\bальбом(?:а|у|ом|е)?\b\s*(.*)$', low)
+        if not match:
+            return None
+        tail = match.group(1)
+        service_patterns = [
+            r'\b(?:в|во|на|через|по|из|с|со|для)?\s*(?:спотифа(?:й|я|ю|ем|е|йчик|йчика|йчику|йчиком|йчике)|споти(?:к|ка|ку|ком|ке|ках)?|spotify|споти)\b',
+            r'\b(?:в|во|на|через|по|из|с|со|для)?\s*(?:яндекс(?:\s*музык(?:е|у|а|ой|и))?|яндексе|яндекса|яндексу|яндексом|yandex(?:\s*music)?)\b',
+        ]
+        for pat in service_patterns:
+            tail = re.sub(pat, '', tail, flags=re.IGNORECASE)
+        tail = re.sub(r'[«»"\'.,!?]+', ' ', tail)
+        cleaned = re.sub(r'\s+', ' ', tail).strip()
+        return cleaned if cleaned else None
+
+    @staticmethod
+    def _is_mood_music_request(text: str = "") -> bool:
+        low = str(text or "").lower()
+        mood_markers = (
+            "что-нибудь под ", "что нибудь под ", "что-нибудь для ", "что нибудь для ",
+            "что-нибудь спокойн", "что нибудь спокойн", "что-нибудь бодр", "что нибудь бодр",
+            "что-нибудь грустн", "что нибудь грустн", "что-нибудь весел", "что нибудь весел",
+            "что-нибудь весё", "что нибудь весё", "под настроение", "под кодинг", "под код",
+            "для кодинга", "для работы", "для учёбы", "для учебы", "под дождь", "для сна",
+            "похожее на то", "как этот трек",
+        )
+        return any(m in low for m in mood_markers)
+
+    @staticmethod
+    def _generate_mood_tracks(llm, user_request: str) -> list[str]:
+        if llm is None or not hasattr(llm, "ask"):
+            return []
+        cur_ctx = spotify_manager.get_prompt_context()
+        prompt = (
+            "Подбери 8 реальных популярных музыкальных треков для Spotify по запросу пользователя. "
+            "Верни ТОЛЬКО JSON-массив строк в формате [\"Artist - Track\", ...] без пояснений и без markdown.\n"
+            f"{cur_ctx}\n"
+            f"Запрос: {user_request}"
+        )
+        try:
+            raw = llm.ask(prompt, raw_user_text=user_request, source="internal", is_voice=False)
+        except TypeError:
+            try:
+                raw = llm.ask(prompt)
+            except Exception:
+                return []
+        except Exception:
+            return []
+        raw_str = str(raw or "").strip()
+        match = re.search(r"\[[\s\S]*\]", raw_str)
+        if match:
+            try:
+                parsed = json.loads(match.group(0))
+                if isinstance(parsed, list):
+                    return [str(x).strip() for x in parsed if str(x).strip()][:10]
+            except Exception:
+                pass
+        lines = []
+        for line in raw_str.splitlines():
+            cleaned = re.sub(r"^\s*[-*\d.)]+\s*", "", line).strip().strip('"\',')
+            if " - " in cleaned or " — " in cleaned:
+                lines.append(cleaned)
+        return lines[:10]
+
+    @staticmethod
+    def play_spotify(text="", slots=None, llm=None):
+        playlist_name = SystemActions.extract_playlist_query(text, slots)
+        if playlist_name is not None:
+            if not playlist_name or SystemActions.is_favorites_request(playlist_name):
+                return spotify_manager.play_favorites()
+            return spotify_manager.play_playlist(playlist_name)
+
+        album_name = SystemActions.extract_album_query(text, slots)
+        if album_name:
+            return spotify_manager.play_album(album_name)
+
+        if SystemActions.is_favorites_request(text):
+            return spotify_manager.play_favorites()
 
         query = SystemActions.clean_music_query(text, slots)
-
         if not query or SystemActions.is_wave_request(query):
-            res = spotify_manager.play_my_wave()
-            if res is True:
-                return random.choice(MUSIC_PHRASES)
-            elif isinstance(res, str):
-                return res
-            return "Не удалось запустить Spotify"
+            return spotify_manager.play_my_wave()
 
-        res = spotify_manager.play_query(query)
-        if res.startswith("Укажи client_id") or res.startswith("Прости, я не нашла"):
-            return res
+        if SystemActions._is_mood_music_request(text) and llm is not None:
+            tracks = SystemActions._generate_mood_tracks(llm, text)
+            if tracks:
+                return spotify_manager.play_track_list(tracks, mood_label=query[:40])
 
-        return random.choice([
-            f"Включаю {query.title()} в Spotify",
-            random.choice(MUSIC_PHRASES)
-        ])
+        return spotify_manager.play_query(query)
+
+    @staticmethod
+    def spotify_now_playing(text="", slots=None):
+        if _is_spotify_active() or any(w in (text or "").lower() for w in ("споти", "spotify")):
+            return spotify_manager.get_currently_playing_text()
+        if getattr(ym_manager, "current_track", None):
+            tr = ym_manager.current_track
+            title = getattr(tr, "title", "") or ""
+            artists = ", ".join(getattr(a, "name", "") for a in (getattr(tr, "artists", None) or []) if getattr(a, "name", ""))
+            if title:
+                return f"Сейчас в Яндекс Музыке играет «{title}» — {artists}." if artists else f"Сейчас играет «{title}»."
+        return spotify_manager.get_currently_playing_text()
+
+    @staticmethod
+    def spotify_add_to_queue(text="", slots=None):
+        raw = str(text or "").strip()
+        q = re.sub(
+            r'\b(?:поставь|добавь|кинь|включи|постав)\s+(?:следующим|в\s+очередь|следующей|следующую)?\b',
+            '',
+            raw,
+            flags=re.IGNORECASE,
+        )
+        q = re.sub(r'\b(?:в\s+очередь|следующим\s+треком|следующей\s+песней|следующим)\b', '', q, flags=re.IGNORECASE)
+        q = SystemActions.clean_music_query(q, slots)
+        return spotify_manager.add_to_queue(q)
+
+    @staticmethod
+    def spotify_shuffle(text="", slots=None):
+        low = str(text or "").lower()
+        turn_off = any(w in low for w in ("выключ", "отключ", "убери", "без перемеш", "хватит перемеш", "останови перемеш"))
+        return spotify_manager.set_shuffle(not turn_off)
+
+    @staticmethod
+    def spotify_repeat(text="", slots=None):
+        low = str(text or "").lower()
+        if any(w in low for w in ("выключ", "отключ", "убери", "не повтор", "сними повтор")):
+            return spotify_manager.set_repeat("off")
+        if any(w in low for w in ("плейлист", "альбом", "все трек", "всё")):
+            return spotify_manager.set_repeat("context")
+        return spotify_manager.set_repeat("track")
+
+    @staticmethod
+    def spotify_seek(text="", slots=None):
+        low = str(text or "").lower()
+        if any(w in low for w in ("в начало", "с начала", "сначала")):
+            return spotify_manager.seek_position(position_ms=0)
+
+        colon_match = re.search(r'(\d{1,2})\s*:\s*(\d{2})', low)
+        if colon_match:
+            mins = int(colon_match.group(1))
+            secs = int(colon_match.group(2))
+            return spotify_manager.seek_position(position_ms=(mins * 60 + secs) * 1000)
+
+        mins_m = re.search(r'(\d+)\s*(?:мин|минут[уыа]?)', low)
+        secs_m = re.search(r'(\d+)\s*(?:сек|секунд[уыа]?)', low)
+        total_sec = (int(mins_m.group(1)) * 60 if mins_m else 0) + (int(secs_m.group(1)) if secs_m else 0)
+
+        if total_sec <= 0:
+            num = extract_number(low)
+            if num is not None and num >= 0:
+                total_sec = int(num) * 60 if "минут" in low else int(num)
+
+        if total_sec <= 0:
+            return "Не поняла, на какое время перемотать трек. Например: «перемотай на 30 секунд вперёд» или «перемотай на 1:30»."
+
+        is_backward = any(w in low for w in ("назад", "обратно", "раньше"))
+        is_forward = any(w in low for w in ("вперёд", "вперед", "дальше"))
+        if is_backward:
+            return spotify_manager.seek_position(delta_ms=-total_sec * 1000)
+        if is_forward:
+            return spotify_manager.seek_position(delta_ms=total_sec * 1000)
+        return spotify_manager.seek_position(position_ms=total_sec * 1000)
+
+    @staticmethod
+    def spotify_volume(text="", slots=None):
+        num = extract_number(text)
+        if num is None:
+            return "Назови громкость Spotify в процентах, например: «громкость спотифая 50»."
+        return spotify_manager.set_volume(int(num))
+
+    @staticmethod
+    def spotify_devices(text="", slots=None):
+        low = str(text or "").lower()
+        transfer_match = re.search(r'\b(?:переключ[иь]|перевед[иь]|перенес[иь]|отправ[иь]|вывед[иь]).*?\bна\s+(.+)$', low)
+        if transfer_match:
+            target = re.sub(r'[.,!?]+$', '', transfer_match.group(1)).strip()
+            target = re.sub(r'\b(?:в\s+)?(?:спотифа[а-я]*|споти[а-я]*|spotify)\b', '', target, flags=re.IGNORECASE).strip()
+            if target:
+                return spotify_manager.transfer_playback_to(target)
+        return spotify_manager.get_devices_text()
 
     @staticmethod
     def stop_spotify(text=""):
