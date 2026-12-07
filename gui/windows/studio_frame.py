@@ -3089,7 +3089,8 @@ class StudioHistoryDrawer(QFrame, FocusSnapshotMixin):
         super().__init__(parent)
         self.font_family = font_family
         self.setObjectName("StudioHistoryDrawer")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAutoFillBackground(False)
         self.current_theme = "dark"
         self.card_widgets = {}
         self._last_sessions_sig = None
@@ -3162,7 +3163,21 @@ class StudioHistoryDrawer(QFrame, FocusSnapshotMixin):
     def paintEvent(self, event):
         if self._paint_focus_snapshot():
             return
-        super().paintEvent(event)
+        w, h = self.width(), self.height()
+        if w <= 2 or h <= 2:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(0.75, 0.75, w - 1.5, h - 1.5)
+        path = QPainterPath()
+        path.addRoundedRect(rect, 14.0, 14.0)
+        is_light = self.current_theme == "light"
+        bg_col = QColor(240, 244, 250, 245) if is_light else QColor(10, 10, 8, 240)
+        border_col = QColor(0, 0, 0, 32) if is_light else QColor(222, 215, 196, 46)
+        painter.fillPath(path, bg_col)
+        painter.setPen(QPen(border_col, 1.0))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(path)
 
     def randomize_new_chat_text(self):
         cur = self.btn_new_chat.text()
@@ -3172,8 +3187,6 @@ class StudioHistoryDrawer(QFrame, FocusSnapshotMixin):
 
     def update_drawer_style(self):
         is_light = (self.current_theme == "light")
-        bg_col = "rgba(240, 244, 250, 0.96)" if is_light else "rgba(10, 10, 8, 0.94)"
-        border_col = "rgba(0, 0, 0, 0.12)" if is_light else "rgba(222, 215, 196, 0.18)"
         title_col = "#111318" if is_light else "#ded7c4"
         close_col = "#656d76" if is_light else "#888373"
 
@@ -3183,9 +3196,8 @@ class StudioHistoryDrawer(QFrame, FocusSnapshotMixin):
 
         self.setStyleSheet(f"""
             QFrame#StudioHistoryDrawer {{
-                background-color: {bg_col};
-                border: 1px solid {border_col};
-                border-radius: 14px;
+                background: transparent;
+                border: none;
             }}
             QLabel#StudioDrawerTitle {{
                 color: {title_col};
@@ -3571,13 +3583,13 @@ class StudioFrame(QFrame):
             animator = FocusWindowAnimator(
                 self.drawer,
                 blur_target=self.drawer,
-                open_duration_ms=280,
-                close_duration_ms=220,
+                open_duration_ms=320,
+                close_duration_ms=260,
                 max_blur_radius=10.0,
                 y_offset_px=0,
                 use_opacity_effect=False,
                 opacity_property=b"transitionOpacity",
-                open_easing=QEasingCurve.Type.OutCubic,
+                open_easing=QEasingCurve.Type.InOutCubic,
                 close_easing=QEasingCurve.Type.InCubic,
                 parent=self,
             )

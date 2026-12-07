@@ -480,7 +480,7 @@ class TestStage14StudioMediaScrollProactiveSync(unittest.TestCase):
                 self.assertEqual(len(sync_calls), 2)
 
     def test_07_studio_history_drawer_slow_smooth_slide_and_opacity(self):
-        from PyQt6.QtCore import QParallelAnimationGroup
+        from PyQt6.QtCore import QParallelAnimationGroup, Qt
         from PyQt6.QtWidgets import QGraphicsBlurEffect, QGraphicsOpacityEffect
         from core.database import chat_db as cdb
         from gui.controllers import focus_animator as fa_mod
@@ -498,6 +498,7 @@ class TestStage14StudioMediaScrollProactiveSync(unittest.TestCase):
                 frame = sf_mod.StudioFrame(main_window=_FakeMain())
                 try:
                     frame.resize(498, 556)
+                    self.assertTrue(frame.drawer.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground))
                     self.assertIsNone(frame.drawer.graphicsEffect())
                     frame.open_drawer()
                     self.assertEqual(frame.drawer.x(), 8)
@@ -510,10 +511,19 @@ class TestStage14StudioMediaScrollProactiveSync(unittest.TestCase):
                         QGraphicsBlurEffect.BlurHint.PerformanceHint,
                     )
 
-                    frame.drawer_anim.setCurrentTime(120)
+                    frame.drawer_anim.setCurrentTime(0)
+                    self.app.processEvents()
+                    t0_img = frame.drawer.grab().toImage()
+                    self.assertEqual(t0_img.pixelColor(t0_img.width() // 2, t0_img.height() // 2).alpha(), 0)
+
+                    frame.drawer_anim.setCurrentTime(160)
                     self.app.processEvents()
                     self.assertEqual(frame.drawer.x(), 8)
                     self.assertEqual(frame.drawer.width(), frame.DRAWER_TARGET_WIDTH)
+                    mid_img = frame.drawer.grab().toImage()
+                    self.assertLessEqual(mid_img.pixelColor(0, 0).alpha(), 15)
+                    self.assertGreater(mid_img.pixelColor(mid_img.width() // 2, mid_img.height() // 2).alpha(), 20)
+                    self.assertLess(mid_img.pixelColor(mid_img.width() // 2, mid_img.height() // 2).alpha(), 230)
 
                     frame.drawer_anim.stop()
                     frame.drawer_anim.finished.emit()
