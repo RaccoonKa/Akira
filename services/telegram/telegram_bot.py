@@ -487,6 +487,21 @@ def push_context_snapshot_to_server(force: bool = False) -> bool:
     return False
 
 
+def resolve_telegram_ws_url(device_id: str, cfg: dict | None = None) -> str:
+    resolved_hub_base = get_hub_base_url(cfg)
+    resolved_netloc = urlparse(resolved_hub_base).netloc if resolved_hub_base else ""
+    if SERVER_HOST and SERVER_HOST != _DEFAULT_SERVER_HOST and SERVER_HOST != resolved_netloc:
+        override = str(SERVER_HOST).strip()
+        if "://" in override:
+            parsed = urlparse(override)
+            ws_scheme = "wss" if parsed.scheme.lower() in ("https", "wss") else "ws"
+            base_path = parsed.path.rstrip("/")
+            return f"{ws_scheme}://{parsed.netloc}{base_path}/ws/{device_id}"
+        ws_scheme = "wss" if resolved_hub_base.lower().startswith(("https://", "wss://")) else "ws"
+        return f"{ws_scheme}://{override}/ws/{device_id}"
+    return get_hub_ws_url(device_id, cfg=cfg)
+
+
 def send_text_to_server(text: str):
     _enqueue_message({"action": "text_notification", "text": text})
 
@@ -621,14 +636,7 @@ class TelegramBotThread(QThread):
     async def _client_loop(self):
         global pending_token_registration, outgoing_queue, _initial_pull_completed
         device_id = get_device_uuid()
-        cfg_init = load_config()
-        resolved_hub_base = get_hub_base_url(cfg_init)
-        resolved_netloc = urlparse(resolved_hub_base).netloc if resolved_hub_base else ""
-        ws_url = (
-            f"ws://{SERVER_HOST}/ws/{device_id}"
-            if SERVER_HOST and SERVER_HOST != _DEFAULT_SERVER_HOST and SERVER_HOST != resolved_netloc
-            else get_hub_ws_url(device_id, cfg=cfg_init)
-        )
+        ws_url = resolve_telegram_ws_url(device_id)
         if not ws_url:
             logger.info("[TelegramBot]: Адрес хаба (hub_url / AKIRA_HUB_URL) не настроен — подключение отложено.")
             return

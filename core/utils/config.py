@@ -355,12 +355,14 @@ def save_config(config_data: dict):
 def get_hub_base_url(cfg: dict | None = None) -> str:
     env_url = os.environ.get("AKIRA_HUB_URL", "").strip()
     raw = env_url
-    if not raw:
-        data = cfg if isinstance(cfg, dict) else load_config()
-        raw = str(data.get("hub_url", "") or "").strip()
+    if not raw and isinstance(cfg, dict):
+        raw = str(cfg.get("hub_url", "") or "").strip()
     if not raw:
         private_hub = _read_private_json_file("hub_config.json")
         raw = str(private_hub.get("hub_url", "") or "").strip()
+    if not raw and cfg is None:
+        data = load_config()
+        raw = str(data.get("hub_url", "") or "").strip()
     if not raw:
         raw = str(DEFAULT_HUB_URL or "").strip()
     if not raw:
@@ -377,6 +379,7 @@ def get_hub_ws_url(device_id: str, cfg: dict | None = None) -> str:
     parsed = urlparse(base_url)
     if not parsed.netloc:
         return ""
-    ws_scheme = "wss" if parsed.scheme == "https" else "ws"
+    scheme_low = parsed.scheme.lower()
+    ws_scheme = "wss" if scheme_low in ("https", "wss") else "ws"
     base_path = parsed.path.rstrip("/")
     return f"{ws_scheme}://{parsed.netloc}{base_path}/ws/{device_id}"

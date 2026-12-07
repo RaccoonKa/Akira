@@ -321,6 +321,43 @@ class TestStage10TelegramCloudSync(unittest.TestCase):
             self.assertEqual(sent_ws_messages[1]["action"], "push_git_commits")
             self.assertEqual(len(sent_ws_messages[1]["commits"]), 2)
 
+    def test_06_https_hub_url_converts_to_wss_without_port_8000(self):
+        from core.utils import config as cfg_mod
+        from services.telegram import telegram_bot as tg_mod
+
+        with tempfile.TemporaryDirectory(prefix="akira_wss_hub_") as tmp:
+            tmp_path = Path(tmp)
+            private_dir = tmp_path / "private"
+            private_dir.mkdir(parents=True)
+            (private_dir / "hub_config.json").write_text(
+                json.dumps({"hub_url": "https://akira-hub.duckdns.org/"}),
+                encoding="utf-8",
+            )
+
+            stale_cfg = {"hub_url": "http://10.0.0.99:8000"}
+            with patch.dict(os.environ, {}, clear=False), \
+                    patch.object(cfg_mod, "USER_DATA_DIR", str(tmp_path)), \
+                    patch.object(cfg_mod, "ROOT_DIR", str(tmp_path)), \
+                    patch.object(cfg_mod, "load_config", return_value=stale_cfg):
+                os.environ.pop("AKIRA_HUB_URL", None)
+
+                base = cfg_mod.get_hub_base_url()
+                ws_url = cfg_mod.get_hub_ws_url("dev-https-1")
+                tg_ws_url = tg_mod.resolve_telegram_ws_url("dev-https-1")
+
+                self.assertEqual(base, "https://akira-hub.duckdns.org")
+                self.assertEqual(ws_url, "wss://akira-hub.duckdns.org/ws/dev-https-1")
+                self.assertEqual(tg_ws_url, "wss://akira-hub.duckdns.org/ws/dev-https-1")
+                self.assertNotIn(":8000", ws_url)
+                self.assertFalse(ws_url.startswith("ws://"))
+
+                http_ws = cfg_mod.get_hub_ws_url("dev-http-1", {"hub_url": "http://10.0.0.5:9000"})
+                self.assertEqual(http_ws, "ws://10.0.0.5:9000/ws/dev-http-1")
+
+                https_ws = cfg_mod.get_hub_ws_url("dev-https-2", {"hub_url": "https://akira-hub.duckdns.org"})
+                self.assertEqual(https_ws, "wss://akira-hub.duckdns.org/ws/dev-https-2")
+                self.assertNotIn(":8000", https_ws)
+
 
 if __name__ == "__main__":
     unittest.main()
