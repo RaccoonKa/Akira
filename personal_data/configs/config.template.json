@@ -21,6 +21,8 @@
     "is_mini_mode": false,
     "is_whisper_mode": false,
     "is_ambient_chatter_enabled": true,
+    "live_vision_enabled": false,
+    "live_vision_ambient_enabled": false,
     "telegram_cloud_chat_enabled": true,
     "new_year_greeted_year": 0,
     "work_apps": [

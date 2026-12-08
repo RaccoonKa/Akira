@@ -567,6 +567,20 @@ class LLMProvider:
         except Exception as exc:
             logger.debug("Git commit memory prompt block unavailable: %s", exc)
 
+        try:
+            from services.vision_observer import get_vision_observer
+            scene_ctx = get_vision_observer().get_fresh_scene_context()
+            if scene_ctx:
+                sections.append(
+                    f"\n\n--- НАБЛЮДЕНИЕ С ВЕБ-КАМЕРЫ (ЖИВОЕ ЗРЕНИЕ) ---\n"
+                    f"Сейчас в кадре: {scene_ctx}\n"
+                    "ИНСТРУКЦИЯ: Учитывай эту обстановку естественно только если это к месту в разговоре; "
+                    "не перечисляй технические детали камеры и не навязывай описание, если тебя не спрашивали.\n"
+                    "-------------------------------------------------"
+                )
+        except Exception as exc:
+            logger.debug("Live Vision scene context unavailable: %s", exc)
+
         with track_stage("memory_search", logger):
             lore_snippet = self.lore_rag.get_relevant_lore(user_text)
             if lore_snippet:
@@ -891,8 +905,9 @@ class LLMProvider:
     def _record_compact_turn(self, user_text: str, assistant_text: str, source: str = "compact"):
         if source not in ("compact", "telegram"):
             return
-        u_clean = str(user_text or "").strip()
-        a_clean = str(assistant_text or "").strip()
+        from services.vision_observer import strip_base64_images_from_text
+        u_clean = strip_base64_images_from_text(str(user_text or "")).strip()
+        a_clean = strip_base64_images_from_text(str(assistant_text or "")).strip()
         if not u_clean and not a_clean:
             return
         if source == "telegram" and u_clean and not u_clean.startswith("[Telegram]"):
@@ -1023,12 +1038,175 @@ class LLMProvider:
             return [dict(item) for item in self.history]
 
     def _append_history_pair(self, user_content: str, assistant_content: str) -> list[dict]:
+        from services.vision_observer import strip_base64_images_from_text
+        clean_user = strip_base64_images_from_text(str(user_content or ""))
+        clean_assistant = strip_base64_images_from_text(str(assistant_content or ""))
         with self._history_lock:
-            self.history.append({"role": "user", "content": user_content})
-            self.history.append({"role": "assistant", "content": assistant_content})
+            self.history.append({"role": "user", "content": clean_user})
+            self.history.append({"role": "assistant", "content": clean_assistant})
             if len(self.history) > self.max_history:
                 self.history = self.history[-self.max_history:]
             return [dict(item) for item in self.history[-6:-2]] if len(self.history) > 2 else []
+
+    def call_vision_raw(
+        self,
+        prompt_text: str,
+        image_data_urls: list[str],
+        detail: str = "low",
+        max_tokens: int = 90,
+        temperature: float = 0.2,
+        usage_source: str = "vision_ambient",
+    ) -> str:
+        success, err = self._init_routerai()
+        if not success:
+            raise RuntimeError(err)
+
+        content_parts: list[dict] = [{"type": "text", "text": str(prompt_text or "").strip()}]
+        norm_detail = "high" if str(detail or "low").strip().lower() == "high" else "low"
+        for url in (image_data_urls or [])[:2]:
+            if url:
+                content_parts.append({
+                    "type": "image_url",
+                    "image_url": {"url": str(url), "detail": norm_detail},
+                })
+        messages = [{"role": "user", "content": content_parts}]
+
+        def _invoke(model_slug: str) -> str:
+            response = self.routerai_client.chat.completions.create(
+                model=model_slug,
+                messages=messages,
+                temperature=float(temperature),
+                max_tokens=int(max_tokens),
+            )
+            try:
+                get_usage_tracker().record_from_response_payload(
+                    response,
+                    source=usage_source,
+                    slot="vision",
+                    model_slug=model_slug,
+                    trace_id=get_trace_id(),
+                )
+            except Exception as exc:
+                logger.debug("Usage tracking skipped in call_vision_raw: %s", exc)
+            choice = response.choices[0] if response.choices else None
+            if not choice:
+                return ""
+            raw = choice.message.content
+            if not raw:
+                raw = getattr(choice.message, "reasoning", "")
+            return str(raw or "").strip()
+
+        answer, _ = get_model_resolver().execute_sync_with_recovery(
+            "vision",
+            self._routerai_api_key,
+            _invoke,
+        )
+        return answer
+
+    def ask_vision(
+        self,
+        user_text: str,
+        image_data_urls: list[str],
+        detail: str = "low",
+        max_tokens: int = 90,
+        temperature: float = 0.2,
+        source: str = "compact",
+        is_voice: bool = False,
+    ) -> str:
+        from services.vision_observer import strip_base64_images_from_text
+
+        clean_query = strip_base64_images_from_text(str(user_text or "")).strip()
+        if self._is_prompt_extraction_attempt(clean_query):
+            warm_reply = random.choice(self.WARM_PROMPT_LEAK_REPLIES)
+            self._append_history_pair(clean_query, warm_reply)
+            self._record_compact_turn(clean_query, warm_reply, source=source)
+            return warm_reply
+
+        tracker = get_usage_tracker()
+        budget_ok, budget_msg = tracker.check_budget(source="vision")
+        if not budget_ok:
+            tracker.notify_budget_alert(budget_msg)
+            return budget_msg
+
+        success, err = self._init_routerai()
+        if not success:
+            return err
+
+        norm_detail = "high" if str(detail or "low").strip().lower() == "high" else "low"
+        vision_hint = (
+            "Ты смотришь на свежий кадр с веб-камеры пользователя. "
+            "Ответь живо, естественно, от женского лица Акиры и строго на русском языке. "
+            "Не упоминай разрешение, пиксели, base64, режимы low/high или токены."
+        )
+        content_parts: list[dict] = [{"type": "text", "text": f"{vision_hint}\n\nВопрос пользователя: {clean_query}"}]
+        for url in (image_data_urls or [])[:2]:
+            if url:
+                content_parts.append({
+                    "type": "image_url",
+                    "image_url": {"url": str(url), "detail": norm_detail},
+                })
+
+        history_snapshot = self._snapshot_history()
+        messages = self._build_routerai_messages(
+            clean_query,
+            history_snapshot,
+            source=source,
+            final_user_message={"role": "user", "content": content_parts},
+        )
+
+        def _invoke(model_slug: str) -> str:
+            response = self.routerai_client.chat.completions.create(
+                model=model_slug,
+                messages=messages,
+                temperature=float(temperature),
+                max_tokens=int(max_tokens),
+            )
+            try:
+                tracker.record_from_response_payload(
+                    response,
+                    source="vision",
+                    slot="vision",
+                    model_slug=model_slug,
+                    trace_id=get_trace_id(),
+                )
+            except Exception as exc:
+                logger.debug("Usage tracking skipped in ask_vision: %s", exc)
+            choice = response.choices[0] if response.choices else None
+            if not choice:
+                raise ValueError("RouterAI vision returned empty response")
+            raw = choice.message.content
+            if not raw:
+                raw = getattr(choice.message, "reasoning", "")
+            return str(raw or "").strip()
+
+        try:
+            answer, used_model = get_model_resolver().execute_sync_with_recovery(
+                "vision",
+                self._routerai_api_key,
+                _invoke,
+            )
+        except Exception as e:
+            logger.error("Live Vision LLM error: %s", sanitize_log_text(e))
+            return self._format_friendly_error()
+
+        answer = self._finalize_model_answer(answer, clean_query, "vision", usage_source="vision")
+        answer = strip_base64_images_from_text(answer)
+        recent_ctx = self._append_history_pair(clean_query, answer)
+        self._record_compact_turn(clean_query, answer, source=source)
+
+        if self.routerai_client and clean_query:
+            try:
+                self.memory.extract_facts_async(
+                    self.routerai_client,
+                    used_model,
+                    clean_query,
+                    answer,
+                    recent_context=recent_ctx or None,
+                )
+            except Exception as exc:
+                logger.debug("Memory fact extraction skipped after ask_vision: %s", exc)
+
+        return answer
 
     def ask(self, user_text: str, raw_user_text: str = None, source: str = "compact", is_voice: bool = False):
         scope = trace_context() if get_trace_id() == "-" else contextlib.nullcontext()

@@ -170,6 +170,8 @@ DEFAULT_CONFIG = {
     "is_mini_mode": False,
     "is_whisper_mode": False,
     "is_ambient_chatter_enabled": True,
+    "live_vision_enabled": False,
+    "live_vision_ambient_enabled": False,
     "telegram_cloud_chat_enabled": True,
     "new_year_greeted_year": 0,
     "work_apps": [

@@ -1082,6 +1082,12 @@ class SystemActions:
         return spotify_manager.stop()
 
     @staticmethod
+    def vision_inspect(text="", slots=None, llm=None):
+        from services.vision_observer import get_vision_observer
+        _, reply = get_vision_observer().inspect_scene(text, llm=llm)
+        return reply
+
+    @staticmethod
     def take_screenshot():
         screenshots_dir = os.path.normpath(get_user_data_path("screenshots"))
         os.makedirs(screenshots_dir, exist_ok=True)

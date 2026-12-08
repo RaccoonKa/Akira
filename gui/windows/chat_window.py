@@ -357,6 +357,14 @@ class MainWindow(QWidget):
         cfg_modules = self.config.get("modules", {}) if isinstance(self.config, dict) else {}
         if cfg_modules.get("vision", False):
             self._schedule_startup_timer(12500, self.start_vision)
+        try:
+            from services.vision_observer import get_vision_observer
+            observer = get_vision_observer()
+            observer.attach_main_window(self)
+            if isinstance(self.config, dict) and self.config.get("live_vision_enabled", False):
+                self._schedule_startup_timer(12800, self._sync_live_vision)
+        except Exception as e:
+            logger.debug("VisionObserver startup attach skipped: %s", e)
 
         atexit.register(volume_ducker.force_restore)
         atexit.register(self._save_exit_timestamp)
@@ -1808,6 +1816,7 @@ class MainWindow(QWidget):
         self._settings_open = False
         self.settings_panel.speak_requested.connect(self.speak_reply)
         self.settings_panel.vision_state_changed.connect(self.on_vision_state_changed)
+        self.settings_panel.live_vision_state_changed.connect(self.on_live_vision_state_changed)
         self.settings_panel.fps_changed.connect(self.apply_framerate)
 
         self.content_layout.addWidget(self.settings_panel, 0, 0,
@@ -2736,6 +2745,23 @@ class MainWindow(QWidget):
         else:
             QTimer.singleShot(2000, self.stop_vision)
 
+    def _sync_live_vision(self):
+        if getattr(self, "_is_shutting_down", False):
+            return
+        try:
+            from services.vision_observer import get_vision_observer
+            observer = get_vision_observer()
+            observer.attach_main_window(self)
+            observer.sync_with_config(load_config())
+        except Exception as e:
+            logger.debug("Live Vision sync skipped: %s", e)
+
+    def on_live_vision_state_changed(self, enabled: bool, ambient_enabled: bool):
+        if isinstance(self.config, dict):
+            self.config["live_vision_enabled"] = bool(enabled)
+            self.config["live_vision_ambient_enabled"] = bool(ambient_enabled)
+        self._sync_live_vision()
+
     def on_unknown_user(self):
         cfg = load_config()
         modules = cfg.get("modules", {})
@@ -3055,6 +3081,11 @@ class MainWindow(QWidget):
         if hasattr(self, 'tts_thread') and self.tts_thread:
             self._stop_worker_cooperatively(self.tts_thread, stop_method="stop", wait_ms=1500)
 
+        try:
+            from services.vision_observer import get_vision_observer
+            get_vision_observer().stop()
+        except Exception as e:
+            logger.debug("VisionObserver stop skipped during shutdown: %s", e)
         self.stop_vision()
         if hasattr(self, 'vision_thread') and self.vision_thread:
             self._stop_worker_cooperatively(self.vision_thread, stop_method="stop", wait_ms=1000)

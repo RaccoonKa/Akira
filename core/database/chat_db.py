@@ -349,6 +349,8 @@ class StudioChatDatabase:
                 conn.close()
 
     def add_message(self, session_id: int, role: str, content: str, attached_file: str = None, emotion: str = "neutral") -> int:
+        from services.vision_observer import strip_base64_images_from_text
+        clean_content = strip_base64_images_from_text(content) if content and "data:image/" in str(content) else content
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         with self.db_lock:
             conn = self._get_connection()
@@ -357,7 +359,7 @@ class StudioChatDatabase:
                 cursor.execute("""
                     INSERT INTO messages (session_id, role, content, attached_file, emotion, created_at)
                     VALUES (?, ?, ?, ?, ?, ?)
-                """, (session_id, role, content, attached_file, emotion, now))
+                """, (session_id, role, clean_content, attached_file, emotion, now))
                 msg_id = cursor.lastrowid
                 cursor.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", (now, session_id))
                 self._sync_fts_session_locked(cursor, session_id)

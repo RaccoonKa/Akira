@@ -137,6 +137,8 @@ SPEECH_HINTS = {
     "face_recognition": "Если включишь эту функцию, я буду узнавать тебя в лицо. Смогу радостно здороваться при твоем возвращении и защищать систему от чужих глаз.",
     "eye_tracking": "С этой функцией, я смогу следить за твоими глазками. Если замечу, что часто моргаешь или долго сидишь с закрытыми глазами — я заботливо предложу отдохнуть!",
     "gestures": "С жестами я смогу понимать тебя без слов. Покажешь кулак — заблокирую твой компьютер, чтобы никто не получил к нему доступ кроме тебя. Покажешь ладонь — поставлю музыку на паузу. Почти магия!",
+    "live_vision": "Живое зрение позволяет мне по твоему вопросу посмотреть в камеру, узнать предмет у тебя в руках или прочитать текст. По умолчанию выключено ради приватности; кадры уходят в RouterAI только когда ты сама просишь посмотреть.",
+    "live_vision_ambient": "Экспериментальный фоновый режим: при заметной смене обстановки в кадре я раз в 25 секунд тихо запоминаю короткую строку о сцене через RouterAI (расходует немного баланса). Если выключено — 0 токенов в простое.",
     "music_service": "Выбери, где мне включать музыку! Если переключатель включен — я буду ставить треки и запускать твою волну рекомендаций в Спотике, а если выключен — в Яндексе.",
     "routerai": "Подключив RouterAI, ты откроешь для меня продвинутые нейросети в Студии: быстрый DeepSeek, умный Gemini Neon и мощный Gemini Carbon! Вход займёт пару секунд через Яндекс или ВК, а ключ подтянется сам.",
     "ide_bridge": "Это мой локальный мост для VS Code и Antigravity IDE! Скопируй адрес сервера, выбери OpenAI Compatible в настройках агента, и я смогу сама писать код, править файлы и подписывать коммиты своим именем.",
@@ -1268,6 +1270,7 @@ class ModernToggle(QWidget):
 class SettingsFrame(QFrame, FocusSnapshotMixin):
     speak_requested = pyqtSignal(str)
     vision_state_changed = pyqtSignal(bool)
+    live_vision_state_changed = pyqtSignal(bool, bool)
     fps_changed = pyqtSignal(int)
     theme_changed = pyqtSignal(str)
 
@@ -1285,6 +1288,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         self.speaker_verifier = SpeakerVerifier(threshold=0.70)
         self.spotify_manager = SpotifyManager()
         self.saved_vision_state = False
+        self.saved_live_vision_state = (False, False)
         self.update_download_url = None
         self.downloader_thread = None
         self.preview_sound = QSoundEffect(self)
@@ -1917,6 +1921,33 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         row_sens.addWidget(self.gestures_toggle)
 
         cell_vis_l.addLayout(row_sens)
+
+        row_live_vis = QHBoxLayout()
+        row_live_vis.setSpacing(4)
+        lbl_live_vis = QLabel("Живое зрение (понимание сцены через камеру)")
+        lbl_live_vis.setObjectName("ToggleLabel")
+        lbl_live_vis.setWordWrap(True)
+        lbl_live_vis.setMinimumWidth(0)
+        lbl_live_vis.setFont(QFont(self.font_family, 8))
+        row_live_vis.addWidget(lbl_live_vis, 1)
+        row_live_vis.addWidget(self._create_hint_button("live_vision"))
+        self.live_vision_toggle = ModernToggle(parent=cell_vis)
+        row_live_vis.addWidget(self.live_vision_toggle)
+        cell_vis_l.addLayout(row_live_vis)
+
+        row_live_amb = QHBoxLayout()
+        row_live_amb.setSpacing(4)
+        lbl_live_amb = QLabel("Фоновое наблюдение (VLM, опционально)")
+        lbl_live_amb.setObjectName("ToggleLabel")
+        lbl_live_amb.setWordWrap(True)
+        lbl_live_amb.setMinimumWidth(0)
+        lbl_live_amb.setFont(QFont(self.font_family, 8))
+        row_live_amb.addWidget(lbl_live_amb, 1)
+        row_live_amb.addWidget(self._create_hint_button("live_vision_ambient"))
+        self.live_vision_ambient_toggle = ModernToggle(parent=cell_vis)
+        row_live_amb.addWidget(self.live_vision_ambient_toggle)
+        cell_vis_l.addLayout(row_live_amb)
+
         self.card_bio.add_widget(cell_vis)
         scroll_layout.addWidget(self.card_bio)
 
@@ -2232,6 +2263,8 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         self.face_rec_toggle.toggled.connect(self.auto_save)
         self.eye_tracking_toggle.toggled.connect(self.auto_save)
         self.gestures_toggle.toggled.connect(self.auto_save)
+        self.live_vision_toggle.toggled.connect(self.auto_save)
+        self.live_vision_ambient_toggle.toggled.connect(self.auto_save)
         if hasattr(self, "input_daily_budget"):
             self.input_daily_budget.editingFinished.connect(self.auto_save)
         if hasattr(self, "input_ide_budget"):
@@ -3390,6 +3423,8 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
             self.face_rec_toggle,
             self.eye_tracking_toggle,
             self.gestures_toggle,
+            self.live_vision_toggle,
+            self.live_vision_ambient_toggle,
         ):
             tog.set_theme(self.current_theme)
         for combo_attr in ("gender_combo", "combo_portrait_category", "theme_combo", "alarm_sound_combo"):
@@ -3529,6 +3564,17 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         self.eye_tracking_toggle.blockSignals(False)
         self.gestures_toggle.blockSignals(False)
 
+        live_vis_on = bool(cfg.get("live_vision_enabled", False))
+        live_amb_on = bool(cfg.get("live_vision_ambient_enabled", False))
+        self.saved_live_vision_state = (live_vis_on, live_amb_on)
+        self.live_vision_toggle.blockSignals(True)
+        self.live_vision_ambient_toggle.blockSignals(True)
+        self.live_vision_toggle.setChecked(live_vis_on)
+        self.live_vision_ambient_toggle.setChecked(live_amb_on)
+        self.live_vision_ambient_toggle.setEnabled(live_vis_on)
+        self.live_vision_toggle.blockSignals(False)
+        self.live_vision_ambient_toggle.blockSignals(False)
+
         self._update_face_count_ui()
         self._update_theme_ui()
 
@@ -3605,6 +3651,12 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         any_vision_on = face_on or eye_on or gest_on
         config_data["modules"]["vision"] = any_vision_on
 
+        live_vis_on = bool(self.live_vision_toggle.isChecked())
+        live_amb_on = bool(self.live_vision_ambient_toggle.isChecked())
+        self.live_vision_ambient_toggle.setEnabled(live_vis_on)
+        config_data["live_vision_enabled"] = live_vis_on
+        config_data["live_vision_ambient_enabled"] = live_amb_on
+
         try:
             save_config(config_data)
             self._update_telegram_cloud_status_ui()
@@ -3621,6 +3673,11 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
             if any_vision_on != self.saved_vision_state:
                 self.saved_vision_state = any_vision_on
                 self.vision_state_changed.emit(any_vision_on)
+
+            new_live_state = (live_vis_on, live_amb_on)
+            if new_live_state != self.saved_live_vision_state:
+                self.saved_live_vision_state = new_live_state
+                self.live_vision_state_changed.emit(live_vis_on, live_amb_on)
 
         except Exception as e:
             self.status_label.setText("✕ ОШИБКА")

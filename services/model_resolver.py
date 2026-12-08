@@ -22,12 +22,21 @@ DEFAULT_SLOT_MODELS = {
     "kasumi": "deepseek/deepseek-v4.1-flash",
     "ginga": "deepseek/deepseek-v4-pro-0813",
     "uchuu": "google/gemini-4-neon",
+    "vision": "qwen/qwen3-vl-30b-a3b-instruct",
+}
+
+SLOT_STATIC_FALLBACKS = {
+    "vision": [
+        "qwen/qwen3-vl-8b-instruct",
+        "qwen/qwen2.5-vl-7b-instruct",
+    ],
 }
 
 SLOT_RECOVERY_KEYWORDS = {
     "kasumi": ["deepseek", "flash"],
     "ginga": ["pro", "deepseek", "neon"],
     "uchuu": ["neon", "gemini", "pro", "carbon"],
+    "vision": ["qwen3-vl", "qwen2.5-vl", "qwen", "vl"],
 }
 
 MODEL_UNAVAILABLE_MARKERS = (
@@ -105,7 +114,14 @@ def _extract_slot_candidates(raw_data: Any, slot: str, excluded: set[str]) -> li
 
 def _score_candidate_for_slot(model_id: str, slot: str) -> tuple[int, int] | None:
     low = model_id.lower()
-    if any(bad in low for bad in ("embed", "tts", "whisper", "audio", "image", "moderation")):
+    if any(bad in low for bad in ("embed", "tts", "whisper", "audio", "moderation", "image-gen", "txt2img")):
+        return None
+    if slot == "vision":
+        if "qwen" not in low:
+            return None
+        if "vl" not in low and "vision" not in low:
+            return None
+    elif "image" in low:
         return None
     keywords = SLOT_RECOVERY_KEYWORDS.get(slot, [])
     hits = 0
@@ -234,6 +250,8 @@ class ModelResolver:
                         else:
                             for key, val in parsed.items():
                                 slots[key] = val
+                            if any(k not in parsed for k in DEFAULT_SLOT_MODELS):
+                                needs_rewrite = True
                     else:
                         needs_rewrite = True
                 except Exception as exc:
@@ -384,7 +402,11 @@ class ModelResolver:
             return res, current_model
 
         vps_candidates = await self.async_fetch_vps_candidates(slot, failed_models)
-        for cand in vps_candidates:
+        static_fallbacks = [
+            cand for cand in SLOT_STATIC_FALLBACKS.get(slot, [])
+            if cand not in failed_models and cand not in vps_candidates
+        ]
+        for cand in vps_candidates + static_fallbacks:
             ok, res = await _try_one(cand)
             if ok:
                 self.update_slot(slot, cand)
@@ -444,8 +466,12 @@ class ModelResolver:
             failed_models.add(current_model)
             last_exc: Exception = exc
 
-        vps_candidates = self._run_coro_sync(self.async_fetch_vps_candidates(slot, failed_models))
-        for cand in vps_candidates or []:
+        vps_candidates = self._run_coro_sync(self.async_fetch_vps_candidates(slot, failed_models)) or []
+        static_fallbacks = [
+            cand for cand in SLOT_STATIC_FALLBACKS.get(slot, [])
+            if cand not in failed_models and cand not in vps_candidates
+        ]
+        for cand in list(vps_candidates) + static_fallbacks:
             try:
                 res = attempt_fn(cand)
                 self.update_slot(slot, cand)

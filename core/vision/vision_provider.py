@@ -22,6 +22,8 @@ class VisionThread(QThread):
         self.camera_index = camera_index
         self.is_running = True
         self._stop_event = threading.Event()
+        self._frame_lock = threading.Lock()
+        self._frame_ts = 0.0
         self.current_frame = None
 
         self.gesture_detector = None
@@ -49,6 +51,14 @@ class VisionThread(QThread):
         except Exception as e:
             logger.debug("VisionThread modules config reload failed: %s", e)
 
+    def get_latest_frame(self, max_age_sec: float = 3.0):
+        with self._frame_lock:
+            if self.current_frame is None:
+                return None
+            if max_age_sec > 0.0 and (time.monotonic() - self._frame_ts) > max_age_sec:
+                return None
+            return self.current_frame.copy()
+
     def _should_stop(self) -> bool:
         return (not self.is_running) or self._stop_event.is_set() or self.isInterruptionRequested()
 
@@ -72,7 +82,11 @@ class VisionThread(QThread):
 
             if is_akira_busy:
                 if cap is not None and cap.isOpened():
-                    cap.read()
+                    ret_busy, frame_busy = cap.read()
+                    if ret_busy and frame_busy is not None and frame_busy.size > 0:
+                        with self._frame_lock:
+                            self.current_frame = frame_busy.copy()
+                            self._frame_ts = time.monotonic()
                 self._sleep_interruptible(0.1)
                 continue
 
@@ -135,13 +149,17 @@ class VisionThread(QThread):
                 self._sleep_interruptible(0.06)
                 continue
 
-            if self.current_frame is not None and np.array_equal(frame, self.current_frame):
+            with self._frame_lock:
+                prev_frame = self.current_frame
+            if prev_frame is not None and np.array_equal(frame, prev_frame):
                 self.last_face_found = False
                 self.last_is_owner = False
                 self._sleep_interruptible(0.06)
                 continue
 
-            self.current_frame = frame.copy()
+            with self._frame_lock:
+                self.current_frame = frame.copy()
+                self._frame_ts = time.monotonic()
             self.frame_counter += 1
             now = time.time()
 

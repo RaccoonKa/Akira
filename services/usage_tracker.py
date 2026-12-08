@@ -24,6 +24,10 @@ MODEL_FALLBACK_RATES_RUB_PER_1M: tuple[tuple[str, tuple[float, float, float, flo
     ("deepseek", (35.0, 8.75, 140.0, 140.0)),
     ("gemini-4-neon", (30.0, 7.5, 120.0, 120.0)),
     ("gemini-2.5-flash-lite", (10.0, 2.5, 40.0, 40.0)),
+    ("qwen3-vl-30b", (20.0, 5.0, 80.0, 80.0)),
+    ("qwen3-vl", (15.0, 3.75, 60.0, 60.0)),
+    ("qwen2.5-vl", (15.0, 3.75, 60.0, 60.0)),
+    ("qwen", (20.0, 5.0, 80.0, 80.0)),
     ("gemini", (90.0, 22.5, 360.0, 360.0)),
     ("gpt-4o-mini", (15.0, 7.5, 60.0, 60.0)),
     ("gpt", (180.0, 90.0, 720.0, 720.0)),
@@ -495,7 +499,7 @@ class UsageTracker:
         today_date = self._local_date_str(now)
         today_start = self._local_midnight_timestamp(now)
         month_start = now - (30.0 * 86400.0)
-        akira_sources = ("chat", "studio", "voice", "telegram", "compact", "memory")
+        akira_sources = ("chat", "studio", "voice", "telegram", "compact", "memory", "vision", "vision_ambient")
 
         with self.lock:
             now_mono = time.monotonic()
