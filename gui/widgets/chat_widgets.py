@@ -7,6 +7,7 @@ import time
 from PyQt6.QtCore import (
     QByteArray,
     QEasingCurve,
+    QEvent,
     QPointF,
     QRect,
     QRectF,
@@ -1329,11 +1330,14 @@ class ChatFrame(QFrame):
         input_layout.addWidget(self.attach_button)
 
         self._active_chat_model = "hikari"
+        self._last_hover_emotion = ""
+        self._hover_emotion_key = "happy"
         self.model_switch_btn = QPushButton("Hikari")
         self.model_switch_btn.setObjectName("ChatModelSwitchBtn")
         self.model_switch_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.model_switch_btn.setFixedSize(56, 32)
         self.model_switch_btn.clicked.connect(self._toggle_chat_model)
+        self.model_switch_btn.installEventFilter(self)
         self.model_switch_btn.hide()
         input_layout.addWidget(self.model_switch_btn)
 
@@ -1373,9 +1377,27 @@ class ChatFrame(QFrame):
         self.send_button.setIconSize(QSize(16, 16))
         self._style_model_switch_btn()
 
+    def _pick_next_hover_emotion(self):
+        pool = ["happy", "sad", "angry", "surprise"]
+        candidates = [e for e in pool if e != getattr(self, "_last_hover_emotion", "")]
+        chosen = random.choice(candidates) if candidates else "happy"
+        self._last_hover_emotion = chosen
+        self._hover_emotion_key = chosen
+        self._style_model_switch_btn()
+
+    def eventFilter(self, obj, event):
+        if obj is getattr(self, "model_switch_btn", None) and event.type() == QEvent.Type.Enter:
+            self._pick_next_hover_emotion()
+        return super().eventFilter(obj, event)
+
     def _style_model_switch_btn(self):
         if not hasattr(self, "model_switch_btn"):
             return
+        palette = self.light_palette if self.current_theme == "light" else self.dark_palette
+        emo_key = getattr(self, "_hover_emotion_key", "happy")
+        h, s, v = palette.get(emo_key, palette["happy"])
+        col = QColor.fromHsv(int(h) % 360, int(s), int(v))
+        r, g, b = col.red(), col.green(), col.blue()
         if self.current_theme == "light":
             css = (
                 "QPushButton#ChatModelSwitchBtn {"
@@ -1387,9 +1409,9 @@ class ChatFrame(QFrame):
                 " font-size: 10px;"
                 "}"
                 "QPushButton#ChatModelSwitchBtn:hover {"
-                " background-color: #111318;"
-                " color: #ffffff;"
-                " border: 1.2px solid #111318;"
+                f" background-color: rgba({r}, {g}, {b}, 0.16);"
+                f" color: rgb({r}, {g}, {b});"
+                f" border: 1.4px solid rgb({r}, {g}, {b});"
                 "}"
             )
         else:
@@ -1403,9 +1425,9 @@ class ChatFrame(QFrame):
                 " font-size: 10px;"
                 "}"
                 "QPushButton#ChatModelSwitchBtn:hover {"
-                " background-color: rgba(40, 36, 26, 0.95);"
+                f" background-color: rgba({r}, {g}, {b}, 0.22);"
                 " color: #ffffff;"
-                " border: 1px solid #ded7c4;"
+                f" border: 1.2px solid rgb({r}, {g}, {b});"
                 "}"
             )
         self.model_switch_btn.setStyleSheet(css)

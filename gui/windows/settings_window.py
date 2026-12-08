@@ -566,18 +566,21 @@ class IntegrationSubGroup(QFrame):
         return margins.top() + margins.bottom() + self.header_widget.height()
 
     def _viewport_width_hint(self) -> int:
-        if self.width() > 120:
-            margins = self.root_l.contentsMargins()
-            return max(140, self.width() - margins.left() - margins.right())
+        vp_w = self.content_viewport.width() if hasattr(self, "content_viewport") else 0
+        if self.content_viewport.isVisible() and vp_w > 80:
+            return vp_w
+        margins = self.root_l.contentsMargins()
+        if self.width() > 80:
+            return max(100, self.width() - margins.left() - margins.right() - 2)
         p = self.parentWidget()
-        if p is not None and p.width() > 140:
-            return max(140, p.width() - 20)
-        return 250
+        if p is not None and p.width() > 100:
+            return max(100, p.width() - margins.left() - margins.right() - 2)
+        return 220
 
     def _measure_content_height(self, width_hint: int) -> int:
-        w = max(140, int(width_hint))
+        w = max(100, int(width_hint))
         self.content_widget.ensurePolished()
-        self.content_widget.setMinimumWidth(w)
+        self.content_widget.setMinimumWidth(0)
         self.content_widget.setMaximumWidth(w)
         self.content_widget.setMinimumHeight(0)
         self.content_widget.setMaximumHeight(16777215)
@@ -1310,6 +1313,9 @@ class NoScrollComboBox(QComboBox):
         self._popup_anim.setDuration(180)
         self._popup_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._popup_anim.valueChanged.connect(self._on_popup_anim_step)
+        self._popup_anim.finished.connect(self._on_popup_anim_finished)
+        self._popup_closing = False
+        self._popup_progress = 0.0
         self._popup_target_w = 120
         self._popup_target_h = 40
         self._popup_anchor_x = 0
@@ -1318,6 +1324,7 @@ class NoScrollComboBox(QComboBox):
 
     def _on_popup_anim_step(self, val):
         progress = max(0.0, min(1.0, float(val)))
+        self._popup_progress = progress
         start_h = min(self._popup_target_h, max(16, int(self._popup_target_h * 0.35)))
         cur_h = max(12, int(round(start_h + (self._popup_target_h - start_h) * progress)))
         self._popup.setFixedSize(self._popup_target_w, cur_h)
@@ -1328,12 +1335,21 @@ class NoScrollComboBox(QComboBox):
             self._popup.move(self._popup_anchor_x, self._popup_anchor_y)
         self._popup.setWindowOpacity(0.15 + 0.85 * progress)
 
+    def _on_popup_anim_finished(self):
+        if self._popup_closing:
+            self._popup_closing = False
+            self._popup_open = False
+            if hasattr(self, "_popup") and self._popup is not None and self._popup.isVisible():
+                self._popup.hide()
+            self.update()
+
     def _on_popup_item_chosen(self, index: int):
         self.setCurrentIndex(index)
         self.hidePopup()
 
     def _on_popup_closed(self):
         self._popup_anim.stop()
+        self._popup_closing = False
         self._popup_open = False
         self.update()
 
@@ -1348,6 +1364,7 @@ class NoScrollComboBox(QComboBox):
         if self.count() <= 0:
             return
         self._popup_anim.stop()
+        self._popup_closing = False
         self._popup.current_theme = self.current_theme
         target_w, target_h = self._popup.rebuild_items()
         self._popup_target_w = target_w
@@ -1379,20 +1396,42 @@ class NoScrollComboBox(QComboBox):
         else:
             self._popup.move(px, py)
         self._popup.setWindowOpacity(0.15)
+        self._popup_progress = 0.0
 
         self._popup_open = True
         self._popup.show()
         self._popup.raise_()
+        self._popup_anim.setDuration(180)
+        self._popup_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._popup_anim.setStartValue(0.0)
         self._popup_anim.setEndValue(1.0)
         self._popup_anim.start()
         self.update()
 
     def hidePopup(self):
-        self._popup_anim.stop()
-        self._popup_open = False
-        if hasattr(self, "_popup") and self._popup is not None and self._popup.isVisible():
+        if not hasattr(self, "_popup") or self._popup is None or not self._popup.isVisible():
+            self._popup_anim.stop()
+            self._popup_closing = False
+            self._popup_open = False
+            self.update()
+            return
+        if QGuiApplication.platformName() == "offscreen":
+            self._popup_anim.stop()
+            self._popup_closing = False
+            self._popup_open = False
             self._popup.hide()
+            self.update()
+            return
+        if self._popup_closing:
+            return
+        self._popup_anim.stop()
+        self._popup_closing = True
+        self._popup_open = False
+        self._popup_anim.setDuration(140)
+        self._popup_anim.setEasingCurve(QEasingCurve.Type.InCubic)
+        self._popup_anim.setStartValue(max(0.05, self._popup_progress))
+        self._popup_anim.setEndValue(0.0)
+        self._popup_anim.start()
         self.update()
 
     def wheelEvent(self, event):
