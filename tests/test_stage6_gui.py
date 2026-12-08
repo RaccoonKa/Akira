@@ -1202,11 +1202,17 @@ class TestStage6GuiCrossplatform(unittest.TestCase):
 
             host.settings_anim_group.setCurrentTime(220)
             self.app.processEvents()
+            probe_btn = host.settings_panel.btn_portrait_clear
+            probe_tl = probe_btn.mapTo(host, probe_btn.rect().topLeft())
+            x_start = max(15, probe_tl.x() - 4)
+            x_end = min(370, probe_tl.x() + probe_btn.width() + 4)
+            y_start = max(45, probe_tl.y() - 4)
+            y_end = min(host.height() - 10, probe_tl.y() + probe_btn.height() + 4)
             mid_img = host.grab().toImage()
             mid_pts = [
                 (x, y)
-                for y in range(60, 110)
-                for x in range(15, 370)
+                for y in range(y_start, y_end)
+                for x in range(x_start, x_end)
                 if mid_img.pixelColor(x, y).red() < 120
                 and mid_img.pixelColor(x, y).green() < 120
                 and mid_img.pixelColor(x, y).blue() < 120
@@ -1223,8 +1229,8 @@ class TestStage6GuiCrossplatform(unittest.TestCase):
             fin_img = host.grab().toImage()
             fin_pts = [
                 (x, y)
-                for y in range(60, 110)
-                for x in range(15, 370)
+                for y in range(y_start, y_end)
+                for x in range(x_start, x_end)
                 if fin_img.pixelColor(x, y).red() < 120
                 and fin_img.pixelColor(x, y).green() < 120
                 and fin_img.pixelColor(x, y).blue() < 120

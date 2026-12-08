@@ -129,33 +129,28 @@ class TestStage10TelegramCloudSync(unittest.TestCase):
         host = QMainWindow()
         panel = SettingsFrame(host)
         try:
-            self.assertTrue(hasattr(panel, "telegram_cloud_toggle"))
-            self.assertTrue(hasattr(panel, "lbl_tg_cloud_status"))
-            panel.routerai_key = ""
-            panel.telegram_cloud_toggle.setChecked(True)
-            panel._update_telegram_cloud_status_ui()
-            self.assertIn("Нужен ключ RouterAI", panel.lbl_tg_cloud_status.text())
-
-            tg_mod.is_cloud_profile_synced = False
-            panel.routerai_key = "sk-live"
-            panel._update_telegram_cloud_status_ui()
-            self.assertEqual(panel.lbl_tg_cloud_status.text(), "✓ Готов к синхронизации")
-
-            tg_mod.is_cloud_profile_synced = True
-            panel._update_telegram_cloud_status_ui()
-            self.assertIn("синхронизирован", panel.lbl_tg_cloud_status.text())
+            self.assertFalse(hasattr(panel, "telegram_cloud_toggle"))
+            self.assertFalse(hasattr(panel, "lbl_tg_cloud_status"))
+            self.assertFalse(hasattr(panel, "btn_capabilities"))
 
             label_texts = [lbl.text() for lbl in panel.findChildren(QLabel)]
-            self.assertIn("Облачный чат в Telegram", label_texts)
+            self.assertNotIn("Облачный чат в Telegram", label_texts)
             self.assertFalse(any("когда ПК выключен" in t for t in label_texts))
 
+            saved_cfg = {}
+            with patch("gui.windows.settings_window.load_config", return_value={"api_keys": {"telegram_admin_id": 42}, "modules": {}}), \
+                 patch("gui.windows.settings_window.save_config", side_effect=lambda data: saved_cfg.update(data)), \
+                 patch("services.telegram.telegram_bot.sync_cloud_profile_to_server"):
+                panel.save_settings()
+            self.assertTrue(saved_cfg.get("telegram_cloud_chat_enabled"))
+
             panel.set_theme("light")
-            self.assertEqual(panel.telegram_cloud_toggle.theme, "light")
-            self.assertEqual(panel.telegram_cloud_toggle.theme, panel.autostart_toggle.theme)
+            self.assertEqual(panel.autostart_toggle.theme, "light")
+            self.assertEqual(panel.face_rec_toggle.theme, "light")
 
             panel.set_theme("dark")
-            self.assertEqual(panel.telegram_cloud_toggle.theme, "dark")
-            self.assertEqual(panel.telegram_cloud_toggle.theme, panel.autostart_toggle.theme)
+            self.assertEqual(panel.autostart_toggle.theme, "dark")
+            self.assertEqual(panel.face_rec_toggle.theme, "dark")
         finally:
             panel.deleteLater()
             host.deleteLater()

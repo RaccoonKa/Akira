@@ -137,12 +137,12 @@ SPEECH_HINTS = {
     "face_recognition": "Если включишь эту функцию, я буду узнавать тебя в лицо. Смогу радостно здороваться при твоем возвращении и защищать систему от чужих глаз.",
     "eye_tracking": "С этой функцией, я смогу следить за твоими глазками. Если замечу, что часто моргаешь или долго сидишь с закрытыми глазами — я заботливо предложу отдохнуть!",
     "gestures": "С жестами я смогу понимать тебя без слов. Покажешь кулак — заблокирую твой компьютер, чтобы никто не получил к нему доступ кроме тебя. Покажешь ладонь — поставлю музыку на паузу. Почти магия!",
-    "live_vision": "Живое зрение позволяет мне по твоему вопросу посмотреть в камеру, узнать предмет у тебя в руках или прочитать текст. По умолчанию выключено ради приватности; кадры уходят в RouterAI только когда ты сама просишь посмотреть.",
-    "live_vision_ambient": "Экспериментальный фоновый режим: при заметной смене обстановки в кадре я раз в 25 секунд тихо запоминаю короткую строку о сцене через RouterAI (расходует немного баланса). Если выключено — 0 токенов в простое.",
+    "live_vision": "Живое зрение позволяет мне по твоему вопросу посмотреть в камеру, узнать предмет у тебя в руках или прочитать текст.",
+    "live_vision_ambient": "Позволяет мне непрерывно следить за изменением обстановки!",
     "music_service": "Выбери, где мне включать музыку! Если переключатель включен — я буду ставить треки и запускать твою волну рекомендаций в Спотике, а если выключен — в Яндексе.",
     "routerai": "Подключив RouterAI, ты откроешь для меня продвинутые нейросети в Студии: быстрый DeepSeek, умный Gemini Neon и мощный Gemini Carbon! Вход займёт пару секунд через Яндекс или ВК, а ключ подтянется сам.",
-    "ide_bridge": "Это мой локальный мост для VS Code и Antigravity IDE! Скопируй адрес сервера, выбери OpenAI Compatible в настройках агента, и я смогу сама писать код, править файлы и подписывать коммиты своим именем.",
-    "gigachat": "Это мой главный ум и вдохновение! Подключив GigaChat, ты дашь мне возможность болтать с тобой обо всём на свете, шутить и отвечать на любые вопросы.",
+    "ide_bridge": "Это мой локальный мост для VS Code и Antigravity! Благодаря нему я смогу сама писать код, править файлы и подписывать коммиты своим именем.",
+    "gigachat": "Подключив GigaChat, ты дашь мне возможность болтать с тобой обо всём на свете, шутить и отвечать на любые вопросы.",
     "yandex": "Доверь мне свой плейлист! Я смогу запускать твою волну, включать треки под настроение и ставить лайки.",
     "yandex_iot": "Подключив Умный дом, я смогу управлять твоим освещением, розетками и сценариями Дома с Алисой.",
     "spotify": "С этой кнопкой я смогу подключиться к твоему Спотифаю, включать любимые треки и запускать рекомендации!"
@@ -485,6 +485,171 @@ class BentoCard(QFrame):
         self.content_layout.addLayout(layout)
         if self.is_expanded and self.anim.state() != QVariantAnimation.State.Running:
             self._schedule_sync()
+
+
+class IntegrationSubGroup(QFrame):
+    toggled = pyqtSignal(bool)
+
+    def __init__(self, title_text: str, font_family: str, parent=None, expanded: bool = False):
+        super().__init__(parent)
+        self.setObjectName("BentoCell")
+        self.setMinimumWidth(0)
+        self.font_family = font_family
+        self.is_expanded = expanded
+        self.current_theme = "dark"
+
+        root_l = QVBoxLayout(self)
+        root_l.setContentsMargins(8, 6, 8, 6)
+        root_l.setSpacing(0)
+
+        self.header_widget = QWidget(self)
+        self.header_widget.setFixedHeight(22)
+        self.header_widget.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.header_widget.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        h_l = QHBoxLayout(self.header_widget)
+        h_l.setContentsMargins(0, 0, 0, 0)
+        h_l.setSpacing(6)
+
+        self.header_lbl = QLabel(title_text, self.header_widget)
+        self.header_lbl.setObjectName("BentoCellTitle")
+        self.header_lbl.setFont(QFont(self.font_family, 9))
+        self.header_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        h_l.addWidget(self.header_lbl)
+        h_l.addStretch()
+
+        self.arrow_btn = QPushButton(self.header_widget)
+        self.arrow_btn.setFixedSize(18, 18)
+        self.arrow_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.arrow_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.arrow_btn.setStyleSheet("background: transparent; border: none; padding: 0px;")
+        self.arrow_btn.clicked.connect(self.toggle_expanded)
+        h_l.addWidget(self.arrow_btn)
+
+        self.header_widget.mousePressEvent = self._on_header_clicked
+        root_l.addWidget(self.header_widget)
+
+        self.content_widget = QWidget(self)
+        self.content_widget.setMinimumWidth(0)
+        self.content_layout = QVBoxLayout(self.content_widget)
+        self.content_layout.setContentsMargins(0, 6, 0, 0)
+        self.content_layout.setSpacing(6)
+        self.content_widget.setVisible(self.is_expanded)
+        root_l.addWidget(self.content_widget)
+
+        self.update_arrow()
+
+    def _on_header_clicked(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.toggle_expanded()
+            event.accept()
+
+    def toggle_expanded(self):
+        self.set_expanded(not self.is_expanded)
+
+    def set_expanded(self, state: bool):
+        if self.is_expanded == state:
+            return
+        self.is_expanded = state
+        self.content_widget.setVisible(state)
+        self.update_arrow()
+        self.toggled.emit(state)
+
+    def set_theme(self, theme: str):
+        self.current_theme = theme
+        self.update_arrow()
+
+    def update_arrow(self):
+        color = "#111318" if self.current_theme == "light" else "#ded7c4"
+        svg = SVG_CHEVRON_DOWN if self.is_expanded else SVG_CHEVRON_RIGHT
+        self.arrow_btn.setIcon(render_svg_icon(svg, color, 12))
+        self.arrow_btn.setIconSize(QSize(12, 12))
+
+    def add_widget(self, widget):
+        widget.setParent(self.content_widget)
+        self.content_layout.addWidget(widget)
+
+
+class MusicServiceCard(QFrame):
+    clicked = pyqtSignal(str)
+
+    def __init__(self, service_key: str, parent=None):
+        super().__init__(parent)
+        self.service_key = service_key
+        self._selected = False
+        self.current_theme = "dark"
+        self.setObjectName("BentoCell")
+        self.setMinimumWidth(0)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit(self.service_key)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def set_selected(self, selected: bool, theme: str = None):
+        self._selected = bool(selected)
+        if theme is not None:
+            self.current_theme = theme
+        self._apply_selection_style()
+
+    def _apply_selection_style(self):
+        if not self._selected:
+            self.setStyleSheet("")
+            return
+        is_light = self.current_theme == "light"
+        if self.service_key == "spotify":
+            if is_light:
+                css = (
+                    "QFrame#BentoCell {"
+                    " background-color: rgba(29, 185, 84, 0.14);"
+                    " border: 1.5px solid #189e48;"
+                    " border-radius: 9px;"
+                    "}"
+                    "QFrame#BentoCell:hover {"
+                    " background-color: rgba(29, 185, 84, 0.20);"
+                    " border: 1.5px solid #14853c;"
+                    "}"
+                )
+            else:
+                css = (
+                    "QFrame#BentoCell {"
+                    " background-color: rgba(29, 185, 84, 0.16);"
+                    " border: 1.4px solid rgba(43, 214, 104, 0.72);"
+                    " border-radius: 9px;"
+                    "}"
+                    "QFrame#BentoCell:hover {"
+                    " background-color: rgba(29, 185, 84, 0.22);"
+                    " border: 1.4px solid #2bd668;"
+                    "}"
+                )
+        else:
+            if is_light:
+                css = (
+                    "QFrame#BentoCell {"
+                    " background-color: rgba(245, 186, 20, 0.20);"
+                    " border: 1.5px solid #c99200;"
+                    " border-radius: 9px;"
+                    "}"
+                    "QFrame#BentoCell:hover {"
+                    " background-color: rgba(245, 186, 20, 0.28);"
+                    " border: 1.5px solid #b07f00;"
+                    "}"
+                )
+            else:
+                css = (
+                    "QFrame#BentoCell {"
+                    " background-color: rgba(245, 197, 66, 0.15);"
+                    " border: 1.4px solid rgba(245, 197, 66, 0.72);"
+                    " border-radius: 9px;"
+                    "}"
+                    "QFrame#BentoCell:hover {"
+                    " background-color: rgba(245, 197, 66, 0.22);"
+                    " border: 1.4px solid #f5c542;"
+                    "}"
+                )
+        self.setStyleSheet(css)
 
 
 class ApiGuideDialog(QDialog):
@@ -1300,6 +1465,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         self.routerai_key = ""
         self.yandex_music_token = ""
         self.yandex_iot_token = ""
+        self._selected_music_service = "yandex"
         self._is_loading = True
 
         from gui.ui_helpers import get_ui_fallback_font
@@ -1351,37 +1517,6 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         if guide:
             dialog = ApiGuideDialog(guide["title"], guide["text"], self.font_family, self)
             dialog.exec()
-
-    def _show_akira_capabilities(self):
-        title = "КОМАНДЫ И ВОЗМОЖНОСТИ АКИРЫ"
-        text = (
-            "Руководство по управлению системой Акира:\n\n"
-            "1. СИСТЕМНЫЙ КОНТРОЛЬ:\n"
-            "— Блокировка экрана, сон, выключение и перезагрузка ПК.\n"
-            "— Запуск любого установленного приложения или игры.\n"
-            "— Профили 'Работа' и 'Отдых' с запуском выбранных веб-ресурсов и софта.\n\n"
-            "2. МЕДИА И РАЗВЛЕЧЕНИЯ:\n"
-            "— Запуск треков и Моей волны в Яндекс Музыке и Spotify.\n"
-            "— Управление громкостью, паузой, переключением треков, отметки лайков.\n"
-            "— Автономная сводка погоды по всему миру без сторонних API-ключей.\n"
-            "— Поиск видеороликов на YouTube с авторазворачиванием на весь экран.\n"
-            "— Поиск фильмов и сериалов на HDRezka с автоматической ротацией зеркал.\n\n"
-            "3. СЕТЬ И УМНЫЙ ДОМ:\n"
-            "— Управление освещением, розетками и сценариями Дома с Алисой.\n"
-            "— Голосовой контроль VPN-соединений и обхода zapret.\n\n"
-            "4. НЕЙРОСЕТЕВОЙ МОДУЛЬ VISION:\n"
-            "— Автоматическая биометрическая идентификация владельца по лицу.\n"
-            "— Управление жестами рук через камеру и трекинг усталости глаз.\n\n"
-            "5. ДИАЛОГОВЫЙ ИНТЕЛЛЕКТ:\n"
-            "— Распознавание тонких эмоций собеседника (сарказм, радость, усталость).\n"
-            "— Локальная долговременная память ключевых фактов о пользователе.\n"
-            "— Распознавание шёпота и верификация владельца по голосу (Voice ID).\n"
-            "— Встроенные интеллектуальные игры (Города, Верю-не-верю, Данетки).\n\n"
-            "6. TELEGRAM REMOTE:\n"
-            "— Дистанционный мониторинг и управление системой через бота."
-        )
-        dialog = ApiGuideDialog(title, text, self.font_family, self, width=550, height=470)
-        dialog.exec()
 
     def _open_telegram_pairing(self):
         try:
@@ -1440,15 +1575,8 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         scroll_layout.setSpacing(8)
         scroll_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
-        self.btn_capabilities = QPushButton("СПРАВОЧНИК И ВОЗМОЖНОСТИ АКИРЫ")
-        self.btn_capabilities.setObjectName("GuideCloseBtn")
-        self.btn_capabilities.setFixedHeight(28)
-        self.btn_capabilities.setFont(QFont(self.font_family, 9, ))
-        self.btn_capabilities.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_capabilities.clicked.connect(self._show_akira_capabilities)
-        scroll_layout.addWidget(self.btn_capabilities)
-
         self.card_user = BentoCard("ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ", self.font_family, self, expanded=True)
+        self.card_portrait = self.card_user
 
         row_user_top = QHBoxLayout()
         row_user_top.setSpacing(8)
@@ -1491,11 +1619,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
 
         self.card_user.add_layout(row_user_top)
 
-        scroll_layout.addWidget(self.card_user)
-
-        self.card_portrait = BentoCard("ПОРТРЕТ ПОЛЬЗОВАТЕЛЯ (ПАМЯТЬ АКИРЫ)", self.font_family, self, expanded=False)
-
-        portrait_summary_cell = QFrame(self.card_portrait.content_widget)
+        portrait_summary_cell = QFrame(self.card_user.content_widget)
         portrait_summary_cell.setObjectName("BentoCell")
         ps_l = QVBoxLayout(portrait_summary_cell)
         ps_l.setContentsMargins(10, 8, 10, 8)
@@ -1578,9 +1702,9 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         portrait_btn_row.addWidget(self.btn_portrait_clear, 1)
         ps_l.addLayout(portrait_btn_row)
 
-        self.card_portrait.add_widget(portrait_summary_cell)
+        self.card_user.add_widget(portrait_summary_cell)
 
-        add_fact_cell = QFrame(self.card_portrait.content_widget)
+        add_fact_cell = QFrame(self.card_user.content_widget)
         add_fact_cell.setObjectName("BentoCell")
         af_l = QVBoxLayout(add_fact_cell)
         af_l.setContentsMargins(10, 8, 10, 8)
@@ -1621,15 +1745,15 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         af_ctrl_row.addWidget(self.btn_portrait_add_fact, 0)
         af_l.addLayout(af_ctrl_row)
 
-        self.card_portrait.add_widget(add_fact_cell)
+        self.card_user.add_widget(add_fact_cell)
 
-        self.portrait_items_container = QWidget(self.card_portrait.content_widget)
+        self.portrait_items_container = QWidget(self.card_user.content_widget)
         self.portrait_items_layout = QVBoxLayout(self.portrait_items_container)
         self.portrait_items_layout.setContentsMargins(0, 0, 0, 0)
         self.portrait_items_layout.setSpacing(6)
-        self.card_portrait.add_widget(self.portrait_items_container)
+        self.card_user.add_widget(self.portrait_items_container)
 
-        scroll_layout.addWidget(self.card_portrait)
+        scroll_layout.addWidget(self.card_user)
 
         self.card_sys = BentoCard("СИСТЕМНОЕ ЯДРО", self.font_family, self, expanded=False)
 
@@ -1752,29 +1876,6 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         row_tg_l.addWidget(self.pair_btn)
         self.card_sys.add_widget(row_tg)
 
-        row_tg_cloud = QFrame(self.card_sys.content_widget)
-        row_tg_cloud.setObjectName("BentoCell")
-        row_tg_cloud_v = QVBoxLayout(row_tg_cloud)
-        row_tg_cloud_v.setContentsMargins(8, 6, 8, 6)
-        row_tg_cloud_v.setSpacing(3)
-
-        row_tg_cloud_top = QHBoxLayout()
-        row_tg_cloud_top.setContentsMargins(0, 0, 0, 0)
-        row_tg_cloud_top.setSpacing(6)
-        lbl_tg_cloud = QLabel("Облачный чат в Telegram")
-        lbl_tg_cloud.setObjectName("ToggleLabel")
-        lbl_tg_cloud.setFont(QFont(self.font_family, 9))
-        row_tg_cloud_top.addWidget(lbl_tg_cloud, 1)
-        row_tg_cloud_top.addWidget(self._create_hint_button("telegram_cloud"))
-        self.telegram_cloud_toggle = ModernToggle(parent=row_tg_cloud)
-        row_tg_cloud_top.addWidget(self.telegram_cloud_toggle)
-        row_tg_cloud_v.addLayout(row_tg_cloud_top)
-
-        self.lbl_tg_cloud_status = QLabel("Требуется ключ RouterAI")
-        self.lbl_tg_cloud_status.setObjectName("BentoStatusIdle")
-        row_tg_cloud_v.addWidget(self.lbl_tg_cloud_status)
-        self.card_sys.add_widget(row_tg_cloud)
-
         scroll_layout.addWidget(self.card_sys)
 
         self.card_modes = BentoCard("ПРОФИЛИ ДЕЙСТВИЙ", self.font_family, self, expanded=False)
@@ -1863,27 +1964,29 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
 
         self.card_bio.add_widget(cell_voice)
 
-        cell_vis = QFrame(self.card_bio.content_widget)
-        cell_vis.setObjectName("BentoCell")
-        cell_vis_l = QVBoxLayout(cell_vis)
-        cell_vis_l.setContentsMargins(8, 8, 8, 8)
-        cell_vis_l.setSpacing(6)
+        cell_face = QFrame(self.card_bio.content_widget)
+        cell_face.setObjectName("BentoCell")
+        cell_face_l = QVBoxLayout(cell_face)
+        cell_face_l.setContentsMargins(8, 8, 8, 8)
+        cell_face_l.setSpacing(6)
 
         row_face = QHBoxLayout()
-        lbl_face = QLabel("Face ID (Камера)")
-        lbl_face.setObjectName("ToggleLabel")
-        lbl_face.setFont(QFont(self.font_family, 10))
+        row_face.setContentsMargins(0, 0, 0, 0)
+        row_face.setSpacing(6)
+        lbl_face = QLabel("FACE ID")
+        lbl_face.setObjectName("BentoCellTitle")
+        lbl_face.setFont(QFont(self.font_family, 9))
         row_face.addWidget(lbl_face)
         row_face.addStretch()
         row_face.addWidget(self._create_hint_button("face_recognition"))
-        self.face_rec_toggle = ModernToggle(parent=cell_vis)
+        self.face_rec_toggle = ModernToggle(parent=cell_face)
         row_face.addWidget(self.face_rec_toggle)
-        cell_vis_l.addLayout(row_face)
+        cell_face_l.addLayout(row_face)
 
         row_face_btns = QHBoxLayout()
         row_face_btns.setSpacing(6)
 
-        self.btn_manage_faces = QPushButton("ФОТО ЛИЦА (0)", cell_vis)
+        self.btn_manage_faces = QPushButton("ФОТО ЛИЦА (0)", cell_face)
         self.btn_manage_faces.setObjectName("BentoActionBtn")
         self.btn_manage_faces.setFixedHeight(22)
         self.btn_manage_faces.setFont(QFont(self.font_family, 8, ))
@@ -1891,7 +1994,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         self.btn_manage_faces.clicked.connect(self._open_face_manager)
         row_face_btns.addWidget(self.btn_manage_faces, 1)
 
-        self.btn_add_face = QPushButton("+ СНИМОК", cell_vis)
+        self.btn_add_face = QPushButton("+ СНИМОК", cell_face)
         self.btn_add_face.setObjectName("BentoSecondaryBtn")
         self.btn_add_face.setFixedHeight(22)
         self.btn_add_face.setFont(QFont(self.font_family, 8, ))
@@ -1899,62 +2002,82 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         self.btn_add_face.clicked.connect(self._add_owner_face)
         row_face_btns.addWidget(self.btn_add_face, 1)
 
-        cell_vis_l.addLayout(row_face_btns)
+        cell_face_l.addLayout(row_face_btns)
+        self.card_bio.add_widget(cell_face)
 
-        row_sens = QHBoxLayout()
-        row_sens.setSpacing(6)
+        cell_sensors = QFrame(self.card_bio.content_widget)
+        cell_sensors.setObjectName("BentoCell")
+        cell_sensors_l = QVBoxLayout(cell_sensors)
+        cell_sensors_l.setContentsMargins(8, 8, 8, 8)
+        cell_sensors_l.setSpacing(6)
 
+        lbl_sens_hdr = QLabel("НЕЙРО-СЕНСОРЫ И ЗРЕНИЕ")
+        lbl_sens_hdr.setObjectName("BentoCellTitle")
+        lbl_sens_hdr.setFont(QFont(self.font_family, 8))
+        cell_sensors_l.addWidget(lbl_sens_hdr)
+
+        row_eye = QHBoxLayout()
+        row_eye.setContentsMargins(0, 0, 0, 0)
+        row_eye.setSpacing(6)
         lbl_eye = QLabel("Усталость глаз")
         lbl_eye.setObjectName("ToggleLabel")
         lbl_eye.setFont(QFont(self.font_family, 9))
-        row_sens.addWidget(lbl_eye)
-        self.eye_tracking_toggle = ModernToggle(parent=cell_vis)
-        row_sens.addWidget(self.eye_tracking_toggle)
+        row_eye.addWidget(lbl_eye, 1)
+        self.eye_tracking_toggle = ModernToggle(parent=cell_sensors)
+        row_eye.addWidget(self.eye_tracking_toggle)
+        cell_sensors_l.addLayout(row_eye)
 
-        row_sens.addSpacing(10)
-
-        lbl_g = QLabel("Жесты")
+        row_gest = QHBoxLayout()
+        row_gest.setContentsMargins(0, 0, 0, 0)
+        row_gest.setSpacing(6)
+        lbl_g = QLabel("Жесты руками")
         lbl_g.setObjectName("ToggleLabel")
         lbl_g.setFont(QFont(self.font_family, 9))
-        row_sens.addWidget(lbl_g)
-        self.gestures_toggle = ModernToggle(parent=cell_vis)
-        row_sens.addWidget(self.gestures_toggle)
+        row_gest.addWidget(lbl_g, 1)
+        self.gestures_toggle = ModernToggle(parent=cell_sensors)
+        row_gest.addWidget(self.gestures_toggle)
+        cell_sensors_l.addLayout(row_gest)
 
-        cell_vis_l.addLayout(row_sens)
+        self.bio_divider = QFrame(cell_sensors)
+        self.bio_divider.setObjectName("BioDivider")
+        self.bio_divider.setFixedHeight(1)
+        cell_sensors_l.addWidget(self.bio_divider)
 
         row_live_vis = QHBoxLayout()
-        row_live_vis.setSpacing(4)
-        lbl_live_vis = QLabel("Живое зрение (понимание сцены через камеру)")
+        row_live_vis.setContentsMargins(0, 0, 0, 0)
+        row_live_vis.setSpacing(6)
+        lbl_live_vis = QLabel("Живое зрение")
         lbl_live_vis.setObjectName("ToggleLabel")
         lbl_live_vis.setWordWrap(True)
         lbl_live_vis.setMinimumWidth(0)
-        lbl_live_vis.setFont(QFont(self.font_family, 8))
+        lbl_live_vis.setFont(QFont(self.font_family, 9))
         row_live_vis.addWidget(lbl_live_vis, 1)
         row_live_vis.addWidget(self._create_hint_button("live_vision"))
-        self.live_vision_toggle = ModernToggle(parent=cell_vis)
+        self.live_vision_toggle = ModernToggle(parent=cell_sensors)
         row_live_vis.addWidget(self.live_vision_toggle)
-        cell_vis_l.addLayout(row_live_vis)
+        cell_sensors_l.addLayout(row_live_vis)
 
         row_live_amb = QHBoxLayout()
-        row_live_amb.setSpacing(4)
-        lbl_live_amb = QLabel("Фоновое наблюдение (VLM, опционально)")
+        row_live_amb.setContentsMargins(0, 0, 0, 0)
+        row_live_amb.setSpacing(6)
+        lbl_live_amb = QLabel("Фоновое наблюдение")
         lbl_live_amb.setObjectName("ToggleLabel")
         lbl_live_amb.setWordWrap(True)
         lbl_live_amb.setMinimumWidth(0)
-        lbl_live_amb.setFont(QFont(self.font_family, 8))
+        lbl_live_amb.setFont(QFont(self.font_family, 9))
         row_live_amb.addWidget(lbl_live_amb, 1)
         row_live_amb.addWidget(self._create_hint_button("live_vision_ambient"))
-        self.live_vision_ambient_toggle = ModernToggle(parent=cell_vis)
+        self.live_vision_ambient_toggle = ModernToggle(parent=cell_sensors)
         row_live_amb.addWidget(self.live_vision_ambient_toggle)
-        cell_vis_l.addLayout(row_live_amb)
+        cell_sensors_l.addLayout(row_live_amb)
 
-        self.card_bio.add_widget(cell_vis)
+        self.card_bio.add_widget(cell_sensors)
         scroll_layout.addWidget(self.card_bio)
 
         self.card_cloud = BentoCard("ИНТЕГРАЦИИ И СЕРВИСЫ", self.font_family, self, expanded=False)
 
-        def _make_service_cell(title, guide_key, hint_key, status_lbl, btn):
-            cell = QFrame(self.card_cloud.content_widget)
+        def _make_service_cell(title, guide_key, hint_key, status_lbl, btn, cell_widget=None, parent_widget=None):
+            cell = cell_widget if cell_widget is not None else QFrame(parent_widget or self.card_cloud.content_widget)
             cell.setObjectName("BentoCell")
             cell.setMinimumWidth(0)
             l = QHBoxLayout(cell)
@@ -1987,13 +2110,18 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
             l.addWidget(btn, 0, Qt.AlignmentFlag.AlignVCenter)
             return cell
 
+        self.group_ai_ide = IntegrationSubGroup("НЕЙРОСЕТИ И IDE", self.font_family, self.card_cloud.content_widget, expanded=False)
+        self.group_ai_ide.toggled.connect(self._on_integration_subgroup_toggled)
+
         self.lbl_routerai_status = QLabel("НЕ ПОДКЛЮЧЕН")
         self.lbl_routerai_status.setObjectName("BentoStatusIdle")
         self.btn_routerai_auth = QPushButton("ПОДКЛЮЧИТЬ")
         self.btn_routerai_auth.setObjectName("BentoActionBtn")
         self.btn_routerai_auth.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_routerai_auth.clicked.connect(self._open_routerai_auth)
-        self.card_cloud.add_widget(_make_service_cell("ROUTERAI", "routerai", "routerai", self.lbl_routerai_status, self.btn_routerai_auth))
+        self.group_ai_ide.add_widget(
+            _make_service_cell("ROUTERAI", "routerai", "routerai", self.lbl_routerai_status, self.btn_routerai_auth, parent_widget=self.group_ai_ide.content_widget)
+        )
 
         self.lbl_gigachat_status = QLabel("НЕ ПРИВЯЗАН")
         self.lbl_gigachat_status.setObjectName("BentoStatusIdle")
@@ -2001,7 +2129,9 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         self.btn_gigachat_auth.setObjectName("BentoActionBtn")
         self.btn_gigachat_auth.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_gigachat_auth.clicked.connect(self._open_gigachat_auth)
-        self.card_cloud.add_widget(_make_service_cell("GIGACHAT AI", "gigachat", "gigachat", self.lbl_gigachat_status, self.btn_gigachat_auth))
+        self.group_ai_ide.add_widget(
+            _make_service_cell("GIGACHAT AI", "gigachat", "gigachat", self.lbl_gigachat_status, self.btn_gigachat_auth, parent_widget=self.group_ai_ide.content_widget)
+        )
 
         self.lbl_ide_bridge_status = QLabel("ОСТАНОВЛЕН")
         self.lbl_ide_bridge_status.setObjectName("BentoStatusIdle")
@@ -2009,7 +2139,13 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         self.btn_ide_bridge_copy.setObjectName("BentoActionBtn")
         self.btn_ide_bridge_copy.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_ide_bridge_copy.clicked.connect(self._copy_ide_bridge_url)
-        self.card_cloud.add_widget(_make_service_cell("IDE BRIDGE (VS CODE / IDE)", "ide_bridge", "ide_bridge", self.lbl_ide_bridge_status, self.btn_ide_bridge_copy))
+        self.group_ai_ide.add_widget(
+            _make_service_cell("IDE BRIDGE (VS CODE / IDE)", "ide_bridge", "ide_bridge", self.lbl_ide_bridge_status, self.btn_ide_bridge_copy, parent_widget=self.group_ai_ide.content_widget)
+        )
+        self.card_cloud.add_widget(self.group_ai_ide)
+
+        self.group_music = IntegrationSubGroup("МУЗЫКА", self.font_family, self.card_cloud.content_widget, expanded=False)
+        self.group_music.toggled.connect(self._on_integration_subgroup_toggled)
 
         self.lbl_ya_status = QLabel("НЕ ПРИВЯЗАН")
         self.lbl_ya_status.setObjectName("BentoStatusIdle")
@@ -2017,15 +2153,10 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         self.btn_ya_auth.setObjectName("BentoActionBtn")
         self.btn_ya_auth.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_ya_auth.clicked.connect(self._open_yandex_auth)
-        self.card_cloud.add_widget(_make_service_cell("ЯНДЕКС МУЗЫКА", "yandex", "yandex", self.lbl_ya_status, self.btn_ya_auth))
-
-        self.lbl_ya_iot_status = QLabel("НЕ ПРИВЯЗАН")
-        self.lbl_ya_iot_status.setObjectName("BentoStatusIdle")
-        self.btn_ya_iot_auth = QPushButton("ВОЙТИ")
-        self.btn_ya_iot_auth.setObjectName("BentoActionBtn")
-        self.btn_ya_iot_auth.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_ya_iot_auth.clicked.connect(self._open_yandex_iot_auth)
-        self.card_cloud.add_widget(_make_service_cell("ДОМ С АЛИСОЙ", "yandex_iot", "yandex_iot", self.lbl_ya_iot_status, self.btn_ya_iot_auth))
+        self.cell_yandex_music = MusicServiceCard("yandex", self.group_music.content_widget)
+        self.cell_yandex_music.clicked.connect(lambda svc: self._set_music_service(svc, save=True))
+        _make_service_cell("ЯНДЕКС МУЗЫКА", "yandex", "yandex", self.lbl_ya_status, self.btn_ya_auth, cell_widget=self.cell_yandex_music)
+        self.group_music.add_widget(self.cell_yandex_music)
 
         self.lbl_spotify_status = QLabel("НЕ ПРИВЯЗАН")
         self.lbl_spotify_status.setObjectName("BentoStatusIdle")
@@ -2041,26 +2172,32 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         self.btn_spotify_disconnect.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_spotify_disconnect.clicked.connect(self._disconnect_spotify)
         self.btn_spotify_disconnect.hide()
-        sp_cell = _make_service_cell("SPOTIFY", "spotify", "spotify", self.lbl_spotify_status, self.btn_spotify_auth)
-        sp_cell.layout().addWidget(self.btn_spotify_disconnect, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.card_cloud.add_widget(sp_cell)
+        self.cell_spotify = MusicServiceCard("spotify", self.group_music.content_widget)
+        self.cell_spotify.clicked.connect(lambda svc: self._set_music_service(svc, save=True))
+        _make_service_cell("SPOTIFY", "spotify", "spotify", self.lbl_spotify_status, self.btn_spotify_auth, cell_widget=self.cell_spotify)
+        self.cell_spotify.layout().addWidget(self.btn_spotify_disconnect, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.group_music.add_widget(self.cell_spotify)
+        self.card_cloud.add_widget(self.group_music)
 
-        cell_sp_toggle = QFrame(self.card_cloud.content_widget)
-        cell_sp_toggle.setObjectName("BentoCell")
-        cell_sp_toggle.setMinimumWidth(0)
-        cell_sp_l = QHBoxLayout(cell_sp_toggle)
-        cell_sp_l.setContentsMargins(6, 5, 6, 5)
-        cell_sp_l.setSpacing(4)
-        lbl_sp_tog = QLabel("Приоритет Spotify (вместо Яндекс)")
-        lbl_sp_tog.setObjectName("ToggleLabel")
-        lbl_sp_tog.setWordWrap(True)
-        lbl_sp_tog.setMinimumWidth(0)
-        lbl_sp_tog.setFont(QFont(self.font_family, 8))
-        cell_sp_l.addWidget(lbl_sp_tog, 1)
-        cell_sp_l.addWidget(self._create_hint_button("music_service"))
-        self.spotify_toggle = ModernToggle(parent=cell_sp_toggle)
-        cell_sp_l.addWidget(self.spotify_toggle)
-        self.card_cloud.add_widget(cell_sp_toggle)
+        self.group_smart_home = IntegrationSubGroup("УМНЫЙ ДОМ", self.font_family, self.card_cloud.content_widget, expanded=False)
+        self.group_smart_home.toggled.connect(self._on_integration_subgroup_toggled)
+
+        self.lbl_ya_iot_status = QLabel("НЕ ПРИВЯЗАН")
+        self.lbl_ya_iot_status.setObjectName("BentoStatusIdle")
+        self.btn_ya_iot_auth = QPushButton("ВОЙТИ")
+        self.btn_ya_iot_auth.setObjectName("BentoActionBtn")
+        self.btn_ya_iot_auth.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_ya_iot_auth.clicked.connect(self._open_yandex_iot_auth)
+        self.group_smart_home.add_widget(
+            _make_service_cell("ДОМ С АЛИСОЙ", "yandex_iot", "yandex_iot", self.lbl_ya_iot_status, self.btn_ya_iot_auth, parent_widget=self.group_smart_home.content_widget)
+        )
+        self.card_cloud.add_widget(self.group_smart_home)
+
+        self.integration_subgroups = [
+            self.group_ai_ide,
+            self.group_music,
+            self.group_smart_home,
+        ]
 
         scroll_layout.addWidget(self.card_cloud)
 
@@ -2219,7 +2356,6 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
 
         self.cards = [
             self.card_user,
-            self.card_portrait,
             self.card_sys,
             self.card_modes,
             self.card_bio,
@@ -2259,7 +2395,6 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         self.theme_combo.currentIndexChanged.connect(self.auto_save)
         self.voice_slider.sliderReleased.connect(self.auto_save)
         self.alarm_sound_combo.currentIndexChanged.connect(self.auto_save)
-        self.spotify_toggle.toggled.connect(self.auto_save)
         self.face_rec_toggle.toggled.connect(self.auto_save)
         self.eye_tracking_toggle.toggled.connect(self.auto_save)
         self.gestures_toggle.toggled.connect(self.auto_save)
@@ -2614,7 +2749,6 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
     def _on_routerai_key_saved(self, key: str):
         self.routerai_key = key.strip()
         self._update_routerai_status_ui()
-        self._update_telegram_cloud_status_ui()
         self.auto_save()
         self._refresh_studio_models_if_open()
 
@@ -2640,26 +2774,24 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
             self.lbl_ide_bridge_status.setText(f"ОСТАНОВЛЕН\n{base_url}")
             self.lbl_ide_bridge_status.setStyleSheet(f"color: {idle_col};")
 
-    def _update_telegram_cloud_status_ui(self):
-        if not hasattr(self, "lbl_tg_cloud_status"):
-            return
-        active_col, idle_col = self._get_status_colors()
-        cloud_on = bool(self.telegram_cloud_toggle.isChecked()) if hasattr(self, "telegram_cloud_toggle") else True
-        has_key = bool(getattr(self, "routerai_key", "").strip())
-        if not cloud_on:
-            self.lbl_tg_cloud_status.setText("Отключён (ответы только при включённом ПК)")
-            self.lbl_tg_cloud_status.setStyleSheet(f"color: {idle_col};")
-            return
-        if not has_key:
-            self.lbl_tg_cloud_status.setText("⚠ Нужен ключ RouterAI для ответов при выкл. ПК")
-            self.lbl_tg_cloud_status.setStyleSheet(f"color: {idle_col};")
-            return
-        from services.telegram import telegram_bot as _tg_mod
-        if getattr(_tg_mod, "is_cloud_profile_synced", False):
-            self.lbl_tg_cloud_status.setText("✓ Профиль синхронизирован с облачным хабом")
-        else:
-            self.lbl_tg_cloud_status.setText("✓ Готов к синхронизации")
-        self.lbl_tg_cloud_status.setStyleSheet(f"color: {active_col};")
+    def _on_integration_subgroup_toggled(self, _expanded: bool):
+        if hasattr(self, "card_cloud"):
+            self.card_cloud._sync_target_height()
+            self.card_cloud._schedule_sync()
+
+    def _set_music_service(self, service: str, save: bool = True):
+        normalized = "spotify" if service == "spotify" else "yandex"
+        changed = self._selected_music_service != normalized
+        self._selected_music_service = normalized
+        self._update_music_selection_ui()
+        if save and changed:
+            self.auto_save()
+
+    def _update_music_selection_ui(self):
+        if hasattr(self, "cell_yandex_music"):
+            self.cell_yandex_music.set_selected(self._selected_music_service == "yandex", self.current_theme)
+        if hasattr(self, "cell_spotify"):
+            self.cell_spotify.set_selected(self._selected_music_service == "spotify", self.current_theme)
 
     def _get_memory_manager(self):
         main_win = self.window()
@@ -3284,12 +3416,12 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
     def _update_all_statuses_ui(self):
         self._update_modes_status_ui()
         self._update_routerai_status_ui()
-        self._update_telegram_cloud_status_ui()
         self._update_gigachat_status_ui()
         self.update_ide_bridge_status_ui()
         self._update_yandex_status_ui()
         self._update_yandex_iot_status_ui()
         self._update_spotify_status_ui()
+        self._update_music_selection_ui()
         self._refresh_voiceprint_ui()
         self._update_update_status_ui()
         self.refresh_finops_ui()
@@ -3414,12 +3546,13 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
                 for b in self.card_modes.content_widget.findChildren(QPushButton, "BentoActionBtn"):
                     b.setStyleSheet(action_css)
         self._style_portrait_controls()
+        if hasattr(self, "bio_divider"):
+            div_col = "rgba(17, 19, 24, 0.12)" if self.current_theme == "light" else "rgba(158, 151, 128, 0.22)"
+            self.bio_divider.setStyleSheet(f"background-color: {div_col}; border: none;")
 
     def _update_theme_ui(self):
         for tog in (
             self.autostart_toggle,
-            self.telegram_cloud_toggle,
-            self.spotify_toggle,
             self.face_rec_toggle,
             self.eye_tracking_toggle,
             self.gestures_toggle,
@@ -3434,6 +3567,9 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         if hasattr(self, 'cards'):
             for card in self.cards:
                 card.set_theme(self.current_theme)
+        if hasattr(self, 'integration_subgroups'):
+            for sub in self.integration_subgroups:
+                sub.set_theme(self.current_theme)
         self._apply_button_styles()
         self._update_all_statuses_ui()
         self.update()
@@ -3498,7 +3634,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
             self.gender_combo.setCurrentIndex(idx_g)
 
         use_sp = cfg.get("music_service", "yandex") == "spotify" or cfg.get("use_spotify", False)
-        self.spotify_toggle.setChecked(use_sp)
+        self._set_music_service("spotify" if use_sp else "yandex", save=False)
 
         w_apps = cfg.get("work_apps", [])
         self.work_apps = [x.strip() for x in w_apps.split(",") if x.strip()] if isinstance(w_apps, str) else list(w_apps)
@@ -3513,12 +3649,6 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
             or get_api_key("openrouter", cfg=cfg)
         )
         self._update_routerai_status_ui()
-
-        if hasattr(self, "telegram_cloud_toggle"):
-            self.telegram_cloud_toggle.blockSignals(True)
-            self.telegram_cloud_toggle.setChecked(bool(cfg.get("telegram_cloud_chat_enabled", True)))
-            self.telegram_cloud_toggle.blockSignals(False)
-        self._update_telegram_cloud_status_ui()
 
         self.gigachat_key = get_api_key("gigachat", cfg=cfg)
         self._update_gigachat_status_ui()
@@ -3606,7 +3736,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         config_data["alarm_sound"] = self.alarm_sound_combo.currentData()
         config_data["custom_alarm_path"] = self.custom_alarm_path
 
-        use_spotify_val = self.spotify_toggle.isChecked()
+        use_spotify_val = self._selected_music_service == "spotify"
         config_data["music_service"] = "spotify" if use_spotify_val else "yandex"
         config_data["use_spotify"] = use_spotify_val
 
@@ -3637,8 +3767,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
 
         config_data["modules"]["gigachat"] = bool(self.gigachat_key)
         config_data["modules"]["telegram"] = bool(config_data["api_keys"].get("telegram_admin_id", 0))
-        if hasattr(self, "telegram_cloud_toggle"):
-            config_data["telegram_cloud_chat_enabled"] = bool(self.telegram_cloud_toggle.isChecked())
+        config_data["telegram_cloud_chat_enabled"] = True
 
         face_on = self.face_rec_toggle.isChecked()
         eye_on = self.eye_tracking_toggle.isChecked()
@@ -3659,7 +3788,6 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
 
         try:
             save_config(config_data)
-            self._update_telegram_cloud_status_ui()
             self.refresh_finops_ui()
             if config_data.get("api_keys", {}).get("telegram_admin_id"):
                 from services.telegram.telegram_bot import sync_cloud_profile_to_server
