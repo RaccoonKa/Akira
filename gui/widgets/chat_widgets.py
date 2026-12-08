@@ -42,7 +42,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 from core.logger import get_logger
-from core.utils.config import load_config
+from core.utils.config import get_api_key, load_config, save_config
 from core.utils.text_cleaner import clean_chat_display_text
 from gui.ui_helpers import open_file_dialog
 from gui.windows.studio_frame import (
@@ -1199,6 +1199,7 @@ class ChatHistoryFeed(SmoothScrollArea):
 
 
 class ChatFrame(QFrame):
+    chat_model_changed = pyqtSignal(str)
 
     CHAT_PLACEHOLDERS = [
         "Доверься мне...",
@@ -1327,6 +1328,15 @@ class ChatFrame(QFrame):
         self.attach_button.clicked.connect(self.select_file)
         input_layout.addWidget(self.attach_button)
 
+        self._active_chat_model = "hikari"
+        self.model_switch_btn = QPushButton("Hikari")
+        self.model_switch_btn.setObjectName("ChatModelSwitchBtn")
+        self.model_switch_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.model_switch_btn.setFixedSize(56, 32)
+        self.model_switch_btn.clicked.connect(self._toggle_chat_model)
+        self.model_switch_btn.hide()
+        input_layout.addWidget(self.model_switch_btn)
+
         self.input_field = QLineEdit()
         self.input_field.setObjectName("InputField")
         self.input_field.setFixedHeight(35)
@@ -1342,6 +1352,7 @@ class ChatFrame(QFrame):
         layout.addWidget(self.input_container, 0)
 
         self.update_icons()
+        self.refresh_model_selector()
 
     def set_content_opacity(self, opacity: float):
         self.content_opacity_effect.setOpacity(max(0.0, min(1.0, opacity)))
@@ -1360,12 +1371,96 @@ class ChatFrame(QFrame):
         self.send_button.setText("")
         self.send_button.setIcon(render_svg_icon(SVG_SEND, icon_color, 16))
         self.send_button.setIconSize(QSize(16, 16))
+        self._style_model_switch_btn()
+
+    def _style_model_switch_btn(self):
+        if not hasattr(self, "model_switch_btn"):
+            return
+        if self.current_theme == "light":
+            css = (
+                "QPushButton#ChatModelSwitchBtn {"
+                " background-color: rgba(255, 255, 255, 0.92);"
+                " color: #111318;"
+                " border: 1.2px solid rgba(17, 19, 24, 0.35);"
+                " border-radius: 10px;"
+                " padding: 0px 4px;"
+                " font-size: 10px;"
+                "}"
+                "QPushButton#ChatModelSwitchBtn:hover {"
+                " background-color: #111318;"
+                " color: #ffffff;"
+                " border: 1.2px solid #111318;"
+                "}"
+            )
+        else:
+            css = (
+                "QPushButton#ChatModelSwitchBtn {"
+                " background-color: rgba(20, 18, 14, 0.85);"
+                " color: #ded7c4;"
+                " border: 1px solid rgba(120, 115, 95, 0.55);"
+                " border-radius: 10px;"
+                " padding: 0px 4px;"
+                " font-size: 10px;"
+                "}"
+                "QPushButton#ChatModelSwitchBtn:hover {"
+                " background-color: rgba(40, 36, 26, 0.95);"
+                " color: #ffffff;"
+                " border: 1px solid #ded7c4;"
+                "}"
+            )
+        self.model_switch_btn.setStyleSheet(css)
+
+    def _update_model_switch_label(self):
+        if not hasattr(self, "model_switch_btn"):
+            return
+        is_kasumi = self._active_chat_model == "kasumi"
+        label = "Kasumi" if is_kasumi else "Hikari"
+        other = "Hikari" if is_kasumi else "Kasumi"
+        self.model_switch_btn.setText(label)
+        self.model_switch_btn.setToolTip(f"Модель чата: {label} (нажми для переключения на {other})")
+
+    def refresh_model_selector(self) -> str:
+        cfg = load_config()
+        has_giga = bool(get_api_key("gigachat", cfg=cfg))
+        has_routerai = bool(
+            get_api_key("routerai", cfg=cfg)
+            or get_api_key("openrouter", cfg=cfg)
+        )
+        saved = str(cfg.get("chat_model", "hikari")).strip().lower()
+        if has_giga and has_routerai:
+            self._active_chat_model = "kasumi" if saved == "kasumi" else "hikari"
+            self._update_model_switch_label()
+            self.model_switch_btn.show()
+        elif has_routerai:
+            self._active_chat_model = "kasumi"
+            self.model_switch_btn.hide()
+        else:
+            self._active_chat_model = "hikari"
+            self.model_switch_btn.hide()
+        return self._active_chat_model
+
+    def get_selected_chat_model(self) -> str:
+        return getattr(self, "_active_chat_model", "hikari")
+
+    def _toggle_chat_model(self):
+        new_model = "hikari" if self._active_chat_model == "kasumi" else "kasumi"
+        self._active_chat_model = new_model
+        self._update_model_switch_label()
+        try:
+            cfg = load_config()
+            cfg["chat_model"] = new_model
+            save_config(cfg)
+        except Exception as e:
+            logger.debug("Chat model save skipped: %s", e)
+        self.chat_model_changed.emit(new_model)
 
     def set_fonts(self, font_family: str, chat_font_family: str = None):
         if hasattr(self, "chat_history"):
             self.chat_history.set_fonts(font_family, chat_font_family)
         if hasattr(self, "thinking_label") and font_family:
             self.thinking_label.setFont(QFont(font_family, 9))
+        if hasattr(self, "model_switch_btn") and font_family:
+            self.model_switch_btn.setFont(QFont(font_family, 9))
 
     def set_theme(self, theme: str):
         self.current_theme = theme

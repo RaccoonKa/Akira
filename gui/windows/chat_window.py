@@ -1257,7 +1257,7 @@ class MainWindow(QWidget):
                 self.expand_anim.start()
 
         else:
-            self.command_parser.llm.set_model("gigachat")
+            self.command_parser.llm.set_model(self._get_preferred_chat_model())
 
             try:
                 self.studio_fade_anim.finished.disconnect()
@@ -1323,7 +1323,7 @@ class MainWindow(QWidget):
         if self.window_mode == "extended":
             self.window_mode = "normal"
             self.update_title_icons()
-            self.command_parser.llm.set_model("gigachat")
+            self.command_parser.llm.set_model(self._get_preferred_chat_model())
             start_w, end_w = self._expand_anim_bounds()
 
             try:
@@ -1835,6 +1835,8 @@ class MainWindow(QWidget):
 
         self.input_field.returnPressed.connect(self.send_message)
         self.send_button.clicked.connect(self.send_message)
+        self.right_panel.chat_model_changed.connect(self._on_chat_model_changed)
+        self._sync_chat_model_from_panel()
 
         self.title_btns_opacity = QGraphicsOpacityEffect(self.title_btns_widget)
         self.title_btns_opacity.setOpacity(0.0)
@@ -2944,6 +2946,20 @@ class MainWindow(QWidget):
             self.chat_history.stream_message(text, emotion=emotion)
         elif hasattr(self, "chat_history"):
             self.chat_history.append(f"{prefix}{text}")
+
+    def _get_preferred_chat_model(self) -> str:
+        if hasattr(self, "right_panel") and hasattr(self.right_panel, "get_selected_chat_model"):
+            return self.right_panel.get_selected_chat_model()
+        return "hikari"
+
+    def _on_chat_model_changed(self, model_key: str):
+        if getattr(self, "window_mode", "normal") != "extended" and hasattr(self, "command_parser") and hasattr(self.command_parser, "llm"):
+            self.command_parser.llm.set_model(model_key)
+
+    def _sync_chat_model_from_panel(self):
+        if hasattr(self, "right_panel") and hasattr(self.right_panel, "refresh_model_selector"):
+            selected = self.right_panel.refresh_model_selector()
+            self._on_chat_model_changed(selected)
 
     def send_message(self):
         if not self.ui_revealed:

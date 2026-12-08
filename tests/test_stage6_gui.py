@@ -1184,6 +1184,10 @@ class TestStage6GuiCrossplatform(unittest.TestCase):
 
         host = _SettingsHostProbe()
         try:
+            self.assertFalse(any(c.is_expanded for c in host.settings_panel.cards))
+            host.settings_panel.card_user.set_expanded(True)
+            host.settings_panel.card_user.anim.stop()
+            host.settings_panel.card_user._on_anim_finished()
             QWidget.show(host)
             self.app.processEvents()
             target_w = (host.NORMAL_WIDTH - 12) - 12

@@ -186,16 +186,56 @@ class TestStage12UserPortraitMemory(unittest.TestCase):
                     self.assertIs(panel.card_portrait, panel.card_user)
                     self.assertIs(panel.cards[1], panel.card_sys)
                     self.assertEqual(panel.card_user.header_lbl.text(), "ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ")
+                    self.assertFalse(any(c.is_expanded for c in panel.cards))
                     self.assertFalse(hasattr(panel, "spotify_toggle"))
                     self.assertEqual(len(panel.integration_subgroups), 3)
+                    self.assertTrue(hasattr(panel.theme_combo, "_popup_anim"))
 
                     panel.resize(344, 500)
                     panel.show()
                     panel.card_cloud.set_expanded(True)
+                    panel.card_cloud.anim.stop()
+                    panel.card_cloud._on_anim_finished()
                     for sub in panel.integration_subgroups:
+                        self.assertTrue(hasattr(sub, "anim"))
                         sub.set_expanded(True)
+                        sub.anim.stop()
+                        sub._on_anim_finished()
                     app.processEvents()
                     self.assertLessEqual(panel.scroll.widget().width(), panel.scroll.viewport().width())
+
+                    spoken = []
+                    panel.speak_requested.connect(spoken.append)
+                    with patch("gui.windows.settings_window.save_config"):
+                        panel.face_rec_toggle.setChecked(True)
+                        panel.eye_tracking_toggle.setChecked(True)
+                        panel.gestures_toggle.setChecked(True)
+                        panel.live_vision_toggle.setChecked(True)
+                        panel.live_vision_ambient_toggle.setChecked(True)
+                    self.assertIn("Встаю на защиту", spoken)
+                    self.assertIn("Начинаю следить за твоими глазками", spoken)
+                    self.assertIn("Показывай лапки", spoken)
+                    self.assertIn("Показывай, что у тебя случилось", spoken)
+                    self.assertIn("Слежу за обстановкой", spoken)
+
+                    from gui.widgets.chat_widgets import ChatFrame
+                    chat = ChatFrame()
+                    try:
+                        with patch("gui.widgets.chat_widgets.load_config", return_value={}), \
+                             patch("gui.widgets.chat_widgets.get_api_key", side_effect=lambda k, cfg=None: "k" if k == "gigachat" else ""):
+                            chat.refresh_model_selector()
+                            self.assertTrue(chat.model_switch_btn.isHidden())
+                        with patch("gui.widgets.chat_widgets.load_config", return_value={"chat_model": "hikari"}), \
+                             patch("gui.widgets.chat_widgets.save_config"), \
+                             patch("gui.widgets.chat_widgets.get_api_key", side_effect=lambda k, cfg=None: "k" if k in ("gigachat", "routerai") else ""):
+                            chat.refresh_model_selector()
+                            self.assertFalse(chat.model_switch_btn.isHidden())
+                            self.assertEqual(chat.model_switch_btn.text(), "Hikari")
+                            chat._toggle_chat_model()
+                            self.assertEqual(chat.model_switch_btn.text(), "Kasumi")
+                            self.assertEqual(chat.get_selected_chat_model(), "kasumi")
+                    finally:
+                        chat.deleteLater()
 
                     panel._set_music_service("spotify", save=False)
                     self.assertIn("29, 185, 84", panel.cell_spotify.styleSheet())

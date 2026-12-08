@@ -103,7 +103,6 @@ class TestStage10TelegramCloudSync(unittest.TestCase):
         from PyQt6.QtWidgets import QApplication, QLabel, QMainWindow
         from gui.dialogs.telegram_pair_dialog import TelegramPairDialog
         from gui.windows.settings_window import SettingsFrame
-        from services.telegram import telegram_bot as tg_mod
 
         app = QApplication.instance() or QApplication(sys.argv)
         with tempfile.TemporaryDirectory(prefix="akira_tg_ui_") as tmp:

@@ -489,6 +489,7 @@ class BentoCard(QFrame):
 
 class IntegrationSubGroup(QFrame):
     toggled = pyqtSignal(bool)
+    height_changed = pyqtSignal()
 
     def __init__(self, title_text: str, font_family: str, parent=None, expanded: bool = False):
         super().__init__(parent)
@@ -497,10 +498,13 @@ class IntegrationSubGroup(QFrame):
         self.font_family = font_family
         self.is_expanded = expanded
         self.current_theme = "dark"
+        self.target_height = 0
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
-        root_l = QVBoxLayout(self)
-        root_l.setContentsMargins(8, 6, 8, 6)
-        root_l.setSpacing(0)
+        self.root_l = QVBoxLayout(self)
+        self.root_l.setContentsMargins(8, 6, 8, 6)
+        self.root_l.setSpacing(0)
+        self.root_l.setAlignment(Qt.AlignmentFlag.AlignTop)
 
         self.header_widget = QWidget(self)
         self.header_widget.setFixedHeight(22)
@@ -526,17 +530,97 @@ class IntegrationSubGroup(QFrame):
         h_l.addWidget(self.arrow_btn)
 
         self.header_widget.mousePressEvent = self._on_header_clicked
-        root_l.addWidget(self.header_widget)
+        self.root_l.addWidget(self.header_widget)
 
-        self.content_widget = QWidget(self)
+        self.content_viewport = QWidget(self)
+        self.content_viewport.setMinimumWidth(0)
+        self.content_viewport.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+        self.content_widget = QWidget(self.content_viewport)
         self.content_widget.setMinimumWidth(0)
+        self.content_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.content_layout = QVBoxLayout(self.content_widget)
         self.content_layout.setContentsMargins(0, 6, 0, 0)
         self.content_layout.setSpacing(6)
-        self.content_widget.setVisible(self.is_expanded)
-        root_l.addWidget(self.content_widget)
+        self.content_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.root_l.addWidget(self.content_viewport)
+
+        self.anim = QVariantAnimation(self)
+        self.anim.setDuration(280)
+        self.anim.setEasingCurve(QEasingCurve.Type.InOutQuad)
+        self.anim.valueChanged.connect(self._on_anim_step)
+        self.anim.finished.connect(self._on_anim_finished)
+
+        if not self.is_expanded:
+            self.content_viewport.setFixedHeight(0)
+            self.content_viewport.setVisible(False)
+            self.setFixedHeight(self._collapsed_height())
+        else:
+            self.content_viewport.setVisible(True)
+            self._sync_target_height()
 
         self.update_arrow()
+
+    def _collapsed_height(self) -> int:
+        margins = self.root_l.contentsMargins()
+        return margins.top() + margins.bottom() + self.header_widget.height()
+
+    def _viewport_width_hint(self) -> int:
+        if self.width() > 120:
+            margins = self.root_l.contentsMargins()
+            return max(140, self.width() - margins.left() - margins.right())
+        p = self.parentWidget()
+        if p is not None and p.width() > 140:
+            return max(140, p.width() - 20)
+        return 250
+
+    def _measure_content_height(self, width_hint: int) -> int:
+        w = max(140, int(width_hint))
+        self.content_widget.ensurePolished()
+        self.content_widget.setMinimumWidth(w)
+        self.content_widget.setMaximumWidth(w)
+        self.content_widget.setMinimumHeight(0)
+        self.content_widget.setMaximumHeight(16777215)
+        self.content_widget.resize(w, 1200)
+        for lay in reversed(self.content_widget.findChildren(QLayout)):
+            lay.activate()
+        self.content_layout.activate()
+        max_b = 0
+        for i in range(self.content_layout.count()):
+            it = self.content_layout.itemAt(i)
+            if it is None:
+                continue
+            wg = it.widget()
+            if wg is not None and wg.isHidden():
+                continue
+            max_b = max(max_b, it.geometry().bottom() + 1)
+        h = max(max_b, self.content_layout.sizeHint().height())
+        h_final = max(0, int(h or 0))
+        self.content_widget.setFixedHeight(max(1, h_final))
+        self.content_widget.setGeometry(0, 0, w, max(1, h_final))
+        self.content_layout.activate()
+        return h_final
+
+    def _apply_height(self, vp_height: int):
+        h = max(0, int(vp_height))
+        self.content_viewport.setFixedHeight(h)
+        self.setFixedHeight(self._collapsed_height() + h)
+        self.height_changed.emit()
+
+    def _sync_target_height(self):
+        if not self.is_expanded or self.anim.state() == QVariantAnimation.State.Running:
+            return
+        h = self._measure_content_height(self._viewport_width_hint())
+        if h > 0:
+            self.target_height = h
+            self._apply_height(h)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.is_expanded and self.anim.state() != QVariantAnimation.State.Running:
+            vp_w = self._viewport_width_hint()
+            if self.content_widget.width() != vp_w:
+                self._sync_target_height()
 
     def _on_header_clicked(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -547,12 +631,49 @@ class IntegrationSubGroup(QFrame):
         self.set_expanded(not self.is_expanded)
 
     def set_expanded(self, state: bool):
-        if self.is_expanded == state:
+        if self.is_expanded == state and self.content_viewport.isVisible() == state:
             return
         self.is_expanded = state
-        self.content_widget.setVisible(state)
         self.update_arrow()
+        self.anim.stop()
+
+        vp_w = self._viewport_width_hint()
+        if state:
+            self.content_viewport.setFixedHeight(0)
+            self.content_viewport.setVisible(True)
+            self.content_widget.setVisible(True)
+            target_h = self._measure_content_height(vp_w)
+            if target_h <= 0:
+                target_h = 80
+            self.target_height = target_h
+            self.anim.setDuration(280)
+            self.anim.setStartValue(0.0)
+            self.anim.setEndValue(float(target_h))
+            self.anim.start()
+        else:
+            current_h = self.content_viewport.height()
+            if current_h <= 0:
+                current_h = self.target_height or self._measure_content_height(vp_w)
+            self.target_height = current_h
+            self.anim.setDuration(240)
+            self.anim.setStartValue(float(current_h))
+            self.anim.setEndValue(0.0)
+            self.anim.start()
         self.toggled.emit(state)
+
+    def _on_anim_step(self, val):
+        self._apply_height(int(round(float(val))))
+
+    def _on_anim_finished(self):
+        if self.is_expanded:
+            final_h = self._measure_content_height(self._viewport_width_hint())
+            self.target_height = final_h
+            self._apply_height(final_h)
+        else:
+            self.content_viewport.setFixedHeight(0)
+            self.content_viewport.setVisible(False)
+            self.setFixedHeight(self._collapsed_height())
+            self.height_changed.emit()
 
     def set_theme(self, theme: str):
         self.current_theme = theme
@@ -567,6 +688,8 @@ class IntegrationSubGroup(QFrame):
     def add_widget(self, widget):
         widget.setParent(self.content_widget)
         self.content_layout.addWidget(widget)
+        if self.is_expanded and self.anim.state() != QVariantAnimation.State.Running:
+            self._sync_target_height()
 
 
 class MusicServiceCard(QFrame):
@@ -1183,12 +1306,34 @@ class NoScrollComboBox(QComboBox):
         self._popup = _ComboPopup(self)
         self._popup.item_chosen.connect(self._on_popup_item_chosen)
         self._popup.popup_closed.connect(self._on_popup_closed)
+        self._popup_anim = QVariantAnimation(self)
+        self._popup_anim.setDuration(180)
+        self._popup_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._popup_anim.valueChanged.connect(self._on_popup_anim_step)
+        self._popup_target_w = 120
+        self._popup_target_h = 40
+        self._popup_anchor_x = 0
+        self._popup_anchor_y = 0
+        self._popup_opens_up = False
+
+    def _on_popup_anim_step(self, val):
+        progress = max(0.0, min(1.0, float(val)))
+        start_h = min(self._popup_target_h, max(16, int(self._popup_target_h * 0.35)))
+        cur_h = max(12, int(round(start_h + (self._popup_target_h - start_h) * progress)))
+        self._popup.setFixedSize(self._popup_target_w, cur_h)
+        if self._popup_opens_up:
+            bottom_y = self._popup_anchor_y + self._popup_target_h
+            self._popup.move(self._popup_anchor_x, bottom_y - cur_h)
+        else:
+            self._popup.move(self._popup_anchor_x, self._popup_anchor_y)
+        self._popup.setWindowOpacity(0.15 + 0.85 * progress)
 
     def _on_popup_item_chosen(self, index: int):
         self.setCurrentIndex(index)
         self.hidePopup()
 
     def _on_popup_closed(self):
+        self._popup_anim.stop()
         self._popup_open = False
         self.update()
 
@@ -1202,13 +1347,16 @@ class NoScrollComboBox(QComboBox):
     def showPopup(self):
         if self.count() <= 0:
             return
+        self._popup_anim.stop()
         self._popup.current_theme = self.current_theme
         target_w, target_h = self._popup.rebuild_items()
-        self._popup.setFixedSize(target_w, target_h)
+        self._popup_target_w = target_w
+        self._popup_target_h = target_h
 
         anchor_below = self.mapToGlobal(QPoint(0, self.height() + 4))
         anchor_above = self.mapToGlobal(QPoint(0, -target_h - 4))
         screen = QGuiApplication.screenAt(anchor_below) or QGuiApplication.primaryScreen()
+        opens_up = False
         if screen is not None:
             avail = screen.availableGeometry()
             px = max(avail.left() + 6, min(anchor_below.x(), avail.right() - target_w - 6))
@@ -1216,16 +1364,32 @@ class NoScrollComboBox(QComboBox):
                 py = anchor_below.y()
             else:
                 py = max(avail.top() + 6, anchor_above.y())
-            self._popup.move(px, py)
+                opens_up = True
         else:
-            self._popup.move(anchor_below)
+            px, py = anchor_below.x(), anchor_below.y()
+
+        self._popup_anchor_x = px
+        self._popup_anchor_y = py
+        self._popup_opens_up = opens_up
+
+        start_h = min(target_h, max(16, int(target_h * 0.35)))
+        self._popup.setFixedSize(target_w, start_h)
+        if opens_up:
+            self._popup.move(px, py + target_h - start_h)
+        else:
+            self._popup.move(px, py)
+        self._popup.setWindowOpacity(0.15)
 
         self._popup_open = True
         self._popup.show()
         self._popup.raise_()
+        self._popup_anim.setStartValue(0.0)
+        self._popup_anim.setEndValue(1.0)
+        self._popup_anim.start()
         self.update()
 
     def hidePopup(self):
+        self._popup_anim.stop()
         self._popup_open = False
         if hasattr(self, "_popup") and self._popup is not None and self._popup.isVisible():
             self._popup.hide()
@@ -1575,7 +1739,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         scroll_layout.setSpacing(8)
         scroll_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
-        self.card_user = BentoCard("ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ", self.font_family, self, expanded=True)
+        self.card_user = BentoCard("ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ", self.font_family, self, expanded=False)
         self.card_portrait = self.card_user
 
         row_user_top = QHBoxLayout()
@@ -2023,6 +2187,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         lbl_eye.setObjectName("ToggleLabel")
         lbl_eye.setFont(QFont(self.font_family, 9))
         row_eye.addWidget(lbl_eye, 1)
+        row_eye.addWidget(self._create_hint_button("eye_tracking"))
         self.eye_tracking_toggle = ModernToggle(parent=cell_sensors)
         row_eye.addWidget(self.eye_tracking_toggle)
         cell_sensors_l.addLayout(row_eye)
@@ -2034,6 +2199,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         lbl_g.setObjectName("ToggleLabel")
         lbl_g.setFont(QFont(self.font_family, 9))
         row_gest.addWidget(lbl_g, 1)
+        row_gest.addWidget(self._create_hint_button("gestures"))
         self.gestures_toggle = ModernToggle(parent=cell_sensors)
         row_gest.addWidget(self.gestures_toggle)
         cell_sensors_l.addLayout(row_gest)
@@ -2112,6 +2278,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
 
         self.group_ai_ide = IntegrationSubGroup("НЕЙРОСЕТИ И IDE", self.font_family, self.card_cloud.content_widget, expanded=False)
         self.group_ai_ide.toggled.connect(self._on_integration_subgroup_toggled)
+        self.group_ai_ide.height_changed.connect(self._on_integration_subgroup_height_changed)
 
         self.lbl_routerai_status = QLabel("НЕ ПОДКЛЮЧЕН")
         self.lbl_routerai_status.setObjectName("BentoStatusIdle")
@@ -2146,6 +2313,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
 
         self.group_music = IntegrationSubGroup("МУЗЫКА", self.font_family, self.card_cloud.content_widget, expanded=False)
         self.group_music.toggled.connect(self._on_integration_subgroup_toggled)
+        self.group_music.height_changed.connect(self._on_integration_subgroup_height_changed)
 
         self.lbl_ya_status = QLabel("НЕ ПРИВЯЗАН")
         self.lbl_ya_status.setObjectName("BentoStatusIdle")
@@ -2181,6 +2349,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
 
         self.group_smart_home = IntegrationSubGroup("УМНЫЙ ДОМ", self.font_family, self.card_cloud.content_widget, expanded=False)
         self.group_smart_home.toggled.connect(self._on_integration_subgroup_toggled)
+        self.group_smart_home.height_changed.connect(self._on_integration_subgroup_height_changed)
 
         self.lbl_ya_iot_status = QLabel("НЕ ПРИВЯЗАН")
         self.lbl_ya_iot_status.setObjectName("BentoStatusIdle")
@@ -2395,11 +2564,11 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         self.theme_combo.currentIndexChanged.connect(self.auto_save)
         self.voice_slider.sliderReleased.connect(self.auto_save)
         self.alarm_sound_combo.currentIndexChanged.connect(self.auto_save)
-        self.face_rec_toggle.toggled.connect(self.auto_save)
-        self.eye_tracking_toggle.toggled.connect(self.auto_save)
-        self.gestures_toggle.toggled.connect(self.auto_save)
-        self.live_vision_toggle.toggled.connect(self.auto_save)
-        self.live_vision_ambient_toggle.toggled.connect(self.auto_save)
+        self.face_rec_toggle.toggled.connect(lambda checked: self._on_bio_toggle_changed(checked, "Встаю на защиту"))
+        self.eye_tracking_toggle.toggled.connect(lambda checked: self._on_bio_toggle_changed(checked, "Начинаю следить за твоими глазками"))
+        self.gestures_toggle.toggled.connect(lambda checked: self._on_bio_toggle_changed(checked, "Показывай лапки"))
+        self.live_vision_toggle.toggled.connect(lambda checked: self._on_bio_toggle_changed(checked, "Показывай, что у тебя случилось"))
+        self.live_vision_ambient_toggle.toggled.connect(lambda checked: self._on_bio_toggle_changed(checked, "Слежу за обстановкой"))
         if hasattr(self, "input_daily_budget"):
             self.input_daily_budget.editingFinished.connect(self.auto_save)
         if hasattr(self, "input_ide_budget"):
@@ -2408,6 +2577,13 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
     def auto_save(self):
         if getattr(self, "_is_loading", False):
             return
+        self.save_settings()
+
+    def _on_bio_toggle_changed(self, checked: bool, enable_phrase: str):
+        if getattr(self, "_is_loading", False):
+            return
+        if checked and enable_phrase:
+            self.speak_requested.emit(enable_phrase)
         self.save_settings()
 
     def scroll_to_bottom(self):
@@ -2736,6 +2912,10 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         win = self.window()
         if win and hasattr(win, "studio_panel") and hasattr(win.studio_panel, "dock"):
             win.studio_panel.dock.model_combo.refresh_models()
+        if win and hasattr(win, "right_panel") and hasattr(win.right_panel, "refresh_model_selector"):
+            win.right_panel.refresh_model_selector()
+        if win and hasattr(win, "_sync_chat_model_from_panel"):
+            win._sync_chat_model_from_panel()
 
     def _open_routerai_auth(self):
         dialog = RouterAiAuthDialog(font_family=self.font_family, parent=self.window())
@@ -2778,6 +2958,10 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         if hasattr(self, "card_cloud"):
             self.card_cloud._sync_target_height()
             self.card_cloud._schedule_sync()
+
+    def _on_integration_subgroup_height_changed(self):
+        if hasattr(self, "card_cloud"):
+            self.card_cloud._sync_target_height()
 
     def _set_music_service(self, service: str, save: bool = True):
         normalized = "spotify" if service == "spotify" else "yandex"
@@ -3793,9 +3977,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
                 from services.telegram.telegram_bot import sync_cloud_profile_to_server
                 sync_cloud_profile_to_server(config_data)
 
-            if any_vision_on and not self.saved_vision_state:
-                self.speak_requested.emit("Подожди чуточку!")
-            elif not any_vision_on and self.saved_vision_state:
+            if not any_vision_on and self.saved_vision_state:
                 self.speak_requested.emit("Закрываю глазки!")
 
             if any_vision_on != self.saved_vision_state:
