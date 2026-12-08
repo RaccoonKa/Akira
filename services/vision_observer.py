@@ -640,7 +640,7 @@ class VisionObserver:
         if target_llm is None or not hasattr(target_llm, "ask_vision"):
             return False, VISION_NO_ROUTERAI_REPLY
 
-        max_tokens = 320 if detail == "high" else 90
+        max_tokens = 360 if detail == "high" else 220
         answer = target_llm.ask_vision(
             user_text=user_query,
             image_data_urls=data_urls,

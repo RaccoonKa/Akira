@@ -1103,12 +1103,24 @@ class LLMProvider:
         )
         return answer
 
+    @staticmethod
+    def _trim_to_complete_sentence(text: str) -> str:
+        cleaned = str(text or "").strip()
+        if not cleaned:
+            return ""
+        if cleaned[-1] in ".!?…\"»)":
+            return cleaned
+        last_end = max(cleaned.rfind("."), cleaned.rfind("!"), cleaned.rfind("?"), cleaned.rfind("…"))
+        if last_end >= 10:
+            return cleaned[: last_end + 1].strip()
+        return cleaned.rstrip(",;:-— ") + "."
+
     def ask_vision(
         self,
         user_text: str,
         image_data_urls: list[str],
         detail: str = "low",
-        max_tokens: int = 90,
+        max_tokens: int = 220,
         temperature: float = 0.2,
         source: str = "compact",
         is_voice: bool = False,
@@ -1134,8 +1146,10 @@ class LLMProvider:
 
         norm_detail = "high" if str(detail or "low").strip().lower() == "high" else "low"
         vision_hint = (
-            "Ты смотришь на свежий кадр с веб-камеры пользователя. "
-            "Ответь живо, естественно, от женского лица Акиры и строго на русском языке. "
+            "Ты смотришь ИЗ компьютера через веб-камеру НА пользователя и его окружение "
+            "(никогда не путай пользователя с собой). "
+            "Ответь живо, естественно, от женского лица Акиры и строго на русском языке, "
+            "кратко и законченно (2–4 предложения), обязательно завершая последнюю фразу точкой. "
             "Не упоминай разрешение, пиксели, base64, режимы low/high или токены."
         )
         content_parts: list[dict] = [{"type": "text", "text": f"{vision_hint}\n\nВопрос пользователя: {clean_query}"}]
@@ -1190,7 +1204,7 @@ class LLMProvider:
             return self._format_friendly_error()
 
         answer = self._finalize_model_answer(answer, clean_query, "vision", usage_source="vision")
-        answer = strip_base64_images_from_text(answer)
+        answer = self._trim_to_complete_sentence(strip_base64_images_from_text(answer))
         recent_ctx = self._append_history_pair(clean_query, answer)
         self._record_compact_turn(clean_query, answer, source=source)
 

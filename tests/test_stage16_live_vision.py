@@ -24,7 +24,7 @@ def _make_textured_frame(seed: int = 1, w: int = 640, h: int = 360) -> np.ndarra
     rng = np.random.default_rng(seed)
     img = rng.integers(30, 225, size=(h, w, 3), dtype=np.uint8)
     cv2.rectangle(img, (20 + (seed * 37) % 200, 30), (180 + (seed * 37) % 200, 220), (240, 80, 40), -1)
-    cv2.circle(img, (w // 2, h // 2), 45 + (seed % 5) * 12, (40, 220, 90), -1)
+    cv2.circle(img, (int(w / 2), int(h / 2)), 45 + (seed % 5) * 12, (40, 220, 90), -1)
     return img
 
 
@@ -196,15 +196,15 @@ class TestStage16LiveVision(unittest.TestCase):
                 ok1, ans1 = obs.inspect_scene("как я выгляжу", llm=_FakeLLM(), cfg=cfg)
                 self.assertTrue(ok1)
                 self.assertEqual(ans1, "Вижу чашку кофе.")
-                self.assertEqual(calls[-1], ("как я выгляжу", 1, "low", 90))
+                self.assertEqual(calls[-1], ("как я выгляжу", 1, "low", 220))
 
                 ok2, _ = obs.inspect_scene("прочитай, что тут написано", llm=_FakeLLM(), cfg=cfg)
                 self.assertTrue(ok2)
-                self.assertEqual(calls[-1], ("прочитай, что тут написано", 1, "high", 320))
+                self.assertEqual(calls[-1], ("прочитай, что тут написано", 1, "high", 360))
 
                 ok3, _ = obs.inspect_scene("что я только что показал", llm=_FakeLLM(), cfg=cfg)
                 self.assertTrue(ok3)
-                self.assertEqual(calls[-1], ("что я только что показал", 2, "low", 90))
+                self.assertEqual(calls[-1], ("что я только что показал", 2, "low", 220))
 
     def test_06_finops_guardrails_cooldown_dhash_darkness_game_mode_and_budget(self):
         from services.usage_tracker import UsageTracker
@@ -304,6 +304,17 @@ class TestStage16LiveVision(unittest.TestCase):
                 ans = llm.ask_vision("что у меня в руках", [fake_b64], detail="high", max_tokens=320)
 
             self.assertIn("кружка", ans)
+            self.assertEqual(
+                LLMProvider._trim_to_complete_sentence("Ты в наушниках. Ты смотришь вниз,"),
+                "Ты в наушниках.",
+            )
+            from services.persona_provider import PersonaProvider
+            prompt_txt = PersonaProvider(cache_path=Path(tmp) / "p.json").build_system_prompt(
+                {"user_name": "Свят", "user_gender": "male"},
+                git_author_string="Akira <a@b.c>",
+                allow_remote=False,
+            )
+            self.assertIn("Живое зрение", prompt_txt)
             for item in llm.history + llm.compact_history:
                 self.assertNotIn("data:image/", item["content"])
                 self.assertNotIn("base64,", item["content"])
@@ -322,9 +333,11 @@ class TestStage16LiveVision(unittest.TestCase):
         self.assertEqual(parser._check_rules("прочитай, что тут написано на этом длинном листе бумаги пожалуйста"), "vision_inspect")
         self.assertEqual(parser._check_rules("что сейчас было за моей спиной"), "vision_inspect")
 
+        from core.utils.config import DEFAULT_CONFIG
         app = QApplication.instance() or QApplication(sys.argv)
         host = QMainWindow()
-        panel = SettingsFrame(host)
+        with patch("gui.windows.settings_window.load_config", return_value=dict(DEFAULT_CONFIG)):
+            panel = SettingsFrame(host)
         emitted = []
         panel.live_vision_state_changed.connect(lambda en, amb: emitted.append((en, amb)))
         try:
@@ -334,7 +347,8 @@ class TestStage16LiveVision(unittest.TestCase):
             self.assertFalse(panel.live_vision_ambient_toggle.isChecked())
             self.assertFalse(panel.live_vision_ambient_toggle.isEnabled())
 
-            with patch("gui.windows.settings_window.save_config"):
+            with patch("gui.windows.settings_window.load_config", return_value=dict(DEFAULT_CONFIG)), \
+                    patch("gui.windows.settings_window.save_config"):
                 panel.live_vision_toggle.setChecked(True)
                 app.processEvents()
                 self.assertTrue(panel.live_vision_ambient_toggle.isEnabled())
