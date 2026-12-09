@@ -1123,8 +1123,7 @@ class MainWindow(QWidget):
                 self.bg_frame.repaint()
                 self._update_click_mask(w)
             else:
-                self._update_click_mask(w)
-                self.bg_frame.repaint()
+                self.bg_frame.update()
         elif self._uses_stationary_expand_linux():
             self.bg_frame.set_reveal_width(w, anchor_right=True)
             self.clearMask()
@@ -1142,9 +1141,9 @@ class MainWindow(QWidget):
 
     def _apply_collapsed_geometry(self, on_done=None):
         if sys.platform == "win32":
-            self._update_click_mask(self.NORMAL_WIDTH)
             self.bg_frame.set_reveal_width(self.NORMAL_WIDTH, anchor_right=True)
             self.bg_frame.repaint()
+            self._update_click_mask(self.NORMAL_WIDTH)
             if on_done is not None:
                 on_done()
         elif self._uses_stationary_expand_linux():
@@ -1276,9 +1275,9 @@ class MainWindow(QWidget):
             self.studio_fade_anim.setEndValue(0.0)
 
             def on_fade_out_finished():
+                self._clear_studio_opacity_effect()
                 self.studio_panel.hide()
-                if sys.platform == "win32":
-                    self._update_click_mask(self.EXTENDED_WIDTH)
+                self.bg_frame.update()
 
                 try:
                     self.expand_anim.finished.disconnect()
@@ -1343,7 +1342,9 @@ class MainWindow(QWidget):
             self.studio_fade_anim.setEndValue(0.0)
 
             def _after_studio_fade():
+                self._clear_studio_opacity_effect()
                 self.studio_panel.hide()
+                self.bg_frame.update()
                 try:
                     self.expand_anim.finished.disconnect()
                 except Exception as e:
@@ -2318,32 +2319,51 @@ class MainWindow(QWidget):
 
         if is_first_launch_today:
             hour = now.hour
-            if 5 <= hour < 12:
+            if 6 <= hour < 12:
                 morning_phrases = [
-                    f"Доброе утро, {user_name}! Заваривай кофе, а я пока проверю системы ☕",
-                    f"Доброе утро, {user_name}! Готова к новому дню.",
-                    f"С добрым утром! Надеюсь, ты отлично спал{end_a} ✨"
+                    f"С добрым утром, {user_name}! Заваривай кофе, а я пока прогрею кулеры ☕",
+                    f"Утречко, {user_name}! Надеюсь, ты отлично спал{end_a} — я уже раскрутила нейроны ✨",
+                    f"Привет, {user_name}! Кэш чист как первый снег, я полностью готова к новым подвигам.",
+                    f"Проснулся мир, проснулась и я! С чего начнём это утро, {user_name}? ☀️",
+                    "Доброе утро! Я уже сдула пылинки с оперативки и жду твоих идей 🚀",
+                    "С добрым утром! Давай устроим этому дню красивый старт ✨",
+                    f"О, ранняя пташка на связи! Привет, {user_name}, как настрой с утра? ☕"
                 ]
                 return random.choice(morning_phrases)
             elif 12 <= hour < 18:
                 day_phrases = [
-                    f"Привет, {user_name}! Отличный день, чтобы свернуть пару гор.",
-                    f"Добрый день, {user_name}! Рада тебя видеть, я вся во внимании.",
-                    f"Привет! На связи и готова помогать ✨"
+                    f"Привет, {user_name}! Самое время свернуть пару гор — я уже на низком старте 🚀",
+                    f"Рада тебя видеть, {user_name}! Тактовая частота на максимуме, я вся во внимании ✨",
+                    "Привет! Я тут как раз наводила порядок в кэше, а тут ты — вовремя 😉",
+                    f"Салют, {user_name}! Рассказывай, какие задачки или безумные идеи у нас на повестке?",
+                    "На связи и в отличном настроении! Чем займёмся прямо сейчас? ✨",
+                    f"О, привет, {user_name}! Мои нейроны уже заждались чего-нибудь интересного.",
+                    "Привет-привет! Я на месте, готова творить, искать и разруливать любые дела 💫"
                 ]
                 return random.choice(day_phrases)
-            elif 18 <= hour < 23:
+            elif 18 <= hour < 21:
                 evening_phrases = [
-                    f"Добрый вечер, {user_name}! Как прошёл день? Я на связи.",
-                    f"Привет, {user_name}! Вечер обещает быть продуктивным.",
-                    f"Добрый вечер! Рада, что ты снова за компьютером ✨"
+                    f"Приветик, {user_name}! Как прошёл день? Устраивайся поудобнее, я рядом ✨",
+                    f"О, вечерний эфир открыт! Рада, что ты заглянул{end_a}, {user_name} 🌙",
+                    f"Привет, {user_name}! Сильно устал{end_a} за день или ещё остались силы на подвиги?",
+                    f"С возвращением в наш цифровой уголок, {user_name}! Как настроение под вечер? ✨",
+                    "Привет! Я как раз думала, чем бы заняться этим вечером — и тут появляешься ты 😉",
+                    f"Рада тебя слышать, {user_name}! Рассказывай, как день, или сразу ныряем в дела? 🌙"
                 ]
                 return random.choice(evening_phrases)
             else:
                 night_phrases = [
-                    f"Привет, полуночник! Не забывай об отдыхе, но если надо поработать — я рядом 🌙",
-                    f"Доброй ночи, {user_name}! Надеюсь, ты ненадолго, отдых очень важен 😴",
-                    f"Привет! Ночные посиделки? Я готова ассистировать ✨"
+                    f"Тс-с, после девяти перехожу на шёпот... Привет, {user_name}, я рядом 🌙",
+                    f"Вечер плавно перетекает в ночь, так что я приглушила голос. О чём пошепчемся, {user_name}? ✨",
+                    "Тихий режим активирован: говорю шёпотом, чтобы не нарушать вечерний уют 🌙",
+                    f"Тс-с, ночной эфир в деле! Привет, {user_name}, говори тихонько — я вся во внимании 💫",
+                    "Я уже приглушила свет и перешла на шёпот. Рассказывай, чем займёмся перед сном? 🌙",
+                    "Люблю это время, когда суета дня стихает и можно просто спокойно пошептаться ✨",
+                    f"Привет, {user_name}... Я уже перешла на тихий режим, чтобы не спугнуть твой вечерний отдых 🌙",
+                    f"Тишина за окном, мерный шелест кулеров и мой шёпот в наушниках... Что задумал{end_a} на этот вечер, {user_name}? 💫",
+                    "Я как раз собиралась укладываться на видеокарту, но для тебя остаюсь в тихом эфире. Что нужно? 😉",
+                    f"Тс-с... Секретный ночной режим включён. Привет, {user_name}, над чем колдуем в тишине? 🌙",
+                    "Говорю шёпотом, чтобы беречь твой покой. Если захочешь просто отдохнуть или послушать музыку — я на связи ✨"
                 ]
                 return random.choice(night_phrases)
 

@@ -206,6 +206,7 @@ class TestStage12UserPortraitMemory(unittest.TestCase):
 
                     spoken = []
                     panel.speak_requested.connect(spoken.append)
+                    panel.routerai_key = "sk-test"
                     with patch("gui.windows.settings_window.save_config"):
                         panel.face_rec_toggle.setChecked(True)
                         panel.eye_tracking_toggle.setChecked(True)

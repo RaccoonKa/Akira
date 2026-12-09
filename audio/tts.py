@@ -1,3 +1,4 @@
+import datetime
 import os
 import sys
 import re
@@ -25,6 +26,11 @@ from core.utils.text_cleaner import clean_voice_text
 
 ort.set_default_logger_severity(3)
 prepare_onnx_gpu_env(ort)
+
+def is_night_whisper_hours(now=None) -> bool:
+    dt = now if now is not None else datetime.datetime.now()
+    return dt.hour >= 21 or dt.hour <= 6
+
 
 if getattr(sys, 'frozen', False):
     BASE_DIR = os.path.dirname(sys.executable)
@@ -688,7 +694,7 @@ class TTSThread(QThread):
         self.stop()
         self._is_warmup = True
         self._play_cached_flag = False
-        self.is_whisper = is_whisper
+        self.is_whisper = bool(is_whisper) or is_night_whisper_hours()
         if phrase:
             self.warmup_text = phrase
         if greeting_text:
@@ -710,7 +716,7 @@ class TTSThread(QThread):
         self._is_warmup = False
         self._play_cached_flag = False
         self.text_to_speak = text
-        self.is_whisper = is_whisper
+        self.is_whisper = bool(is_whisper) or is_night_whisper_hours()
         self.trace_id = str(trace_id or "").strip() or generate_trace_id()
         self.start()
 

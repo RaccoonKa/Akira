@@ -2606,8 +2606,22 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         self.face_rec_toggle.toggled.connect(lambda checked: self._on_bio_toggle_changed(checked, "Встаю на защиту"))
         self.eye_tracking_toggle.toggled.connect(lambda checked: self._on_bio_toggle_changed(checked, "Начинаю следить за твоими глазками"))
         self.gestures_toggle.toggled.connect(lambda checked: self._on_bio_toggle_changed(checked, "Показывай лапки"))
-        self.live_vision_toggle.toggled.connect(lambda checked: self._on_bio_toggle_changed(checked, "Показывай, что у тебя случилось"))
-        self.live_vision_ambient_toggle.toggled.connect(lambda checked: self._on_bio_toggle_changed(checked, "Слежу за обстановкой"))
+        self.live_vision_toggle.toggled.connect(
+            lambda checked: self._on_bio_toggle_changed(
+                checked,
+                "Показывай, что у тебя случилось",
+                require_routerai=True,
+                toggle_widget=self.live_vision_toggle,
+            )
+        )
+        self.live_vision_ambient_toggle.toggled.connect(
+            lambda checked: self._on_bio_toggle_changed(
+                checked,
+                "Слежу за обстановкой",
+                require_routerai=True,
+                toggle_widget=self.live_vision_ambient_toggle,
+            )
+        )
         if hasattr(self, "input_daily_budget"):
             self.input_daily_budget.editingFinished.connect(self.auto_save)
         if hasattr(self, "input_ide_budget"):
@@ -2618,8 +2632,15 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
             return
         self.save_settings()
 
-    def _on_bio_toggle_changed(self, checked: bool, enable_phrase: str):
+    def _on_bio_toggle_changed(self, checked: bool, enable_phrase: str, require_routerai: bool = False, toggle_widget=None):
         if getattr(self, "_is_loading", False):
+            return
+        if checked and require_routerai and not bool(getattr(self, "routerai_key", "").strip()):
+            if toggle_widget is not None:
+                toggle_widget.blockSignals(True)
+                toggle_widget.setChecked(False)
+                toggle_widget.blockSignals(False)
+            self.speak_requested.emit("Подключи Router AI, чтобы я смогла наблюдать за обстановкой через твою камеру")
             return
         if checked and enable_phrase:
             self.speak_requested.emit(enable_phrase)
@@ -3917,8 +3938,9 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         self.eye_tracking_toggle.blockSignals(False)
         self.gestures_toggle.blockSignals(False)
 
-        live_vis_on = bool(cfg.get("live_vision_enabled", False))
-        live_amb_on = bool(cfg.get("live_vision_ambient_enabled", False))
+        has_routerai = bool(getattr(self, "routerai_key", "").strip())
+        live_vis_on = bool(cfg.get("live_vision_enabled", False)) and has_routerai
+        live_amb_on = bool(cfg.get("live_vision_ambient_enabled", False)) and live_vis_on
         self.saved_live_vision_state = (live_vis_on, live_amb_on)
         self.live_vision_toggle.blockSignals(True)
         self.live_vision_ambient_toggle.blockSignals(True)
@@ -4003,8 +4025,16 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         any_vision_on = face_on or eye_on or gest_on
         config_data["modules"]["vision"] = any_vision_on
 
-        live_vis_on = bool(self.live_vision_toggle.isChecked())
-        live_amb_on = bool(self.live_vision_ambient_toggle.isChecked())
+        has_routerai = bool(getattr(self, "routerai_key", "").strip())
+        live_vis_on = bool(self.live_vision_toggle.isChecked()) and has_routerai
+        live_amb_on = bool(self.live_vision_ambient_toggle.isChecked()) and live_vis_on
+        if not has_routerai:
+            self.live_vision_toggle.blockSignals(True)
+            self.live_vision_ambient_toggle.blockSignals(True)
+            self.live_vision_toggle.setChecked(False)
+            self.live_vision_ambient_toggle.setChecked(False)
+            self.live_vision_toggle.blockSignals(False)
+            self.live_vision_ambient_toggle.blockSignals(False)
         self.live_vision_ambient_toggle.setEnabled(live_vis_on)
         config_data["live_vision_enabled"] = live_vis_on
         config_data["live_vision_ambient_enabled"] = live_amb_on

@@ -339,7 +339,9 @@ class TestStage16LiveVision(unittest.TestCase):
         with patch("gui.windows.settings_window.load_config", return_value=dict(DEFAULT_CONFIG)):
             panel = SettingsFrame(host)
         emitted = []
+        spoken = []
         panel.live_vision_state_changed.connect(lambda en, amb: emitted.append((en, amb)))
+        panel.speak_requested.connect(spoken.append)
         try:
             self.assertTrue(hasattr(panel, "live_vision_toggle"))
             self.assertTrue(hasattr(panel, "live_vision_ambient_toggle"))
@@ -347,12 +349,36 @@ class TestStage16LiveVision(unittest.TestCase):
             self.assertFalse(panel.live_vision_ambient_toggle.isChecked())
             self.assertFalse(panel.live_vision_ambient_toggle.isEnabled())
 
+            panel.routerai_key = ""
             with patch("gui.windows.settings_window.load_config", return_value=dict(DEFAULT_CONFIG)), \
                     patch("gui.windows.settings_window.save_config"):
                 panel.live_vision_toggle.setChecked(True)
                 app.processEvents()
+                self.assertFalse(panel.live_vision_toggle.isChecked())
+                self.assertFalse(panel.live_vision_ambient_toggle.isEnabled())
+                self.assertEqual(emitted, [])
+                self.assertIn(
+                    "Подключи Router AI, чтобы я смогла наблюдать за обстановкой через твою камеру",
+                    spoken,
+                )
+
+            panel.routerai_key = "sk-test"
+            with patch("gui.windows.settings_window.load_config", return_value=dict(DEFAULT_CONFIG)), \
+                    patch("gui.windows.settings_window.save_config"):
+                panel.live_vision_toggle.setChecked(True)
+                app.processEvents()
+                self.assertTrue(panel.live_vision_toggle.isChecked())
                 self.assertTrue(panel.live_vision_ambient_toggle.isEnabled())
                 self.assertIn((True, False), emitted)
+
+            import datetime
+            from audio.tts import is_night_whisper_hours
+            self.assertFalse(is_night_whisper_hours(datetime.datetime(2026, 12, 9, 20, 59)))
+            self.assertTrue(is_night_whisper_hours(datetime.datetime(2026, 12, 9, 21, 0)))
+            self.assertTrue(is_night_whisper_hours(datetime.datetime(2026, 12, 9, 23, 59)))
+            self.assertTrue(is_night_whisper_hours(datetime.datetime(2026, 12, 10, 0, 0)))
+            self.assertTrue(is_night_whisper_hours(datetime.datetime(2026, 12, 10, 6, 59)))
+            self.assertFalse(is_night_whisper_hours(datetime.datetime(2026, 12, 10, 7, 0)))
         finally:
             panel.deleteLater()
             host.deleteLater()
