@@ -383,7 +383,7 @@ def _get_existing_parser():
     return command_parser_instance
 
 
-def build_context_snapshot_payload(parser=None) -> dict:
+def build_context_snapshot_payload(parser=None, device_offline_transition: bool = False) -> dict:
     target_parser = parser if parser is not None else _get_existing_parser()
     llm = getattr(target_parser, "llm", None) if target_parser is not None else None
     messages: list[dict] = []
@@ -405,8 +405,12 @@ def build_context_snapshot_payload(parser=None) -> dict:
     return {
         "action": "push_context_snapshot",
         "messages": messages,
+        "recent_session_messages": messages[-6:],
         "memory_summary": memory_summary,
         "recent_commits": recent_commits,
+        "device_offline_transition": bool(device_offline_transition),
+        "snapshot_ts": time.time(),
+        "continuity_ttl_sec": 14400,
     }
 
 
@@ -464,7 +468,7 @@ def scan_and_push_git_commits(repo_paths: list | None = None, limit: int = 50) -
     return False
 
 
-def push_context_snapshot_to_server(force: bool = False) -> bool:
+def push_context_snapshot_to_server(force: bool = False, device_offline_transition: bool = False) -> bool:
     global active_ws_client, outgoing_queue, _initial_pull_completed, _last_snapshot_push_ts
     if not _initial_pull_completed:
         return False
@@ -474,7 +478,7 @@ def push_context_snapshot_to_server(force: bool = False) -> bool:
     if active_ws_client is None or not active_ws_client.loop or not active_ws_client.loop.is_running():
         return False
 
-    payload = build_context_snapshot_payload()
+    payload = build_context_snapshot_payload(device_offline_transition=device_offline_transition)
     raw = json.dumps(payload, ensure_ascii=False)
     _last_snapshot_push_ts = now
 
@@ -614,6 +618,7 @@ class DownloadWatcher:
 
 class TelegramBotThread(QThread):
     portrait_synced = pyqtSignal()
+    cloud_history_pulled = pyqtSignal(list)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -625,6 +630,9 @@ class TelegramBotThread(QThread):
         self._stop_event = threading.Event()
         self._running = True
         self.download_watcher = DownloadWatcher()
+
+    def request_cloud_history_pull(self) -> bool:
+        return _dispatch_ws_payload_immediate({"action": "pull_cloud_history"})
 
     def run(self):
         if sys.platform == "win32":
@@ -913,6 +921,10 @@ class TelegramBotThread(QThread):
 
             _initial_pull_completed = True
             push_context_snapshot_to_server(force=True)
+            try:
+                self.cloud_history_pulled.emit(list(incoming))
+            except Exception as exc:
+                logger.debug("Cloud history continuity signal skipped: %s", exc)
             return
 
         if action == "cloud_history_acked":
@@ -951,15 +963,15 @@ class TelegramBotThread(QThread):
             SystemActions.lock_screen()
             resp_payload = {"text": "Заблокировала твой ПК 🔒"}
         elif action == "restart":
-            push_context_snapshot_to_server(force=True)
+            push_context_snapshot_to_server(force=True, device_offline_transition=True)
             _platform_power.restart_system(delay_seconds=5)
             resp_payload = {"text": "Перезагружаю компьютер... 🔄"}
         elif action == "shutdown":
-            push_context_snapshot_to_server(force=True)
+            push_context_snapshot_to_server(force=True, device_offline_transition=True)
             _platform_power.shutdown_system(delay_seconds=5)
             resp_payload = {"text": "Выключаю ПК. До связи! 👋"}
         elif action == "shutdown_now":
-            push_context_snapshot_to_server(force=True)
+            push_context_snapshot_to_server(force=True, device_offline_transition=True)
             self.download_watcher.stop()
             _platform_power.shutdown_system(delay_seconds=0)
             resp_payload = {"text": "Выключаю прямо сейчас"}

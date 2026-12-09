@@ -254,6 +254,8 @@ class MainWindow(QWidget):
     _ny_preview_requested = pyqtSignal()
     _ny_stop_requested = pyqtSignal()
     _budget_alert_requested = pyqtSignal(str)
+    _cross_device_greeting_ready = pyqtSignal(str, str)
+    _cross_device_greeting_fallback = pyqtSignal()
 
     def __init__(self, config, tray_ipc_controller=None):
         super().__init__()
@@ -266,6 +268,11 @@ class MainWindow(QWidget):
             self.tray_ipc_controller = TrayIpcController(main_window=self, parent=self)
         self.drag_position = QPoint()
         self.ui_revealed = False
+        self._cross_device_greeting_pending = False
+        self._startup_greeting_deferred = False
+        self._initial_greeting_handled = False
+        self._cross_device_greeting_ready.connect(self._on_cross_device_greeting_ready)
+        self._cross_device_greeting_fallback.connect(self._on_cross_device_greeting_fallback)
         self.command_parser = CommandParser()
 
         mgr = self.command_parser.reminder_manager
@@ -757,6 +764,21 @@ class MainWindow(QWidget):
     def nativeEvent(self, eventType, message):
         if sys.platform != "win32":
             return False, 0
+        if message:
+            try:
+                ptr = int(message)
+                msg = wintypes.MSG.from_address(ptr)
+                if msg.message == 0x0218:
+                    wparam = int(msg.wParam)
+                    if wparam == 0x0004:
+                        from services.telegram.telegram_bot import push_context_snapshot_to_server
+                        push_context_snapshot_to_server(force=True, device_offline_transition=True)
+                    elif wparam in (0x0007, 0x0012):
+                        tg = getattr(self, "telegram_thread", None)
+                        if tg is not None and hasattr(tg, "request_cloud_history_pull"):
+                            tg.request_cloud_history_pull()
+            except Exception as e:
+                logger.debug("Win32 power broadcast handling skipped: %s", e)
         if message and _dwmapi and _DwmSetIconicThumbnail:
             try:
                 ptr = int(message)
@@ -1039,6 +1061,7 @@ class MainWindow(QWidget):
         if self.telegram_thread is None:
             self.telegram_thread = TelegramBotThread(parent=self)
             self.telegram_thread.portrait_synced.connect(self._on_remote_portrait_synced)
+            self.telegram_thread.cloud_history_pulled.connect(self._on_cloud_history_pulled)
             self.telegram_thread.start()
 
     def _check_updates(self):
@@ -2462,6 +2485,12 @@ class MainWindow(QWidget):
     def play_initial_greeting(self):
         if getattr(self, "_is_shutting_down", False):
             return
+        if getattr(self, "_initial_greeting_handled", False):
+            return
+        if getattr(self, "_cross_device_greeting_pending", False):
+            self._startup_greeting_deferred = True
+            return
+        self._initial_greeting_handled = True
         pending_ny = getattr(self, "_pending_startup_ny_mode", None)
         if pending_ny:
             self._pending_startup_ny_mode = None
@@ -2474,6 +2503,79 @@ class MainWindow(QWidget):
             return
         if not self.is_muted:
             self.tts_thread.play_cached_greeting()
+
+    def _on_cloud_history_pulled(self, incoming_messages: list):
+        if getattr(self, "_is_shutting_down", False):
+            return
+        if getattr(self, "_cross_device_greeting_pending", False):
+            return
+        from services.cross_device_continuity import (
+            CONTINUITY_TIMEOUT_SEC,
+            generate_continuity_greeting,
+            select_continuity_candidate,
+        )
+        candidate = select_continuity_candidate(incoming_messages)
+        if not candidate:
+            return
+        self._cross_device_greeting_pending = True
+        event_id = str(candidate.get("event_id") or "")
+        activity_summary = ""
+        try:
+            if hasattr(activity_tracker, "get_current_activity_summary"):
+                activity_summary = str(activity_tracker.get_current_activity_summary() or "")
+        except Exception as exc:
+            logger.debug("Activity summary fetch skipped for continuity: %s", exc)
+
+        def _worker():
+            try:
+                llm = getattr(self.command_parser, "llm", None) if hasattr(self, "command_parser") else None
+                reply = generate_continuity_greeting(
+                    candidate,
+                    cfg=load_config(),
+                    llm=llm,
+                    activity_summary=activity_summary,
+                    timeout_sec=CONTINUITY_TIMEOUT_SEC,
+                )
+            except Exception as exc:
+                logger.debug("Cross-device continuity worker failed: %s", exc)
+                reply = None
+            if reply:
+                self._cross_device_greeting_ready.emit(reply, event_id)
+            else:
+                self._cross_device_greeting_fallback.emit()
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_cross_device_greeting_ready(self, reply_text: str, event_id: str):
+        self._cross_device_greeting_pending = False
+        self._startup_greeting_deferred = False
+        self._initial_greeting_handled = True
+        if getattr(self, "_is_shutting_down", False) or not reply_text:
+            return
+        from services.cross_device_continuity import mark_tg_event_greeted
+        mark_tg_event_greeted(event_id)
+        if hasattr(self, "chat_history") and hasattr(self.chat_history, "add_akira_message"):
+            self.chat_history.add_akira_message(reply_text, emotion="happy")
+        elif hasattr(self, "chat_history"):
+            self.chat_history.append(f"Акира: {reply_text}")
+        llm = getattr(self.command_parser, "llm", None) if hasattr(self, "command_parser") else None
+        if llm is not None and hasattr(llm, "record_assistant_message"):
+            llm.record_assistant_message(reply_text, source="compact")
+        if not getattr(self, "is_game_mode", False) and not getattr(self, "is_muted", False):
+            from audio.tts import is_night_whisper_hours
+            use_whisper = is_night_whisper_hours() or bool(self.config.get("is_whisper_mode", False))
+            self.speak_reply(reply_text, is_whisper=use_whisper)
+        try:
+            from services.telegram.telegram_bot import push_context_snapshot_to_server
+            push_context_snapshot_to_server(force=True)
+        except Exception as exc:
+            logger.debug("Post-continuity snapshot push skipped: %s", exc)
+
+    def _on_cross_device_greeting_fallback(self):
+        self._cross_device_greeting_pending = False
+        if getattr(self, "_startup_greeting_deferred", False) and not getattr(self, "_initial_greeting_handled", False):
+            self._startup_greeting_deferred = False
+            self.play_initial_greeting()
 
     def _is_holiday_song_active(self) -> bool:
         return bool(getattr(self, "_ny_song_playing", False))
@@ -3154,7 +3256,7 @@ class MainWindow(QWidget):
         if hasattr(self, 'telegram_thread') and self.telegram_thread and self.telegram_thread.isRunning():
             try:
                 from services.telegram.telegram_bot import push_context_snapshot_to_server
-                push_context_snapshot_to_server(force=True)
+                push_context_snapshot_to_server(force=True, device_offline_transition=True)
             except Exception as e:
                 logger.debug("Shutdown Telegram snapshot push skipped: %s", e)
             self._stop_worker_cooperatively(self.telegram_thread, stop_method="stop", wait_ms=1500)

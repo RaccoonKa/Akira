@@ -2,6 +2,7 @@ import contextlib
 import inspect
 import os
 import re
+import time
 import random
 import sys
 import socket
@@ -912,13 +913,30 @@ class LLMProvider:
             return
         if source == "telegram" and u_clean and not u_clean.startswith("[Telegram]"):
             u_clean = f"[Telegram] {u_clean}"
+        now_ts = time.time()
         with self._history_lock:
             if u_clean:
-                self.compact_history.append({"role": "user", "content": u_clean[:1800]})
+                self.compact_history.append({"role": "user", "content": u_clean[:1800], "created_at": now_ts})
             if a_clean:
-                self.compact_history.append({"role": "assistant", "content": a_clean[:1800]})
+                self.compact_history.append({"role": "assistant", "content": a_clean[:1800], "created_at": now_ts})
             if len(self.compact_history) > self.max_compact_history:
                 self.compact_history = self.compact_history[-self.max_compact_history:]
+
+    def record_assistant_message(self, assistant_text: str, source: str = "compact"):
+        from services.vision_observer import strip_base64_images_from_text
+        clean = strip_base64_images_from_text(str(assistant_text or "")).strip()
+        if not clean:
+            return
+        now_ts = time.time()
+        with self._history_lock:
+            self.history.append({"role": "assistant", "content": clean})
+            max_msgs = self.max_history * 2
+            if len(self.history) > max_msgs:
+                self.history = self.history[-max_msgs:]
+            if source in ("compact", "telegram"):
+                self.compact_history.append({"role": "assistant", "content": clean[:1800], "created_at": now_ts})
+                if len(self.compact_history) > self.max_compact_history:
+                    self.compact_history = self.compact_history[-self.max_compact_history:]
 
     def export_compact_snapshot(self, max_messages: int = 14, max_chars: int = 1800) -> list[dict]:
         with self._history_lock:
@@ -933,7 +951,11 @@ class LLMProvider:
                 elif content.startswith("[Telegram]"):
                     content = content[len("[Telegram]"):].strip()
                 if content:
-                    snapshot.append({"role": role, "content": content[:max_chars]})
+                    entry = {"role": role, "content": content[:max_chars]}
+                    ts_val = item.get("created_at")
+                    if isinstance(ts_val, (int, float)) and ts_val > 0:
+                        entry["created_at"] = float(ts_val)
+                    snapshot.append(entry)
             return snapshot
 
     def _get_memory_extraction_target(self):
