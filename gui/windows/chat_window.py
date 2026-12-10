@@ -37,6 +37,7 @@ from gui.widgets.chat_widgets import (
     SVG_UPDATE,
     SVG_VOLUME,
     ThinkingLabel as ThinkingLabel,
+    TitleBarFadeContainer,
 )
 from gui.workers.chat_workers import (
     AmbientChatterWorker,
@@ -1758,7 +1759,7 @@ class MainWindow(QWidget):
         title_bar.setContentsMargins(0, 2, 6, 8)
         title_bar.addStretch()
 
-        self.title_btns_widget = QWidget()
+        self.title_btns_widget = TitleBarFadeContainer()
         self.title_btns_widget.setObjectName("TitleBtnsWidget")
         title_btns_layout = QHBoxLayout(self.title_btns_widget)
         title_btns_layout.setContentsMargins(4, 2, 4, 2)
@@ -2042,9 +2043,18 @@ class MainWindow(QWidget):
 
     def toggle_toolbar_compact(self):
         self.is_toolbar_compact = not getattr(self, "is_toolbar_compact", False)
-        if hasattr(self, "toolbar_extra_group"):
-            self.toolbar_extra_group.set_collapsed(self.is_toolbar_compact, animate=True)
-        self.update_title_icons()
+        target_compact = self.is_toolbar_compact
+
+        def _apply_swap():
+            if hasattr(self, "toolbar_extra_group"):
+                self.toolbar_extra_group.set_collapsed(target_compact, animate=False)
+            self.update_title_icons()
+
+        if hasattr(self, "title_btns_widget") and hasattr(self.title_btns_widget, "animate_mode_switch"):
+            self.title_btns_widget.animate_mode_switch(_apply_swap)
+        else:
+            _apply_swap()
+
         cfg = load_config()
         cfg["toolbar_compact"] = self.is_toolbar_compact
         if isinstance(self.config, dict):

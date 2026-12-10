@@ -9,6 +9,7 @@ from PyQt6.QtCore import (
     QEasingCurve,
     QEvent,
     QPointF,
+    QPropertyAnimation,
     QRect,
     QRectF,
     QSize,
@@ -43,7 +44,6 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 from core.logger import get_logger
-from gui.controllers.focus_animator import FocusSnapshotMixin, FocusWindowAnimator
 from core.utils.config import get_api_key, load_config, save_config
 from core.utils.text_cleaner import clean_chat_display_text
 from gui.ui_helpers import open_file_dialog
@@ -2099,63 +2099,80 @@ class BackgroundFrame(QFrame):
         painter.drawRoundedRect(QRectF(vr_x + 0.5, 0.5, max(1.0, vr_w - 1.0), vr_h - 1.0), 16, 16)
 
 
-class CollapsibleToolbarGroup(QWidget, FocusSnapshotMixin):
+class CollapsibleToolbarGroup(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._collapsed = False
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setAutoFillBackground(False)
-        self._init_focus_snapshot()
         self._layout = QHBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(3)
         self._buttons = []
-        self._focus_animator = FocusWindowAnimator(
-            self,
-            blur_target=self,
-            open_duration_ms=280,
-            close_duration_ms=220,
-            max_blur_radius=10.0,
-            y_offset_px=0,
-            use_opacity_effect=False,
-            opacity_property=b"transitionOpacity",
-            open_easing=QEasingCurve.Type.InOutCubic,
-            close_easing=QEasingCurve.Type.InCubic,
-            parent=self,
-        )
 
     def add_button(self, btn):
         self._buttons.append(btn)
         self._layout.addWidget(btn)
 
-    def paintEvent(self, event):
-        if self._paint_focus_snapshot():
-            return
-        super().paintEvent(event)
-
-    def _finish_collapse(self):
-        self.end_focus_transition()
-        self.hide()
-
-    def set_collapsed(self, collapsed: bool, animate: bool = True):
+    def set_collapsed(self, collapsed: bool, animate: bool = False):
         self._collapsed = bool(collapsed)
-        if not animate:
-            self._focus_animator.stop_active()
-            self._focus_animator.clear_effects()
-            self.end_focus_transition()
-            if self._collapsed:
-                self.hide()
-            else:
-                self.show()
-            return
         if self._collapsed:
-            if not self.isVisible():
-                return
-            self._focus_animator.animate_close(on_finished=self._finish_collapse)
+            self.hide()
         else:
             self.show()
-            self._layout.activate()
-            parent_w = self.parentWidget()
-            if parent_w is not None and parent_w.layout() is not None:
-                parent_w.layout().activate()
-            self._focus_animator.animate_open(on_finished=self.end_focus_transition)
+
+
+class TitleBarFadeContainer(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._fade_effect = None
+        self._fade_anim = None
+        self._pending_swap = None
+
+    def _clear_effect(self):
+        self._fade_anim = None
+        self._fade_effect = None
+        self.setGraphicsEffect(None)
+
+    def animate_mode_switch(self, swap_callback, fade_out_ms: int = 170, fade_in_ms: int = 210):
+        if self._fade_anim is not None:
+            try:
+                self._fade_anim.stop()
+            except Exception:
+                pass
+            self._fade_anim = None
+
+        if self._fade_effect is None:
+            self._fade_effect = QGraphicsOpacityEffect(self)
+            self._fade_effect.setOpacity(1.0)
+            self.setGraphicsEffect(self._fade_effect)
+
+        self._pending_swap = swap_callback
+        start_op = float(self._fade_effect.opacity())
+        out_anim = QPropertyAnimation(self._fade_effect, b"opacity", self)
+        out_anim.setDuration(max(60, int(fade_out_ms)))
+        out_anim.setStartValue(start_op)
+        out_anim.setEndValue(0.0)
+        out_anim.setEasingCurve(QEasingCurve.Type.InCubic)
+
+        def _on_faded_out():
+            cb = self._pending_swap
+            self._pending_swap = None
+            if callable(cb):
+                cb()
+            if self.layout() is not None:
+                self.layout().activate()
+            if self._fade_effect is None:
+                self._fade_effect = QGraphicsOpacityEffect(self)
+                self._fade_effect.setOpacity(0.0)
+                self.setGraphicsEffect(self._fade_effect)
+            in_anim = QPropertyAnimation(self._fade_effect, b"opacity", self)
+            in_anim.setDuration(max(80, int(fade_in_ms)))
+            in_anim.setStartValue(0.0)
+            in_anim.setEndValue(1.0)
+            in_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+            in_anim.finished.connect(self._clear_effect)
+            self._fade_anim = in_anim
+            in_anim.start()
+
+        out_anim.finished.connect(_on_faded_out)
+        self._fade_anim = out_anim
+        out_anim.start()

@@ -83,7 +83,8 @@ class TestStage10AmbientChatter(unittest.TestCase):
         app = QApplication.instance() or QApplication(sys.argv)
         w = MainWindow({"is_ambient_chatter_enabled": True, "theme": "dark"})
         try:
-            self.assertTrue(hasattr(w, "chatter_btn"))
+            self.assertFalse(hasattr(w, "chatter_btn"))
+            self.assertTrue(hasattr(w, "toolbar_toggle_btn"))
             self.assertTrue(w.is_ambient_chatter_enabled)
 
             w.ui_revealed = True
