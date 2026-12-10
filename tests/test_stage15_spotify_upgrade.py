@@ -351,6 +351,38 @@ class TestStage15SpotifyUpgrade(unittest.TestCase):
         self.assertIn("настрро\u0301йках", cleaned)
         self.assertIn("плей", tts_probe._clean_text_for_tts("Нажми play один раз."))
 
+    def test_09_local_uri_fallback_when_connect_devices_empty(self):
+        from services.spotify.spotify_manager import SpotifyManager
+
+        mgr = SpotifyManager()
+        sp = MagicMock()
+        sp.devices.return_value = {"devices": []}
+        sp.search.return_value = {
+            "tracks": {
+                "items": [
+                    {
+                        "name": "Цунами",
+                        "uri": "spotify:track:tsunami123",
+                        "artists": [{"name": "Нюша"}],
+                    }
+                ]
+            }
+        }
+        mgr.sp = sp
+        opened_uris = []
+
+        with patch.object(mgr, "_load_client_id", return_value="a" * 32), \
+                patch.object(mgr, "_init_client", return_value=True), \
+                patch.object(mgr, "_is_local_spotify_reachable", return_value=True), \
+                patch.object(mgr, "_local_media_control", return_value=True), \
+                patch.object(mgr, "_local_open_uri", side_effect=lambda uri: opened_uris.append(uri) or True), \
+                patch("services.spotify.spotify_manager.time.sleep"):
+            res = mgr.play_query("Нюша Цунами")
+
+        self.assertIn("Цунами", res)
+        self.assertEqual(opened_uris, ["spotify:track:tsunami123"])
+        sp.start_playback.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

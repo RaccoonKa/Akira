@@ -330,6 +330,7 @@ class SpotifyManager:
 
     def _local_media_control(self, command: str) -> bool:
         cmd_map = {
+            "play": ("play", "Play", "playpause"),
             "play_pause": ("play-pause", "PlayPause", "playpause"),
             "pause": ("pause", "Pause", "playpause"),
             "next": ("next", "Next", "nexttrack"),
@@ -380,6 +381,131 @@ class SpotifyManager:
         except Exception as e:
             logger.debug("Windows media key fallback %s failed: %s", win_key, e)
             return False
+
+    def _is_local_spotify_reachable(self) -> bool:
+        if sys.platform != "win32":
+            playerctl = shutil.which("playerctl")
+            if playerctl:
+                try:
+                    res = subprocess.run(
+                        [playerctl, "-p", "spotify", "status"],
+                        capture_output=True,
+                        timeout=1.5,
+                    )
+                    if res.returncode == 0:
+                        return True
+                except Exception as e:
+                    logger.debug("playerctl spotify reachability probe failed: %s", e)
+            dbus_send = shutil.which("dbus-send")
+            if dbus_send:
+                try:
+                    res = subprocess.run(
+                        [
+                            dbus_send,
+                            "--print-reply",
+                            "--dest=org.mpris.MediaPlayer2.spotify",
+                            "/org/mpris/MediaPlayer2",
+                            "org.freedesktop.DBus.Properties.Get",
+                            "string:org.mpris.MediaPlayer2.Player",
+                            "string:PlaybackStatus",
+                        ],
+                        capture_output=True,
+                        timeout=1.5,
+                    )
+                    if res.returncode == 0:
+                        return True
+                except Exception as e:
+                    logger.debug("dbus-send spotify reachability probe failed: %s", e)
+            return False
+        return bool(self._is_spotify_installed())
+
+    def _local_open_uri(self, uri: str) -> bool:
+        clean_uri = str(uri or "").strip()
+        if not clean_uri:
+            return False
+        if sys.platform != "win32":
+            dbus_send = shutil.which("dbus-send")
+            if dbus_send:
+                try:
+                    res = subprocess.run(
+                        [
+                            dbus_send,
+                            "--print-reply",
+                            "--dest=org.mpris.MediaPlayer2.spotify",
+                            "/org/mpris/MediaPlayer2",
+                            "org.mpris.MediaPlayer2.Player.OpenUri",
+                            f"string:{clean_uri}",
+                        ],
+                        capture_output=True,
+                        timeout=2.5,
+                    )
+                    if res.returncode == 0:
+                        return True
+                except Exception as e:
+                    logger.debug("dbus-send spotify OpenUri failed: %s", e)
+            playerctl = shutil.which("playerctl")
+            if playerctl:
+                try:
+                    res = subprocess.run(
+                        [playerctl, "-p", "spotify", "open", clean_uri],
+                        capture_output=True,
+                        timeout=2.5,
+                    )
+                    if res.returncode == 0:
+                        return True
+                except Exception as e:
+                    logger.debug("playerctl spotify open failed: %s", e)
+            opened = open_path(clean_uri)
+            if opened:
+                time.sleep(0.8)
+                self._local_media_control("play")
+            return bool(opened)
+
+        try:
+            os.startfile(clean_uri)
+            time.sleep(1.0)
+            self._local_media_control("play")
+            return True
+        except Exception as e:
+            logger.debug("Windows os.startfile spotify URI failed: %s", e)
+        try:
+            subprocess.Popen(["cmd", "/c", "start", "", clean_uri], shell=True)
+            time.sleep(1.0)
+            self._local_media_control("play")
+            return True
+        except Exception as e:
+            logger.debug("Windows cmd start spotify URI failed: %s", e)
+            return False
+
+    def _start_playback(self, uris: list[str] | None = None, context_uri: str | None = None) -> None:
+        kwargs = {}
+        if self.device_id:
+            kwargs["device_id"] = self.device_id
+        if context_uri:
+            kwargs["context_uri"] = context_uri
+        elif uris:
+            kwargs["uris"] = uris
+
+        if self.device_id:
+            try:
+                self.sp.start_playback(**kwargs)
+                return
+            except Exception as e:
+                err_low = str(e).lower()
+                can_fallback = any(
+                    marker in err_low
+                    for marker in ("no_active_device", "not found", "404", "premium", "403", "restriction")
+                )
+                if not can_fallback:
+                    raise
+                logger.info("Spotify Connect start_playback unavailable (%s), falling back to local URI.", e)
+
+        target_uri = context_uri or (uris[0] if uris else None)
+        if target_uri and self._local_open_uri(target_uri):
+            return
+        if self._local_media_control("play"):
+            return
+        raise RuntimeError("Spotify открылся, но не удалось запустить воспроизведение на локальном устройстве.")
 
     def _local_now_playing(self) -> dict | None:
         if sys.platform != "win32":
@@ -451,19 +577,38 @@ class SpotifyManager:
             if not launch_if_missing:
                 return False, "Не нашла активное устройство Spotify. Открой Spotify на ПК, телефоне или в браузере."
 
+            already_local = self._is_local_spotify_reachable()
+            if already_local:
+                self._local_media_control("play")
+                for _ in range(2):
+                    time.sleep(0.8)
+                    devices = (self.sp.devices() or {}).get("devices", [])
+                    if devices:
+                        active_dev = next((d for d in devices if d.get("is_active")), devices[0])
+                        self.device_id = active_dev.get("id")
+                        return True, ""
+                self.device_id = None
+                return True, ""
+
             if not self._is_spotify_installed():
                 return False, "Не нашла активное устройство Spotify. Открой Spotify в браузере, на телефоне или установи приложение на ПК."
 
             if not self._launch_app():
                 return False, "Не удалось запустить приложение Spotify."
 
-            for _ in range(8):
+            for attempt in range(8):
                 time.sleep(1.0)
                 devices = (self.sp.devices() or {}).get("devices", [])
                 if devices:
                     active_dev = next((d for d in devices if d.get("is_active")), devices[0])
                     self.device_id = active_dev.get("id")
                     return True, ""
+                if attempt in (2, 5):
+                    self._local_media_control("play")
+
+            if self._is_local_spotify_reachable():
+                self.device_id = None
+                return True, ""
 
             return False, "Spotify открылся, но устройство ещё не появилось в сети. Нажми play один раз и повтори команду."
         except Exception as e:
@@ -579,14 +724,14 @@ class SpotifyManager:
         try:
             user_pl = self._find_user_playlist(query)
             if user_pl:
-                self.sp.start_playback(device_id=self.device_id, context_uri=user_pl["uri"])
+                self._start_playback(context_uri=user_pl["uri"])
                 return f"Включаю твой плейлист «{user_pl.get('name', query)}» в Spotify"
 
             res = self.sp.search(q=query, limit=3, type="playlist") or {}
             playlists = [p for p in (res.get("playlists", {}).get("items") or []) if isinstance(p, dict) and p.get("uri")]
             if playlists:
                 pl = playlists[0]
-                self.sp.start_playback(device_id=self.device_id, context_uri=pl["uri"])
+                self._start_playback(context_uri=pl["uri"])
                 return f"Включаю плейлист «{pl.get('name', query)}» в Spotify"
             return f"Не нашла плейлист «{query}» в Spotify."
         except Exception as e:
@@ -604,7 +749,7 @@ class SpotifyManager:
             if albums:
                 alb = albums[0]
                 artists = ", ".join(a.get("name", "") for a in (alb.get("artists") or []) if a.get("name"))
-                self.sp.start_playback(device_id=self.device_id, context_uri=alb["uri"])
+                self._start_playback(context_uri=alb["uri"])
                 suffix = f" — {artists}" if artists else ""
                 return f"Включаю альбом «{alb.get('name', query)}»{suffix} в Spotify"
             return f"Не нашла альбом «{query}» в Spotify."
@@ -628,7 +773,7 @@ class SpotifyManager:
             if not uris:
                 return "В твоей библиотеке Spotify пока нет любимых треков."
             random.shuffle(uris)
-            self.sp.start_playback(device_id=self.device_id, uris=uris[:40])
+            self._start_playback(uris=uris[:40])
             return "Включаю твои любимые треки в Spotify"
         except Exception as e:
             logger.error("[Spotify Favorites Error]: %s", e)
@@ -654,26 +799,26 @@ class SpotifyManager:
             if tracks:
                 tr = tracks[0]
                 artists = ", ".join(a.get("name", "") for a in (tr.get("artists") or []) if a.get("name"))
-                self.sp.start_playback(device_id=self.device_id, uris=[tr["uri"]])
+                self._start_playback(uris=[tr["uri"]])
                 suffix = f" — {artists}" if artists else ""
                 return f"Включаю «{tr.get('name', clean_q)}»{suffix} в Spotify"
 
             artists = [a for a in (res.get("artists", {}).get("items") or []) if isinstance(a, dict) and a.get("uri")]
             if artists:
                 art = artists[0]
-                self.sp.start_playback(device_id=self.device_id, context_uri=art["uri"])
+                self._start_playback(context_uri=art["uri"])
                 return f"Включаю исполнителя {art.get('name', clean_q)} в Spotify"
 
             albums = [a for a in (res.get("albums", {}).get("items") or []) if isinstance(a, dict) and a.get("uri")]
             if albums:
                 alb = albums[0]
-                self.sp.start_playback(device_id=self.device_id, context_uri=alb["uri"])
+                self._start_playback(context_uri=alb["uri"])
                 return f"Включаю альбом «{alb.get('name', clean_q)}» в Spotify"
 
             playlists = [p for p in (res.get("playlists", {}).get("items") or []) if isinstance(p, dict) and p.get("uri")]
             if playlists:
                 pl = playlists[0]
-                self.sp.start_playback(device_id=self.device_id, context_uri=pl["uri"])
+                self._start_playback(context_uri=pl["uri"])
                 return f"Включаю плейлист «{pl.get('name', clean_q)}» в Spotify"
 
             return f"Ничего не нашла в Spotify по запросу «{clean_q}»."
@@ -731,7 +876,7 @@ class SpotifyManager:
 
             if uris:
                 random.shuffle(uris)
-                self.sp.start_playback(device_id=self.device_id, uris=uris[:30])
+                self._start_playback(uris=uris[:30])
                 return "Включаю твою волну в Spotify"
 
             try:
@@ -739,7 +884,7 @@ class SpotifyManager:
                 pls = [p for p in (pl_res.get("items") or []) if isinstance(p, dict) and p.get("uri")]
                 if pls:
                     picked = random.choice(pls)
-                    self.sp.start_playback(device_id=self.device_id, context_uri=picked["uri"])
+                    self._start_playback(context_uri=picked["uri"])
                     return f"Включаю плейлист «{picked.get('name', 'Spotify')}»"
             except Exception as pl_exc:
                 logger.debug("Spotify playlist wave fallback skipped: %s", pl_exc)
@@ -780,7 +925,7 @@ class SpotifyManager:
             return "Не удалось подобрать треки в Spotify по этому запросу."
 
         try:
-            self.sp.start_playback(device_id=self.device_id, uris=resolved_uris)
+            self._start_playback(uris=resolved_uris)
             label = f" ({mood_label})" if mood_label else ""
             preview = ", ".join(resolved_titles[:3])
             return f"Собрала подборку в Spotify{label}: {preview} и ещё {max(0, len(resolved_uris) - 3)}." if len(resolved_uris) > 3 else f"Включаю подборку в Spotify{label}: {preview}."
