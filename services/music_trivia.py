@@ -151,6 +151,64 @@ def _score_sentence(sentence: str, section_priority: int) -> int:
     return score
 
 
+def _split_sentences_safe(text: str) -> list[str]:
+    sentences: list[str] = []
+    buf: list[str] = []
+    in_guillemets = 0
+    in_double_quotes = False
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        buf.append(ch)
+        if ch == "«":
+            in_guillemets += 1
+        elif ch == "»":
+            in_guillemets = max(0, in_guillemets - 1)
+        elif ch == '"':
+            in_double_quotes = not in_double_quotes
+
+        if ch in ".!?" and in_guillemets == 0 and not in_double_quotes:
+            j = i + 1
+            while j < n and text[j] in "»\"')]}":
+                buf.append(text[j])
+                j += 1
+            if j >= n or text[j].isspace():
+                k = j
+                while k < n and text[k].isspace():
+                    k += 1
+                next_ch = text[k] if k < n else ""
+                if not next_ch or next_ch.isupper() or next_ch in "«\"0123456789":
+                    seg = "".join(buf).strip()
+                    if seg:
+                        sentences.append(seg)
+                    buf = []
+                    i = k
+                    continue
+            i = j
+            continue
+        i += 1
+    rem = "".join(buf).strip()
+    if rem:
+        sentences.append(rem)
+    return sentences
+
+
+def _is_valid_standalone_fact(sent: str) -> bool:
+    if not sent:
+        return False
+    if sent[0] in "»\"')]},.;:-—–":
+        return False
+    if sent[0].isalpha() and sent[0].islower():
+        return False
+    if sent.count("«") != sent.count("»") or (sent.count('"') % 2) != 0:
+        return False
+    low = sent.lower()
+    if re.search(r"\b(?:я\s+не|я\s+писал|я\s+написал|я\s+хотел|моей\s+подружк|мне\s+казалось)\b", low):
+        return False
+    return True
+
+
 def extract_story_facts(article_text: str, max_facts: int = 12) -> list[str]:
     if not article_text or not is_music_article(article_text):
         return []
@@ -168,7 +226,7 @@ def extract_story_facts(article_text: str, max_facts: int = 12) -> list[str]:
         cleaned_body = clean_wiki_for_tts(sec_body)
         if not cleaned_body:
             continue
-        raw_sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", cleaned_body) if s.strip()]
+        raw_sentences = _split_sentences_safe(cleaned_body)
         if sec_title == "intro" and len(raw_sentences) > 1 and _is_dry_bio_sentence(raw_sentences[0]):
             raw_sentences = raw_sentences[1:]
 
@@ -185,6 +243,8 @@ def extract_story_facts(article_text: str, max_facts: int = 12) -> list[str]:
             if len(sent) < MIN_FACT_LEN or len(sent) > MAX_FACT_LEN:
                 continue
             if not re.search(r"[а-яА-ЯёЁ]", sent):
+                continue
+            if not _is_valid_standalone_fact(sent):
                 continue
             norm = sent.lower()
             if norm in seen_norm:
@@ -245,7 +305,7 @@ def format_trivia_speech(
         return chooser.choice(templates)
 
     templates = [
-        f"О, раз уж заиграл {artist} — а ты знал{end_a}, что {fact_lower_start.rstrip('.!?')}?",
+        f"О, раз уж играет {artist} — а ты знал{end_a}, что {fact_lower_start.rstrip('.!?')}?",
         f"Обожаю этот трек! Кстати, факт в тему: {fact_clean} ✨",
         f"Минутка музыкального кэша: {fact_clean}",
         f"Тс-с, музыкальная байка про {artist}: {fact_clean} 🎧",
@@ -510,3 +570,32 @@ def get_music_trivia_service() -> MusicTriviaService:
     if _trivia_instance is None:
         _trivia_instance = MusicTriviaService()
     return _trivia_instance
+
+
+def poll_music_dj_for_main_window(main_window) -> None:
+    if getattr(main_window, "_is_shutting_down", False) or getattr(main_window, "_music_dj_inflight", False):
+        return
+    if not getattr(main_window, "ui_revealed", False):
+        return
+    is_game = bool(getattr(main_window, "is_game_mode", False))
+    is_muted = bool(getattr(main_window, "is_muted", False))
+    is_busy = bool(main_window._is_user_actively_chatting())
+    if is_game or is_muted or is_busy:
+        return
+    main_window._music_dj_inflight = True
+
+    def _bg():
+        try:
+            from core.system.actions import spotify_manager
+            info = spotify_manager.get_currently_playing()
+            svc = get_music_trivia_service()
+            if svc.evaluate_dj_trigger(info, is_game_mode=is_game, is_muted=is_muted, is_busy=is_busy):
+                reply = svc.get_trivia_for_track(info, is_direct=False, cfg=load_config())
+                if reply:
+                    main_window._music_trivia_ready.emit(reply)
+        except Exception as exc:
+            logger.debug("Music DJ background poll skipped: %s", exc)
+        finally:
+            main_window._music_dj_inflight = False
+
+    threading.Thread(target=_bg, daemon=True).start()

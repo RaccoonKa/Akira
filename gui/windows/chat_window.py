@@ -1645,24 +1645,8 @@ class MainWindow(QWidget):
             self._handle_whoosh_window_move(move_target)
 
     def _handle_whoosh_window_move(self, move_target: str):
-        from gui.controllers.window_navigator import execute_window_move
-        use_mini = bool(
-            getattr(self, "is_mini_mode", False)
-            and hasattr(self, "mini_window")
-            and self.mini_window is not None
-            and self.mini_window.isVisible()
-        )
-        target_win = self.mini_window if use_mini else self
-        _, phrase = execute_window_move(target_win, move_target, is_mini=use_mini)
-        if phrase:
-            if hasattr(self, "chat_history") and hasattr(self.chat_history, "add_akira_message"):
-                self.chat_history.add_akira_message(phrase, emotion="happy")
-            elif hasattr(self, "chat_history"):
-                self.chat_history.append(f"Акира: {phrase}")
-            if not getattr(self, "is_game_mode", False) and not getattr(self, "is_muted", False):
-                from audio.tts import is_night_whisper_hours
-                use_whisper = is_night_whisper_hours() or bool(self.config.get("is_whisper_mode", False))
-                self.speak_reply(phrase, is_whisper=use_whisper)
+        from gui.controllers.window_navigator import handle_whoosh_move_for_main_window
+        handle_whoosh_move_for_main_window(self, move_target)
 
     def _start_vlc_install(self, movie_payload: dict):
         if getattr(self, "_vlc_install_worker", None) and self._vlc_install_worker.isRunning():
@@ -2611,50 +2595,16 @@ class MainWindow(QWidget):
             self.play_initial_greeting()
 
     def _is_user_actively_chatting(self) -> bool:
-        if hasattr(self, "input_field") and self.input_field is not None:
-            if self.input_field.hasFocus() and self.input_field.text().strip():
-                return True
-        if hasattr(self, "tts_thread") and self.tts_thread is not None and self.tts_thread.isRunning():
+        if getattr(self, "input_field", None) is not None and self.input_field.hasFocus() and self.input_field.text().strip():
             return True
-        if hasattr(self, "text_worker") and self.text_worker is not None and self.text_worker.isRunning():
-            return True
-        if hasattr(self, "voice_worker") and self.voice_worker is not None and self.voice_worker.isRunning():
-            return True
-        return False
+        return any(
+            getattr(self, w, None) is not None and getattr(self, w).isRunning()
+            for w in ("tts_thread", "text_worker", "voice_worker")
+        )
 
     def _poll_music_dj(self):
-        if getattr(self, "_is_shutting_down", False) or getattr(self, "_music_dj_inflight", False):
-            return
-        if not getattr(self, "ui_revealed", False):
-            return
-        is_game = bool(getattr(self, "is_game_mode", False))
-        is_muted = bool(getattr(self, "is_muted", False))
-        is_busy = self._is_user_actively_chatting()
-        if is_game or is_muted or is_busy:
-            return
-        self._music_dj_inflight = True
-
-        def _bg_dj():
-            try:
-                from core.system.actions import spotify_manager
-                from services.music_trivia import get_music_trivia_service
-                info = spotify_manager.get_currently_playing()
-                svc = get_music_trivia_service()
-                if svc.evaluate_dj_trigger(
-                    info,
-                    is_game_mode=is_game,
-                    is_muted=is_muted,
-                    is_busy=is_busy,
-                ):
-                    reply = svc.get_trivia_for_track(info, is_direct=False, cfg=load_config())
-                    if reply:
-                        self._music_trivia_ready.emit(reply)
-            except Exception as exc:
-                logger.debug("Music DJ background poll skipped: %s", exc)
-            finally:
-                self._music_dj_inflight = False
-
-        threading.Thread(target=_bg_dj, daemon=True).start()
+        from services.music_trivia import poll_music_dj_for_main_window
+        poll_music_dj_for_main_window(self)
 
     def _on_music_trivia_ready(self, reply_text: str):
         if getattr(self, "_is_shutting_down", False) or not reply_text:
@@ -2666,8 +2616,7 @@ class MainWindow(QWidget):
         elif hasattr(self, "chat_history"):
             self.chat_history.append(f"Акира: {reply_text}")
         from audio.tts import is_night_whisper_hours
-        use_whisper = is_night_whisper_hours() or bool(self.config.get("is_whisper_mode", False))
-        self.speak_reply(reply_text, is_whisper=use_whisper)
+        self.speak_reply(reply_text, is_whisper=is_night_whisper_hours() or bool(self.config.get("is_whisper_mode", False)))
 
     def _is_holiday_song_active(self) -> bool:
         return bool(getattr(self, "_ny_song_playing", False))

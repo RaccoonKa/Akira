@@ -59,13 +59,17 @@ class TestStage18MusicTriviaAndSpotifyMpris(unittest.TestCase):
             "Linkin Park (англ. [ˈlɪŋkɪn pɑːrk]) — американская рок-группа, основанная в 1996 году в Калифорнии.\n"
             "== История создания ==\n"
             "Изначально коллектив назывался Xero, а их дебютный альбом Hybrid Theory побил рекорд продаж десятилетия[1][2]. "
-            "Песня Numb была записана буквально за пару дней и получила премию Грэмми за коллаборацию с Jay-Z."
+            "Песня содержит сэмпл композиции «Gimme! Gimme! Gimme!» шведского квартета ABBA, за право использовать который было выплачено порядка 800 тысяч долларов. "
+            "Она не основана на реальности, и я не писал её моей подружке из Гамбурга, как некоторые думают."
         )
         facts = extract_story_facts(article)
         self.assertTrue(facts)
         self.assertIn("Xero", facts[0])
         self.assertNotIn("[1]", facts[0])
         self.assertNotIn("основанная в 1996", facts[0])
+        self.assertTrue(any("«Gimme! Gimme! Gimme!»" in f for f in facts))
+        self.assertFalse(any(f.startswith("Gimme!") or f.startswith("gimme!") for f in facts))
+        self.assertFalse(any("я не писал" in f.lower() for f in facts))
 
     def test_04_sqlite_cache_anti_repeat_and_spotify_metadata_fallback(self):
         from services.music_trivia import MusicTriviaService, format_trivia_speech
@@ -151,6 +155,9 @@ class TestStage18MusicTriviaAndSpotifyMpris(unittest.TestCase):
 
         parser = CommandParser.__new__(CommandParser)
         self.assertEqual(parser._check_rules("расскажи про эту песню"), "spotify_music_trivia")
+        self.assertEqual(parser._check_rules("расскажи факт о песне"), "spotify_music_trivia")
+        self.assertEqual(parser._check_rules("история этой песни"), "spotify_music_trivia")
+        self.assertEqual(parser._check_rules("откуда эта песня"), "spotify_music_trivia")
         self.assertEqual(parser._check_rules("интересный факт о треке"), "spotify_music_trivia")
         self.assertEqual(parser._check_rules("кто это поёт"), "spotify_music_trivia")
         self.assertEqual(parser._check_rules("кто такой Альберт Эйнштейн"), "search_wikipedia")

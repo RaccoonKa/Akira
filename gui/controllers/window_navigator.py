@@ -80,11 +80,11 @@ def parse_window_move_command(text: str) -> str | None:
     if any(t in low for t in next_screen_triggers):
         return "next_screen"
 
-    has_left = any(w in low for w in ("лев", "влево", "налево"))
-    has_right = any(w in low for w in ("прав", "вправо", "направо"))
-    has_top = any(w in low for w in ("верх", "вверх", "наверх"))
-    has_bottom = any(w in low for w in ("нижн", "вниз", "низу"))
-    if "угол" in low or ((has_left or has_right) and (has_top or has_bottom)):
+    has_left = any(w in low for w in ("лев", "влево", "налево", "слева"))
+    has_right = any(w in low for w in ("прав", "вправо", "направо", "справа"))
+    has_top = any(w in low for w in ("верх", "вверх", "наверх", "сверху"))
+    has_bottom = any(w in low for w in ("нижн", "вниз", "низу", "снизу"))
+    if "угол" in low or "уголок" in low or ((has_left or has_right) and (has_top or has_bottom)):
         if has_top and has_left:
             return "top_left"
         if has_top and has_right:
@@ -93,17 +93,26 @@ def parse_window_move_command(text: str) -> str | None:
             return "bottom_left"
         if has_bottom and has_right:
             return "bottom_right"
+        if has_left:
+            return "top_left"
+        if has_right:
+            return "top_right"
+        if has_top:
+            return "top_right"
+        if has_bottom:
+            return "bottom_right"
+        return "dodge"
 
     if any(w in low for w in ("левее",)):
         return "nudge_left"
     if any(w in low for w in ("правее",)):
         return "nudge_right"
     if any(w in low for w in ("выше",)) and any(
-        k in low for k in ("чуть", "немного", "подвин", "сдвин", "подним", "перемест", "уйд", "встань", "лети")
+        k in low for k in ("чуть", "немного", "подвин", "сдвин", "подним", "перемест", "уйд", "встань", "лети", "отлет")
     ):
         return "nudge_up"
     if any(w in low for w in ("ниже",)) and any(
-        k in low for k in ("чуть", "немного", "подвин", "сдвин", "опуст", "перемест", "уйд", "встань", "лети")
+        k in low for k in ("чуть", "немного", "подвин", "сдвин", "опуст", "перемест", "уйд", "встань", "лети", "отлет")
     ):
         return "nudge_down"
 
@@ -111,18 +120,26 @@ def parse_window_move_command(text: str) -> str | None:
         "отойди",
         "не мешай",
         "уйди в сторону",
+        "отлети в сторону",
+        "сдвинься в сторону",
+        "подвинься в сторону",
+        "уйди в бок",
+        "сдвинься в бок",
         "закрыла обзор",
         "перекрыла экран",
         "освободи экран",
         "закрываешь экран",
         "закрываешь обзор",
         "уберись в сторону",
+        "мешаешь смотреть",
     )
     if any(t in low for t in dodge_triggers):
         return "dodge"
 
     center_triggers = (
         "в середину",
+        "на середину",
+        "посередине",
         "по центру",
         "в центр экрана",
         "вернись в центр",
@@ -132,10 +149,10 @@ def parse_window_move_command(text: str) -> str | None:
         return "center"
 
     edge_map = (
-        (("влево", "налево", "к левому краю", "левый край"), "left"),
-        (("вправо", "направо", "к правому краю", "правый край"), "right"),
-        (("вверх", "наверх", "к верхнему краю", "верхний край"), "top"),
-        (("вниз", "к нижнему краю", "нижний край"), "bottom"),
+        (("влево", "налево", "к левому краю", "левый край", "в левую часть", "на левую сторону", "слева"), "left"),
+        (("вправо", "направо", "к правому краю", "правый край", "в правую часть", "на правую сторону", "справа"), "right"),
+        (("вверх", "наверх", "к верхнему краю", "верхний край", "в верхнюю часть", "наверх экрана"), "top"),
+        (("вниз", "к нижнему краю", "нижний край", "в нижнюю часть", "вниз экрана"), "bottom"),
     )
     for triggers, target in edge_map:
         if any(t in low for t in triggers):
@@ -311,3 +328,24 @@ def execute_window_move(window, move_target: str, is_mini: bool = False, persist
 
     animate_window_to_position(window, target_pos, is_mini=is_mini, persist=persist)
     return True, phrase
+
+
+def handle_whoosh_move_for_main_window(main_window, move_target: str) -> None:
+    use_mini = bool(
+        getattr(main_window, "is_mini_mode", False)
+        and getattr(main_window, "mini_window", None) is not None
+        and main_window.mini_window.isVisible()
+    )
+    target_win = main_window.mini_window if use_mini else main_window
+    _, phrase = execute_window_move(target_win, move_target, is_mini=use_mini)
+    if not phrase:
+        return
+    chat_history = getattr(main_window, "chat_history", None)
+    if chat_history is not None and hasattr(chat_history, "add_akira_message"):
+        chat_history.add_akira_message(phrase, emotion="happy")
+    elif chat_history is not None:
+        chat_history.append(f"Акира: {phrase}")
+    if not getattr(main_window, "is_game_mode", False) and not getattr(main_window, "is_muted", False):
+        from audio.tts import is_night_whisper_hours
+        use_whisper = is_night_whisper_hours() or bool(getattr(main_window, "config", {}).get("is_whisper_mode", False))
+        main_window.speak_reply(phrase, is_whisper=use_whisper)
