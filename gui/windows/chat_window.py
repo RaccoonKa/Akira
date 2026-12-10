@@ -259,6 +259,7 @@ class MainWindow(QWidget):
     _cross_device_greeting_ready = pyqtSignal(str, str)
     _cross_device_greeting_fallback = pyqtSignal()
     _music_trivia_ready = pyqtSignal(str)
+    _care_checkin_ready = pyqtSignal(str)
 
     def __init__(self, config, tray_ipc_controller=None):
         super().__init__()
@@ -277,6 +278,7 @@ class MainWindow(QWidget):
         self._cross_device_greeting_ready.connect(self._on_cross_device_greeting_ready)
         self._cross_device_greeting_fallback.connect(self._on_cross_device_greeting_fallback)
         self._music_trivia_ready.connect(self._on_music_trivia_ready)
+        self._care_checkin_ready.connect(lambda txt: __import__("services.care_state", fromlist=["deliver_care_checkin_to_main_window"]).deliver_care_checkin_to_main_window(self, txt))
         self._music_dj_inflight = False
         self.music_dj_timer = QTimer(self)
         self.music_dj_timer.setInterval(5000)
@@ -1065,6 +1067,7 @@ class MainWindow(QWidget):
             self.telegram_thread = TelegramBotThread(parent=self)
             self.telegram_thread.portrait_synced.connect(self._on_remote_portrait_synced)
             self.telegram_thread.cloud_history_pulled.connect(self._on_cloud_history_pulled)
+            self.telegram_thread.care_checkin_requested.connect(lambda st: __import__("services.care_state", fromlist=["handle_care_checkin_for_main_window"]).handle_care_checkin_for_main_window(self, st))
             self.telegram_thread.start()
 
     def _check_updates(self):

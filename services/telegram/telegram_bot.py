@@ -619,6 +619,7 @@ class DownloadWatcher:
 class TelegramBotThread(QThread):
     portrait_synced = pyqtSignal()
     cloud_history_pulled = pyqtSignal(list)
+    care_checkin_requested = pyqtSignal(dict)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -825,7 +826,29 @@ class TelegramBotThread(QThread):
             is_cloud_profile_synced = True
             return
 
+        if action == "care_state_sync":
+            care_payload = data.get("care_state")
+            if isinstance(care_payload, dict):
+                from services.care_state import get_care_state_manager
+                get_care_state_manager().sync_from_payload(care_payload)
+            return
+
+        if action == "care_checkin_prompt":
+            care_payload = data.get("care_state")
+            if isinstance(care_payload, dict):
+                from services.care_state import get_care_state_manager
+                get_care_state_manager().sync_from_payload(care_payload)
+            try:
+                self.care_checkin_requested.emit(dict(care_payload or {}))
+            except Exception as exc:
+                logger.debug("Care check-in signal skipped: %s", exc)
+            return
+
         if action == "cloud_history_pulled":
+            care_payload = data.get("care_state")
+            if isinstance(care_payload, dict):
+                from services.care_state import get_care_state_manager
+                get_care_state_manager().sync_from_payload(care_payload)
             incoming = data.get("messages") or []
             incoming_ops = data.get("portrait_ops") or []
             state = _load_sync_state()
@@ -934,6 +957,10 @@ class TelegramBotThread(QThread):
             return
 
         if action == "context_snapshot_synced":
+            care_payload = data.get("care_state")
+            if isinstance(care_payload, dict):
+                from services.care_state import get_care_state_manager
+                get_care_state_manager().sync_from_payload(care_payload)
             return
 
         resp_payload = {}

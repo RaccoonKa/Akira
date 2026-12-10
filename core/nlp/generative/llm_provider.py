@@ -582,6 +582,18 @@ class LLMProvider:
         except Exception as exc:
             logger.debug("Live Vision scene context unavailable: %s", exc)
 
+        try:
+            from services.care_state import get_care_state_manager
+            care_mgr = get_care_state_manager()
+            if user_text:
+                care_mgr.check_user_recovery_message(user_text)
+            care_block, care_should_ask = care_mgr.build_prompt_block()
+            self._pending_care_mark_discussed = bool(care_should_ask)
+            if care_block:
+                sections.append(care_block)
+        except Exception as exc:
+            logger.debug("Care state context unavailable: %s", exc)
+
         with track_stage("memory_search", logger):
             lore_snippet = self.lore_rag.get_relevant_lore(user_text)
             if lore_snippet:
@@ -781,6 +793,7 @@ class LLMProvider:
             "you are a helpful assistant",
             "--- конец файла ---",
             "--- содержимое файла ---",
+            "[статус заботы о здоровье]",
         ]
         if any(m in low for m in strong_markers):
             return True
@@ -900,6 +913,14 @@ class LLMProvider:
             if fixed:
                 return fixed
             return random.choice(self.WARM_ENGLISH_FALLBACK_REPLIES)
+
+        if getattr(self, "_pending_care_mark_discussed", False):
+            self._pending_care_mark_discussed = False
+            try:
+                from services.care_state import get_care_state_manager
+                get_care_state_manager().mark_discussed()
+            except Exception as exc:
+                logger.debug("Care state mark_discussed skipped: %s", exc)
 
         return ans
 
