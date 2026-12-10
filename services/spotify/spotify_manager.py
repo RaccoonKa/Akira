@@ -568,8 +568,72 @@ class SpotifyManager:
             "source": "mpris",
         }
 
-    def _local_now_playing(self) -> dict | None:
+    def _windows_local_now_playing(self) -> dict | None:
         if sys.platform != "win32":
+            return None
+        try:
+            import ctypes
+            import psutil
+
+            user32 = ctypes.windll.user32
+            spotify_pids = set()
+            for proc in psutil.process_iter(["pid", "name"]):
+                pname = str(proc.info.get("name") or "").lower()
+                if pname == "spotify.exe":
+                    spotify_pids.add(int(proc.info["pid"]))
+            if not spotify_pids:
+                return None
+
+            found_title = {"text": ""}
+
+            @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+            def _enum_cb(hwnd, _lparam):
+                if not user32.IsWindowVisible(hwnd):
+                    return True
+                pid = ctypes.c_ulong(0)
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                if int(pid.value) not in spotify_pids:
+                    return True
+                length = user32.GetWindowTextLengthW(hwnd)
+                if length <= 0:
+                    return True
+                buf = ctypes.create_unicode_buffer(length + 1)
+                user32.GetWindowTextW(hwnd, buf, length + 1)
+                txt = str(buf.value or "").strip()
+                if txt and " - " in txt:
+                    found_title["text"] = txt
+                    return False
+                return True
+
+            user32.EnumWindows(_enum_cb, 0)
+            raw_title = found_title["text"]
+            if not raw_title or raw_title.lower() in ("spotify", "spotify free", "spotify premium"):
+                return None
+            artist, track = raw_title.split(" - ", 1)
+            artist = artist.strip()
+            track = track.strip()
+            if not track:
+                return None
+            return {
+                "title": track,
+                "artist": artist,
+                "album": "",
+                "release_year": "",
+                "track_id": "",
+                "is_playing": True,
+                "progress_ms": 0,
+                "duration_ms": 0,
+                "device": "Локальный Spotify",
+                "source": "win_window",
+            }
+        except Exception as e:
+            logger.debug("Windows Spotify window title probe failed: %s", e)
+            return None
+
+    def _local_now_playing(self) -> dict | None:
+        if sys.platform == "win32":
+            return self._windows_local_now_playing()
+        else:
             playerctl = shutil.which("playerctl")
             if playerctl:
                 try:
@@ -1129,6 +1193,7 @@ class SpotifyManager:
             return self._format_api_error(e)
 
     def get_currently_playing(self) -> dict | None:
+        api_info = None
         if self._init_client():
             try:
                 pb = self.sp.current_playback()
@@ -1140,7 +1205,7 @@ class SpotifyManager:
                     release_date = str(album_obj.get("release_date") or "").strip()
                     release_year = release_date[:4] if len(release_date) >= 4 and release_date[:4].isdigit() else ""
                     device = str((pb.get("device") or {}).get("name") or "").strip()
-                    return {
+                    api_info = {
                         "title": str(item.get("name") or "").strip(),
                         "artist": artists,
                         "album": album,
@@ -1152,9 +1217,14 @@ class SpotifyManager:
                         "device": device,
                         "source": "api",
                     }
+                    if api_info["is_playing"] and api_info["title"]:
+                        return api_info
             except Exception as e:
                 logger.debug("Spotify current_playback failed, trying local fallback: %s", e)
-        return self._local_now_playing()
+        local_info = self._local_now_playing()
+        if local_info and local_info.get("is_playing") and local_info.get("title"):
+            return local_info
+        return api_info or local_info
 
     def get_currently_playing_text(self) -> str:
         info = self.get_currently_playing()

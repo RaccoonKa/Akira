@@ -413,6 +413,7 @@ class MusicTriviaService:
         self._tracked_key = ""
         self._tracked_since = 0.0
         self._dj_evaluated_for_key = ""
+        self._was_playing = False
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
@@ -640,8 +641,10 @@ class MusicTriviaService:
         if not track_info or not track_info.get("is_playing") or not track_info.get("title"):
             self._tracked_key = ""
             self._tracked_since = 0.0
+            self._was_playing = False
             return False
 
+        is_session_start = not self._was_playing
         t_key = f"{_normalize_entity_part(track_info.get('artist', ''))}::{_normalize_entity_part(track_info.get('title', ''))}"
         if t_key != self._tracked_key:
             self._tracked_key = t_key
@@ -654,6 +657,8 @@ class MusicTriviaService:
         if (now_m - self._tracked_since) < MIN_TRACK_STABLE_SEC:
             return False
 
+        self._was_playing = True
+
         if is_game_mode or is_muted or is_busy:
             return False
 
@@ -662,8 +667,9 @@ class MusicTriviaService:
             return False
 
         self._dj_evaluated_for_key = t_key
+        threshold = DJ_TRIGGER_PROBABILITY if rand_val is not None else (0.45 if is_session_start else DJ_TRIGGER_PROBABILITY)
         roll = float(rand_val if rand_val is not None else random.random())
-        if roll < DJ_TRIGGER_PROBABILITY:
+        if roll < threshold:
             self._last_dj_ts = now_m
             return True
         return False

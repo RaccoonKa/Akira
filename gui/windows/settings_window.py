@@ -11,12 +11,12 @@ from PyQt6.QtWidgets import (
     QSlider, QProgressBar, QLineEdit, QTextEdit, QSizePolicy, QLayout
 )
 from PyQt6.QtCore import (
-    Qt, QTimer, QRectF, QPoint, QPointF, pyqtSignal,
+    Qt, QTimer, QRect, QRectF, QPoint, QPointF, pyqtSignal,
     QVariantAnimation, QEasingCurve, QUrl, QSize, QByteArray, QEvent,
 )
 from PyQt6.QtGui import (
     QPainter, QPen, QColor, QLinearGradient, QBrush, QPainterPath,
-    QFont, QFontDatabase, QGuiApplication, QIcon, QPixmap
+    QFont, QFontMetrics, QFontDatabase, QGuiApplication, QIcon, QPixmap
 )
 from PyQt6.QtSvg import QSvgRenderer
 from PyQt6.QtMultimedia import QSoundEffect
@@ -229,15 +229,34 @@ def render_svg_icon(svg_xml: str, color: str, size: int = 14) -> QIcon:
 
 
 class PortraitWrappedLabel(QLabel):
-    def __init__(self, text: str = "", parent=None, extra_bottom: int = 5):
+    def __init__(self, text: str = "", parent=None, extra_bottom: int = 6):
         super().__init__(text, parent)
         self._extra_bottom = extra_bottom
         self.setWordWrap(True)
         self.setMinimumWidth(0)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+
+    def hasHeightForWidth(self) -> bool:
+        return True
 
     def heightForWidth(self, w: int) -> int:
-        return super().heightForWidth(max(140, int(w))) + self._extra_bottom
+        m = self.contentsMargins()
+        eff_w = max(80, int(w) - m.left() - m.right() - 4)
+        fm = QFontMetrics(self.font())
+        rect = fm.boundingRect(
+            QRect(0, 0, eff_w, 100000),
+            int(Qt.TextFlag.TextWordWrap | Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop),
+            self.text() or " ",
+        )
+        return max(fm.lineSpacing(), rect.height()) + m.top() + m.bottom() + self._extra_bottom + 4
+
+    def sizeHint(self) -> QSize:
+        w = self.width() if self.width() > 60 else 220
+        return QSize(w, self.heightForWidth(w))
+
+    def minimumSizeHint(self) -> QSize:
+        w = self.width() if self.width() > 60 else 140
+        return QSize(0, self.heightForWidth(w))
 
 
 class BentoCard(QFrame):
@@ -359,7 +378,7 @@ class BentoCard(QFrame):
             self.content_widget.setMaximumWidth(w)
             self.content_widget.setMinimumHeight(0)
             self.content_widget.setMaximumHeight(16777215)
-            self.content_widget.resize(w, 2000)
+            self.content_widget.resize(w, 16000)
             for lay in reversed(self.content_widget.findChildren(QLayout)):
                 lay.activate()
             self.content_layout.activate()
@@ -372,7 +391,12 @@ class BentoCard(QFrame):
                 if wg is not None and wg.isHidden():
                     continue
                 max_b = max(max_b, it.geometry().bottom() + 1)
-            h = max(max_b, self.content_layout.sizeHint().height())
+            h_lay = (
+                self.content_layout.totalHeightForWidth(w)
+                if self.content_layout.hasHeightForWidth()
+                else self.content_layout.sizeHint().height()
+            )
+            h = max(max_b, h_lay, self.content_layout.sizeHint().height())
             h_final = max(0, int(h or 0))
             self.content_widget.setFixedHeight(max(1, h_final))
             self.content_widget.setGeometry(0, 0, w, max(1, h_final))
@@ -3223,9 +3247,11 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         has_any_section = self.portrait_items_layout.count() > 0
         self.portrait_items_container.setVisible(has_any_section)
         self._style_portrait_controls()
-        if hasattr(self, "card_portrait"):
-            self.card_portrait._sync_target_height()
-            self.card_portrait._schedule_sync()
+        for card_attr in ("card_user", "card_portrait"):
+            card = getattr(self, card_attr, None)
+            if card is not None:
+                card._sync_target_height()
+                card._schedule_sync()
 
     def _add_portrait_list_card(self, title: str, rows: list[tuple], count_override: str | None = None):
         group_cell = QFrame(self.portrait_items_container)
@@ -3377,18 +3403,22 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         self.lbl_portrait_summary.hide()
         self.portrait_summary_editor_box.show()
         self.edit_portrait_summary.setFocus()
-        if hasattr(self, "card_portrait"):
-            self.card_portrait._sync_target_height()
-            self.card_portrait._schedule_sync()
+        for card_attr in ("card_user", "card_portrait"):
+            card = getattr(self, card_attr, None)
+            if card is not None:
+                card._sync_target_height()
+                card._schedule_sync()
 
     def _on_cancel_portrait_summary_clicked(self):
         if not hasattr(self, "portrait_summary_editor_box"):
             return
         self.portrait_summary_editor_box.hide()
         self.lbl_portrait_summary.show()
-        if hasattr(self, "card_portrait"):
-            self.card_portrait._sync_target_height()
-            self.card_portrait._schedule_sync()
+        for card_attr in ("card_user", "card_portrait"):
+            card = getattr(self, card_attr, None)
+            if card is not None:
+                card._sync_target_height()
+                card._schedule_sync()
 
     def _on_save_portrait_summary_clicked(self):
         if not hasattr(self, "edit_portrait_summary"):

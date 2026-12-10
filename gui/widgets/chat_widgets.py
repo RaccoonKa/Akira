@@ -9,7 +9,6 @@ from PyQt6.QtCore import (
     QEasingCurve,
     QEvent,
     QPointF,
-    QPropertyAnimation,
     QRect,
     QRectF,
     QSize,
@@ -2123,16 +2122,66 @@ class CollapsibleToolbarGroup(QWidget):
 class TitleBarFadeContainer(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._fade_effect = None
         self._fade_anim = None
+        self._fade_pixmap = None
+        self._fade_opacity = 1.0
+        self._fade_active = False
+        self._hidden_children = []
         self._pending_swap = None
 
-    def _clear_effect(self):
-        self._fade_anim = None
-        self._fade_effect = None
-        self.setGraphicsEffect(None)
+    def _restore_children(self):
+        for ch in self._hidden_children:
+            try:
+                ch.show()
+            except Exception:
+                pass
+        self._hidden_children = []
 
-    def animate_mode_switch(self, swap_callback, fade_out_ms: int = 170, fade_in_ms: int = 210):
+    def _capture_snapshot(self):
+        self._restore_children()
+        if self.layout() is not None:
+            self.layout().activate()
+        w = max(1, self.width())
+        h = max(1, self.height())
+        dpr = float(self.devicePixelRatioF() or 1.0)
+        pm = QPixmap(max(1, int(round(w * dpr))), max(1, int(round(h * dpr))))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.GlobalColor.transparent)
+        self.render(pm)
+        self._fade_pixmap = pm
+        self._fade_active = True
+        hidden = []
+        for ch in self.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly):
+            if not ch.isHidden():
+                ch.hide()
+                hidden.append(ch)
+        self._hidden_children = hidden
+        self.update()
+
+    def _finish_fade(self):
+        self._fade_anim = None
+        self._fade_active = False
+        self._fade_pixmap = None
+        self._fade_opacity = 1.0
+        self._restore_children()
+        self.update()
+
+    def paintEvent(self, event):
+        if self._fade_active and self._fade_pixmap is not None:
+            op = max(0.0, min(1.0, float(self._fade_opacity)))
+            if op > 0.002:
+                painter = QPainter(self)
+                painter.setOpacity(op)
+                painter.drawPixmap(0, 0, self._fade_pixmap)
+                painter.end()
+            return
+        super().paintEvent(event)
+
+    def _on_opacity_step(self, val):
+        self._fade_opacity = float(val)
+        self.update()
+
+    def animate_mode_switch(self, swap_callback, fade_out_ms: int = 160, fade_in_ms: int = 200):
         if self._fade_anim is not None:
             try:
                 self._fade_anim.stop()
@@ -2140,36 +2189,40 @@ class TitleBarFadeContainer(QWidget):
                 pass
             self._fade_anim = None
 
-        if self._fade_effect is None:
-            self._fade_effect = QGraphicsOpacityEffect(self)
-            self._fade_effect.setOpacity(1.0)
-            self.setGraphicsEffect(self._fade_effect)
+        if not self._fade_active:
+            self._fade_opacity = 1.0
+            self._capture_snapshot()
 
         self._pending_swap = swap_callback
-        start_op = float(self._fade_effect.opacity())
-        out_anim = QPropertyAnimation(self._fade_effect, b"opacity", self)
+        out_anim = QVariantAnimation(self)
         out_anim.setDuration(max(60, int(fade_out_ms)))
-        out_anim.setStartValue(start_op)
+        out_anim.setStartValue(float(self._fade_opacity))
         out_anim.setEndValue(0.0)
         out_anim.setEasingCurve(QEasingCurve.Type.InCubic)
+        out_anim.valueChanged.connect(self._on_opacity_step)
 
         def _on_faded_out():
             cb = self._pending_swap
             self._pending_swap = None
+            self._restore_children()
+            self._fade_active = False
+            self._fade_pixmap = None
             if callable(cb):
                 cb()
             if self.layout() is not None:
                 self.layout().activate()
-            if self._fade_effect is None:
-                self._fade_effect = QGraphicsOpacityEffect(self)
-                self._fade_effect.setOpacity(0.0)
-                self.setGraphicsEffect(self._fade_effect)
-            in_anim = QPropertyAnimation(self._fade_effect, b"opacity", self)
+            parent_w = self.parentWidget()
+            if parent_w is not None and parent_w.layout() is not None:
+                parent_w.layout().activate()
+            self._fade_opacity = 0.0
+            self._capture_snapshot()
+            in_anim = QVariantAnimation(self)
             in_anim.setDuration(max(80, int(fade_in_ms)))
             in_anim.setStartValue(0.0)
             in_anim.setEndValue(1.0)
             in_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-            in_anim.finished.connect(self._clear_effect)
+            in_anim.valueChanged.connect(self._on_opacity_step)
+            in_anim.finished.connect(self._finish_fade)
             self._fade_anim = in_anim
             in_anim.start()
 

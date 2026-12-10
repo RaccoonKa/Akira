@@ -165,6 +165,16 @@ def _notify_telegram_memory_sync():
         logger.debug("Telegram memory snapshot sync skipped: %s", exc)
 
 
+def _is_valid_portrait_summary(text: str) -> bool:
+    s = str(text or "").strip()
+    if not s:
+        return False
+    if re.fullmatch(r"[\s.…\-—–,;:/\\]+", s):
+        return False
+    alnum = re.findall(r"[а-яА-ЯёЁa-zA-Z0-9]", s)
+    return len(alnum) >= 8
+
+
 class MemoryManager:
     def __init__(self):
         self.memory_dir = get_user_data_path("memory")
@@ -362,7 +372,7 @@ class MemoryManager:
             pruned_loops = self._prune_open_loops_unlocked()
             pruned_chron = self._prune_chronicle_unlocked()
             self._enforce_limits_unlocked()
-            self._portrait_summary = summary or self._build_fallback_summary_unlocked()
+            self._portrait_summary = summary if _is_valid_portrait_summary(summary) else self._build_fallback_summary_unlocked()
 
             if needs_migration_save or pruned_loops or pruned_chron:
                 self._save_portrait_unlocked()
@@ -747,9 +757,9 @@ class MemoryManager:
         new_summary = str(parsed.get("portrait_summary") or "").strip()
         if changed:
             self._enforce_limits_unlocked()
-            if new_summary:
+            if _is_valid_portrait_summary(new_summary):
                 self._portrait_summary = new_summary[:800]
-            elif not self._portrait_summary or saw_remove:
+            elif not _is_valid_portrait_summary(self._portrait_summary) or saw_remove:
                 self._portrait_summary = self._build_fallback_summary_unlocked()
 
         return changed

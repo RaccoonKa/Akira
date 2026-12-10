@@ -2055,11 +2055,9 @@ class MainWindow(QWidget):
         else:
             _apply_swap()
 
-        cfg = load_config()
-        cfg["toolbar_compact"] = self.is_toolbar_compact
         if isinstance(self.config, dict):
             self.config["toolbar_compact"] = self.is_toolbar_compact
-        save_config(cfg)
+        QTimer.singleShot(450, lambda: save_config({**load_config(), "toolbar_compact": self.is_toolbar_compact}))
 
     def toggle_mute(self):
         self.is_muted = not self.is_muted
