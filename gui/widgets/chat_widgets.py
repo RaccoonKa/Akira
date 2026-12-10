@@ -9,6 +9,7 @@ from PyQt6.QtCore import (
     QEasingCurve,
     QEvent,
     QPointF,
+    QPropertyAnimation,
     QRect,
     QRectF,
     QSize,
@@ -132,6 +133,16 @@ SVG_CHATTER_OFF = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
 <path d="M10.2 11.2L6 9.8l3.2-1.2"/>
 <line x1="3" y1="3" x2="21" y2="21"/>
 </svg>"""
+
+SVG_CHEVRON_LEFT = SVG_MINIMIZE.replace(
+    '<line x1="5" y1="12" x2="19" y2="12"/>',
+    '<polyline points="15 18 9 12 15 6"/>',
+)
+
+SVG_CHEVRON_RIGHT = SVG_MINIMIZE.replace(
+    '<line x1="5" y1="12" x2="19" y2="12"/>',
+    '<polyline points="9 18 15 12 9 6"/>',
+)
 
 
 def render_svg_icon(svg_xml: str, color: str, size: int = 15) -> QIcon:
@@ -2086,3 +2097,66 @@ class BackgroundFrame(QFrame):
         painter.setPen(glass_pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRoundedRect(QRectF(vr_x + 0.5, 0.5, max(1.0, vr_w - 1.0), vr_h - 1.0), 16, 16)
+
+
+class CollapsibleToolbarGroup(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._collapsed = False
+        self._anim = QPropertyAnimation(self, b"maximumWidth", self)
+        self._anim.setDuration(220)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._anim.finished.connect(self._on_anim_finished)
+        self._layout = QHBoxLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setSpacing(3)
+        self._buttons = []
+
+    def add_button(self, btn):
+        self._buttons.append(btn)
+        self._layout.addWidget(btn)
+
+    def _target_expanded_width(self) -> int:
+        if not self._buttons:
+            return 0
+        spacing = self._layout.spacing()
+        total = 0
+        for idx, btn in enumerate(self._buttons):
+            w = btn.width() if btn.width() > 0 else btn.sizeHint().width()
+            total += max(24, w)
+            if idx > 0:
+                total += spacing
+        return total
+
+    def _on_anim_finished(self):
+        if self._collapsed:
+            self.setMaximumWidth(0)
+            self.hide()
+        else:
+            self.setMaximumWidth(16777215)
+
+    def set_collapsed(self, collapsed: bool, animate: bool = True):
+        self._collapsed = bool(collapsed)
+        self._anim.stop()
+        target_w = self._target_expanded_width()
+        if not animate:
+            if self._collapsed:
+                self.setMaximumWidth(0)
+                self.hide()
+            else:
+                self.setMaximumWidth(16777215)
+                self.show()
+            return
+        if self._collapsed:
+            start_w = self.width() if self.isVisible() and self.width() > 0 else target_w
+            self.setMaximumWidth(start_w)
+            self._anim.setStartValue(start_w)
+            self._anim.setEndValue(0)
+            self._anim.start()
+        else:
+            self.show()
+            start_w = self.maximumWidth() if self.maximumWidth() < target_w else 0
+            self.setMaximumWidth(start_w)
+            self._anim.setStartValue(start_w)
+            self._anim.setEndValue(target_w)
+            self._anim.start()

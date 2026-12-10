@@ -21,11 +21,11 @@ from gui.widgets.chat_widgets import (
     BackgroundFrame,
     ChatFrame,
     ChatHistoryFeed as ChatHistoryFeed,
+    CollapsibleToolbarGroup,
     EmotionHoverButton,
     SVG_CHAT,
-    SVG_CHATTER_OFF,
-    SVG_CHATTER_ON,
-    SVG_CLOSE,
+    SVG_CHEVRON_LEFT,
+    SVG_CHEVRON_RIGHT,
     SVG_GAMEPAD,
     SVG_MINI,
     SVG_MINIMIZE,
@@ -487,13 +487,10 @@ class MainWindow(QWidget):
             else:
                 self.game_mode_btn.setToolTip("Игровой режим (отключить реакции на речь)")
 
-        if hasattr(self, 'chatter_btn'):
-            chatter_on = getattr(self, 'is_ambient_chatter_enabled', True)
-            self.chatter_btn.set_svg(SVG_CHATTER_ON if chatter_on else SVG_CHATTER_OFF)
-            if chatter_on:
-                self.chatter_btn.setToolTip("Живые реплики вслух: включены (нажмите, чтобы отключить)")
-            else:
-                self.chatter_btn.setToolTip("Живые реплики вслух: отключены (нажмите, чтобы включить)")
+        if hasattr(self, 'toolbar_toggle_btn'):
+            compact = getattr(self, 'is_toolbar_compact', False)
+            self.toolbar_toggle_btn.set_svg(SVG_CHEVRON_LEFT if compact else SVG_CHEVRON_RIGHT)
+            self.toolbar_toggle_btn.setToolTip("Развернуть панель" if compact else "Свернуть панель")
 
         if hasattr(self, 'mute_btn'):
             mute_svg = SVG_MUTE if self.is_muted else SVG_VOLUME
@@ -504,9 +501,6 @@ class MainWindow(QWidget):
 
         if hasattr(self, 'min_btn'):
             self.min_btn.update_icon()
-
-        if hasattr(self, 'close_btn'):
-            self.close_btn.update_icon()
 
     def apply_theme(self, theme: str, initial: bool = False):
         if not initial and hasattr(self, 'theme_overlay'):
@@ -1770,40 +1764,45 @@ class MainWindow(QWidget):
         title_btns_layout.setContentsMargins(4, 2, 4, 2)
         title_btns_layout.setSpacing(3)
 
-        self.exit_btn = EmotionHoverButton(SVG_POWER, main_window=self)
-        self.exit_btn.setObjectName("ExitBtn")
-        self.exit_btn.clicked.connect(self.exit_app)
-        title_btns_layout.addWidget(self.exit_btn)
+        self.is_toolbar_compact = bool(self.config.get("toolbar_compact", False)) if isinstance(self.config, dict) else False
 
-        self.settings_btn = EmotionHoverButton(SVG_SETTINGS, main_window=self)
-        self.settings_btn.clicked.connect(self.toggle_settings)
-        title_btns_layout.addWidget(self.settings_btn)
+        self.toolbar_toggle_btn = EmotionHoverButton(
+            SVG_CHEVRON_LEFT if self.is_toolbar_compact else SVG_CHEVRON_RIGHT,
+            main_window=self,
+        )
+        self.toolbar_toggle_btn.setToolTip("Развернуть панель" if self.is_toolbar_compact else "Свернуть панель")
+        self.toolbar_toggle_btn.clicked.connect(self.toggle_toolbar_compact)
+        title_btns_layout.addWidget(self.toolbar_toggle_btn)
+
+        self.toolbar_extra_group = CollapsibleToolbarGroup(self.title_btns_widget)
+
+        self.game_mode_btn = EmotionHoverButton(SVG_GAMEPAD, main_window=self)
+        self.game_mode_btn.setToolTip("Игровой режим (отключить реакции на речь)")
+        self.game_mode_btn.clicked.connect(lambda: self.toggle_game_mode())
+        self.toolbar_extra_group.add_button(self.game_mode_btn)
+
+        self.mute_btn = EmotionHoverButton(SVG_VOLUME, main_window=self)
+        self.mute_btn.clicked.connect(self.toggle_mute)
+        self.toolbar_extra_group.add_button(self.mute_btn)
 
         self.studio_btn = EmotionHoverButton(SVG_STUDIO, main_window=self)
         self.studio_btn.clicked.connect(self.toggle_extended_mode)
-        title_btns_layout.addWidget(self.studio_btn)
+        self.toolbar_extra_group.add_button(self.studio_btn)
 
         self.mini_mode_btn = EmotionHoverButton(SVG_MINI, main_window=self)
         self.mini_mode_btn.clicked.connect(self.toggle_mini_mode)
-        title_btns_layout.addWidget(self.mini_mode_btn)
+        self.toolbar_extra_group.add_button(self.mini_mode_btn)
+
+        self.toolbar_extra_group.set_collapsed(self.is_toolbar_compact, animate=False)
+        title_btns_layout.addWidget(self.toolbar_extra_group)
 
         self.toggle_chat_btn = EmotionHoverButton(SVG_CHAT, main_window=self)
         self.toggle_chat_btn.clicked.connect(self.toggle_chat)
         title_btns_layout.addWidget(self.toggle_chat_btn)
 
-        self.game_mode_btn = EmotionHoverButton(SVG_GAMEPAD, main_window=self)
-        self.game_mode_btn.setToolTip("Игровой режим (отключить реакции на речь)")
-        self.game_mode_btn.clicked.connect(lambda: self.toggle_game_mode())
-        title_btns_layout.addWidget(self.game_mode_btn)
-
-        self.chatter_btn = EmotionHoverButton(SVG_CHATTER_ON, main_window=self)
-        self.chatter_btn.setToolTip("Живые реплики вслух: включены (нажмите, чтобы отключить)")
-        self.chatter_btn.clicked.connect(self.toggle_ambient_chatter)
-        title_btns_layout.addWidget(self.chatter_btn)
-
-        self.mute_btn = EmotionHoverButton(SVG_VOLUME, main_window=self)
-        self.mute_btn.clicked.connect(self.toggle_mute)
-        title_btns_layout.addWidget(self.mute_btn)
+        self.settings_btn = EmotionHoverButton(SVG_SETTINGS, main_window=self)
+        self.settings_btn.clicked.connect(self.toggle_settings)
+        title_btns_layout.addWidget(self.settings_btn)
 
         self.update_badge_btn = EmotionHoverButton(SVG_UPDATE, main_window=self)
         self.update_badge_btn.setObjectName("UpdateNotificationBadge")
@@ -1812,12 +1811,15 @@ class MainWindow(QWidget):
         title_btns_layout.addWidget(self.update_badge_btn)
 
         self.min_btn = EmotionHoverButton(SVG_MINIMIZE, main_window=self)
-        self.min_btn.clicked.connect(self.minimize_animated)
+        self.min_btn.setToolTip("Скрыть в трей")
+        self.min_btn.clicked.connect(self.close_animated)
         title_btns_layout.addWidget(self.min_btn)
 
-        self.close_btn = EmotionHoverButton(SVG_CLOSE, main_window=self)
-        self.close_btn.clicked.connect(self.close_animated)
-        title_btns_layout.addWidget(self.close_btn)
+        self.exit_btn = EmotionHoverButton(SVG_POWER, main_window=self)
+        self.exit_btn.setObjectName("ExitBtn")
+        self.exit_btn.setToolTip("Выключить Акиру")
+        self.exit_btn.clicked.connect(self.exit_app)
+        title_btns_layout.addWidget(self.exit_btn)
 
         title_bar.addWidget(self.title_btns_widget)
         right_area_layout.addLayout(title_bar)
@@ -2029,26 +2031,25 @@ class MainWindow(QWidget):
         self.speak_reply(msg)
 
     def set_ui_interactive(self, enabled: bool):
-        if hasattr(self, 'close_btn'):
-            self.close_btn.setEnabled(enabled)
-        if hasattr(self, 'min_btn'):
-            self.min_btn.setEnabled(enabled)
-        if hasattr(self, 'exit_btn'):
-            self.exit_btn.setEnabled(enabled)
-        if hasattr(self, 'settings_btn'):
-            self.settings_btn.setEnabled(enabled)
-        if hasattr(self, 'studio_btn'):
-            self.studio_btn.setEnabled(enabled)
-        if hasattr(self, 'mini_mode_btn'):
-            self.mini_mode_btn.setEnabled(enabled)
-        if hasattr(self, 'toggle_chat_btn'):
-            self.toggle_chat_btn.setEnabled(enabled)
-        if hasattr(self, 'game_mode_btn'):
-            self.game_mode_btn.setEnabled(enabled)
-        if hasattr(self, 'mute_btn'):
-            self.mute_btn.setEnabled(enabled)
-        if hasattr(self, 'update_badge_btn'):
-            self.update_badge_btn.setEnabled(enabled)
+        for attr in (
+            "toolbar_toggle_btn", "min_btn", "exit_btn", "settings_btn",
+            "studio_btn", "mini_mode_btn", "toggle_chat_btn", "game_mode_btn",
+            "mute_btn", "update_badge_btn",
+        ):
+            btn = getattr(self, attr, None)
+            if btn is not None:
+                btn.setEnabled(enabled)
+
+    def toggle_toolbar_compact(self):
+        self.is_toolbar_compact = not getattr(self, "is_toolbar_compact", False)
+        if hasattr(self, "toolbar_extra_group"):
+            self.toolbar_extra_group.set_collapsed(self.is_toolbar_compact, animate=True)
+        self.update_title_icons()
+        cfg = load_config()
+        cfg["toolbar_compact"] = self.is_toolbar_compact
+        if isinstance(self.config, dict):
+            self.config["toolbar_compact"] = self.is_toolbar_compact
+        save_config(cfg)
 
     def toggle_mute(self):
         self.is_muted = not self.is_muted
@@ -2068,20 +2069,21 @@ class MainWindow(QWidget):
             self.config["is_muted"] = self.is_muted
         save_config(cfg)
 
-    def toggle_ambient_chatter(self):
-        self.is_ambient_chatter_enabled = not getattr(self, 'is_ambient_chatter_enabled', True)
-        self.update_title_icons()
-
-        cfg = load_config()
-        cfg["is_ambient_chatter_enabled"] = self.is_ambient_chatter_enabled
+    def set_ambient_chatter_enabled(self, enabled: bool):
+        self.is_ambient_chatter_enabled = bool(enabled)
         if isinstance(self.config, dict):
             self.config["is_ambient_chatter_enabled"] = self.is_ambient_chatter_enabled
-        save_config(cfg)
-
         if self.is_ambient_chatter_enabled:
             self._schedule_ambient_chatter()
         elif hasattr(self, 'ambient_timer') and self.ambient_timer.isActive():
             self.ambient_timer.stop()
+
+    def toggle_ambient_chatter(self):
+        new_val = not getattr(self, 'is_ambient_chatter_enabled', True)
+        self.set_ambient_chatter_enabled(new_val)
+        cfg = load_config()
+        cfg["is_ambient_chatter_enabled"] = self.is_ambient_chatter_enabled
+        save_config(cfg)
 
     def _schedule_ambient_chatter(self, min_sec: int = 1500, max_sec: int = 3300):
         if getattr(self, '_is_shutting_down', False):
