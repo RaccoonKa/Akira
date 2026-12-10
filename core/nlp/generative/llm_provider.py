@@ -685,7 +685,7 @@ class LLMProvider:
                 model=model_slug,
                 messages=messages,
                 temperature=0.7,
-                max_tokens=4000
+                max_tokens=12000
             )
         try:
             get_usage_tracker().record_from_response_payload(

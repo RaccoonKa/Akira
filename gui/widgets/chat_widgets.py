@@ -1656,7 +1656,7 @@ class ChatFrame(QFrame):
             self,
             "Выберите файл для Акиры",
             "",
-            "Все поддерживаемые файлы (*.txt *.pdf *.docx *.png *.jpg *.jpeg *.bmp *.webp *.md *.py *.json *.csv *.log);;Изображения (*.png *.jpg *.jpeg *.bmp *.webp);;Тексты и Документы (*.txt *.pdf *.docx *.md *.py *.json *.csv *.log);;Все файлы (*)",
+            "Все поддерживаемые файлы (*.txt *.pdf *.docx *.png *.jpg *.jpeg *.bmp *.webp *.md *.py *.pas *.dpr *.dfm *.inc *.cs *.js *.ts *.cpp *.c *.h *.json *.csv *.log);;Изображения (*.png *.jpg *.jpeg *.bmp *.webp);;Тексты и Код (*.txt *.pdf *.docx *.md *.py *.pas *.dpr *.dfm *.inc *.cs *.js *.ts *.cpp *.c *.h *.json *.csv *.log);;Все файлы (*)",
         )
         if path:
             self.attached_file = path

@@ -1687,8 +1687,8 @@ class CommandParser:
             from core.utils.attachments import parse_attached_files
             attached_paths = parse_attached_files(attached_file)
             if attached_paths:
-                total_budget = 42000
-                per_file_cap = max(3500, total_budget // len(attached_paths))
+                total_budget = 120000
+                per_file_cap = max(8000, int(total_budget / len(attached_paths)))
                 parsed_blocks = []
                 file_names = []
                 any_content = False

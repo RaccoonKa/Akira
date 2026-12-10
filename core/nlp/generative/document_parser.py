@@ -28,6 +28,7 @@ class DocumentParser:
                 '.json', '.csv', '.log', '.yaml', '.yml', '.toml', '.ini',
                 '.xml', '.html', '.css', '.scss', '.sql', '.sh', '.bat',
                 '.ps1', '.c', '.h', '.cpp', '.hpp', '.java', '.go', '.rs',
+                '.pas', '.dpr', '.dpk', '.dfm', '.inc', '.pp', '.lpr',
             }
             if ext in text_exts:
                 return self._parse_txt(file_path)
@@ -44,8 +45,14 @@ class DocumentParser:
             return f"Ошибка при чтении файла: {e}"
 
     def _parse_txt(self, file_path):
-        with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
-            return f.read()
+        with open(file_path, 'rb') as f:
+            raw = f.read()
+        for enc in ('utf-8-sig', 'cp1251'):
+            try:
+                return raw.decode(enc)
+            except UnicodeDecodeError:
+                continue
+        return raw.decode('utf-8', errors='replace')
 
     def _parse_pdf(self, file_path):
         if importlib.util.find_spec("pypdf") is None:

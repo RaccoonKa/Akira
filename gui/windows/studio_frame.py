@@ -1393,6 +1393,7 @@ def _attachment_icon(path: str) -> str:
         ".py", ".cs", ".js", ".ts", ".tsx", ".jsx", ".json",
         ".yaml", ".yml", ".toml", ".html", ".css", ".sql",
         ".sh", ".cpp", ".c", ".h", ".java", ".go", ".rs",
+        ".pas", ".dpr", ".dpk", ".dfm", ".inc", ".pp", ".lpr",
     }:
         return "💻"
     return "📎"
@@ -2688,7 +2689,7 @@ class StudioFloatingDock(QFrame):
             self,
             f"Выберите файлы для Студии (до {self.MAX_ATTACHED_FILES} шт.)",
             "",
-            "Все поддерживаемые (*.py *.cs *.js *.ts *.txt *.md *.json *.yaml *.yml *.log *.pdf *.docx *.png *.jpg *.jpeg *.webp);;Все файлы (*)"
+            "Все поддерживаемые (*.py *.pas *.dpr *.dfm *.inc *.cs *.js *.ts *.cpp *.c *.h *.txt *.md *.json *.yaml *.yml *.log *.pdf *.docx *.png *.jpg *.jpeg *.webp);;Все файлы (*)"
         )
         if paths:
             self.add_attachments(paths)
