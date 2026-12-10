@@ -1011,6 +1011,18 @@ class SystemActions:
         return spotify_manager.get_currently_playing_text()
 
     @staticmethod
+    def move_window(text="", slots=None):
+        from gui.controllers.window_navigator import parse_window_move_command
+        target = parse_window_move_command(text) or "center"
+        return {
+            "chat": "",
+            "voice": "",
+            "emotion": "happy",
+            "action": "move_window",
+            "move_target": target,
+        }
+
+    @staticmethod
     def spotify_add_to_queue(text="", slots=None):
         raw = str(text or "").strip()
         q = re.sub(

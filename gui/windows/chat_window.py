@@ -8,6 +8,7 @@ import warnings
 import datetime
 import ctypes
 import struct
+import threading
 import psutil
 from core.logger import generate_trace_id, get_logger
 from services.telegram.telegram_bot import TelegramBotThread
@@ -1639,6 +1640,29 @@ class MainWindow(QWidget):
         elif act == "download_torrserver_and_play":
             movie_payload = response.get("movie_payload") or {}
             QTimer.singleShot(150, lambda p=movie_payload: self._start_torrserver_download(p))
+        elif act == "move_window":
+            move_target = str(response.get("move_target") or "center")
+            self._handle_whoosh_window_move(move_target)
+
+    def _handle_whoosh_window_move(self, move_target: str):
+        from gui.controllers.window_navigator import execute_window_move
+        use_mini = bool(
+            getattr(self, "is_mini_mode", False)
+            and hasattr(self, "mini_window")
+            and self.mini_window is not None
+            and self.mini_window.isVisible()
+        )
+        target_win = self.mini_window if use_mini else self
+        _, phrase = execute_window_move(target_win, move_target, is_mini=use_mini)
+        if phrase:
+            if hasattr(self, "chat_history") and hasattr(self.chat_history, "add_akira_message"):
+                self.chat_history.add_akira_message(phrase, emotion="happy")
+            elif hasattr(self, "chat_history"):
+                self.chat_history.append(f"Акира: {phrase}")
+            if not getattr(self, "is_game_mode", False) and not getattr(self, "is_muted", False):
+                from audio.tts import is_night_whisper_hours
+                use_whisper = is_night_whisper_hours() or bool(self.config.get("is_whisper_mode", False))
+                self.speak_reply(phrase, is_whisper=use_whisper)
 
     def _start_vlc_install(self, movie_payload: dict):
         if getattr(self, "_vlc_install_worker", None) and self._vlc_install_worker.isRunning():

@@ -77,6 +77,7 @@ CANONICAL_USER_TEXTS = {
     "media_previous_track": "Предыдущий трек",
     "spotify_now_playing": "Что сейчас играет?",
     "spotify_music_trivia": "Интересный факт о текущем треке",
+    "move_window": "Перемещение окна",
     "spotify_add_to_queue": "Добавь в очередь",
     "spotify_shuffle": "Перемешивание треков",
     "spotify_repeat": "Повтор трека",
@@ -833,6 +834,10 @@ class CommandParser:
         weather_triggers = ["погод", "температур", "сколько градусов", "какой прогноз"]
         if any(wt in text_low for wt in weather_triggers):
             return "get_weather"
+
+        from gui.controllers.window_navigator import parse_window_move_command
+        if parse_window_move_command(text_low) is not None:
+            return "move_window"
 
         play_pause_keywords = [
             "пауза", "паузу", "продолжи", "играй", "запускай", "включай",
