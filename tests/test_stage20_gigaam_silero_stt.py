@@ -174,6 +174,14 @@ class TestStage20GigaAMSileroSTT(unittest.TestCase):
         self.assertEqual(parser._check_rules("Работа."), "mode_work")
         self.assertEqual(parser._check_rules("Расскажи факт о песне!"), "spotify_music_trivia")
 
+        t_speech = np.linspace(0.0, 0.8, 12800, endpoint=False, dtype=np.float32)
+        normal_voice = 0.25 * np.sin(2.0 * np.pi * 160.0 * t_speech) + 0.10 * np.sin(2.0 * np.pi * 320.0 * t_speech)
+        rng = np.random.default_rng(42)
+        silence_noise = rng.normal(0.0, 0.002, size=16000).astype(np.float32)
+        padded_voice = np.concatenate((silence_noise[:8000], normal_voice, silence_noise[8000:]))
+        pcm_voice = np.clip(padded_voice * 32768.0, -32768.0, 32767.0).astype(np.int16).tobytes()
+        self.assertFalse(parser._detect_whisper(pcm_voice))
+
 
 if __name__ == "__main__":
     unittest.main()

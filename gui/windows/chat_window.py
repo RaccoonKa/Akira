@@ -3103,11 +3103,10 @@ class MainWindow(QWidget):
                 push_context_snapshot_to_server()
             except Exception as e:
                 logger.debug("Voice context snapshot push skipped: %s", e)
+        else:
             self.left_panel.set_processing(False)
             if hasattr(self, 'mini_window'):
                 self.mini_window.mini_mic.set_processing(False)
-            if hasattr(self, 'voice_worker') and self.voice_worker.text:
-                self.chat_history.append(f"Вы (голос): {self.voice_worker.text}")
             emotion = getattr(self.command_parser, "last_emotion", "neutral")
             self.left_panel.set_emotion(emotion)
             if hasattr(self, 'mini_window'):

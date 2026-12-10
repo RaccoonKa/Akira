@@ -229,6 +229,33 @@ class TestStage18MusicTriviaAndSpotifyMpris(unittest.TestCase):
                 msg_seek = mgr.seek_position(delta_ms=30000)
                 self.assertIn("1:02", msg_seek)
 
+    def test_07_trivia_rejects_junk_tracklists_and_irrelevant_titles(self):
+        from services.music_trivia import (
+            _is_relevant_article_title,
+            _is_valid_standalone_fact,
+            extract_story_facts,
+        )
+
+        self.assertFalse(_is_relevant_article_title("Саундтрек Grand Theft Auto Online", "Erika"))
+        self.assertFalse(_is_relevant_article_title("Список радиостанций", "Erika"))
+        self.assertTrue(_is_relevant_article_title("Кино (группа)", "Кино"))
+        self.assertTrue(_is_relevant_article_title("Hung Up (песня)", "Hung Up"))
+
+        junk_line = "DJ: El Martillo и La Gata Жанр: латиноамериканская музыкаТрек-лист: Anuel AA ft."
+        self.assertFalse(_is_valid_standalone_fact(junk_line))
+
+        article = (
+            "Исполнитель выпустил альбом и сингл.\n"
+            "DJ: El Martillo и La Gata\n"
+            "Жанр: латиноамериканская музыка\n"
+            "Трек-лист: Anuel AA ft.\n"
+            "== История создания ==\n"
+            "Песня была записана случайно во время ночной репетиции и изначально задумывалась как акустическая баллада."
+        )
+        facts = extract_story_facts(article)
+        self.assertEqual(len(facts), 1)
+        self.assertIn("записана случайно", facts[0])
+
 
 if __name__ == "__main__":
     unittest.main()

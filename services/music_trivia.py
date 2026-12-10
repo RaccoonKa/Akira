@@ -194,19 +194,106 @@ def _split_sentences_safe(text: str) -> list[str]:
     return sentences
 
 
+BANNED_TITLE_MARKERS = (
+    "список ",
+    "саундтрек",
+    "радиостанц",
+    "grand theft auto",
+    "дискография",
+    "фильмография",
+    "видеография",
+)
+
+JUNK_FACT_MARKERS = (
+    "трек-лист",
+    "жанр:",
+    "dj:",
+    "лейбл:",
+    "продюсер:",
+    "формат:",
+    "длительность:",
+    "список композиций",
+    "см. также",
+    "хронология",
+)
+
+BAD_TRAILING_PATTERNS = (
+    r"\b(?:ft|feat|vs|etc|см|напр|др|т\.\s*д|т\.\s*п)\.$",
+    r"[,:;\-—–]$",
+)
+
+
+def _is_relevant_article_title(article_title: str, expected_name: str) -> bool:
+    title_raw = str(article_title or "").strip().lower()
+    expected_raw = str(expected_name or "").strip().lower()
+    if not title_raw or not expected_raw:
+        return False
+    if any(marker in title_raw for marker in BANNED_TITLE_MARKERS):
+        return False
+
+    title_base = re.sub(r"\([^)]*\)", "", title_raw).strip()
+    title_base = re.sub(r"\s+", " ", title_base)
+    expected_clean = re.sub(r"\([^)]*\)", "", expected_raw).strip()
+    expected_clean = re.sub(r"\s+", " ", expected_clean)
+    if not title_base or not expected_clean:
+        return False
+
+    if expected_clean == title_base:
+        return True
+
+    exp_tokens = [tok for tok in re.findall(r"[a-zа-яё0-9]+", expected_clean) if len(tok) >= 2]
+    title_tokens = set(re.findall(r"[a-zа-яё0-9]+", title_base))
+    if not exp_tokens or not title_tokens:
+        return False
+
+    if len(exp_tokens) == 1:
+        return exp_tokens[0] in title_tokens
+
+    matched = sum(1 for tok in exp_tokens if tok in title_tokens)
+    return matched >= max(1, int(len(exp_tokens) * 0.6))
+
+
 def _is_valid_standalone_fact(sent: str) -> bool:
     if not sent:
         return False
-    if sent[0] in "»\"')]},.;:-—–":
+    if sent[0] in "»\"')]},.;:-—–*•":
         return False
     if sent[0].isalpha() and sent[0].islower():
         return False
     if sent.count("«") != sent.count("»") or (sent.count('"') % 2) != 0:
         return False
+    if sent.count("(") != sent.count(")") or sent.count(":") >= 2:
+        return False
+    if re.search(r"[а-яё][А-ЯЁ]", sent):
+        return False
     low = sent.lower()
+    if any(marker in low for marker in JUNK_FACT_MARKERS):
+        return False
+    if any(re.search(pat, low) for pat in BAD_TRAILING_PATTERNS):
+        return False
     if re.search(r"\b(?:я\s+не|я\s+писал|я\s+написал|я\s+хотел|моей\s+подружк|мне\s+казалось)\b", low):
         return False
+    ru_words = re.findall(r"[а-яё]{2,}", low)
+    if len(ru_words) < 4:
+        return False
     return True
+
+
+def _clean_section_paragraphs(sec_body: str) -> list[str]:
+    paragraphs: list[str] = []
+    for raw_line in str(sec_body or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line[0] in "*•-–—|!" or re.match(r"^\d+[\.\)]\s+", line):
+            continue
+        colon_pos = line.find(":")
+        if 0 < colon_pos <= 24:
+            continue
+        cleaned = clean_wiki_for_tts(line)
+        if cleaned:
+            paragraphs.append(cleaned)
+    return paragraphs
 
 
 def extract_story_facts(article_text: str, max_facts: int = 12) -> list[str]:
@@ -218,15 +305,19 @@ def extract_story_facts(article_text: str, max_facts: int = 12) -> list[str]:
     seen_norm: set[str] = set()
 
     for sec_title, sec_body in sections:
-        if any(skip in sec_title for skip in ("примечания", "ссылки", "литература", "дискография", "состав", "см. также", "награды и номинации")):
+        if any(skip in sec_title for skip in ("примечания", "ссылки", "литература", "дискография", "состав", "см. также", "награды и номинации", "список композиций", "трек-лист", "чарты")):
             continue
         is_priority = any(k in sec_title for k in PRIORITY_SECTION_KEYWORDS)
         sec_prio = 2 if is_priority else (0 if sec_title == "intro" else 1)
 
-        cleaned_body = clean_wiki_for_tts(sec_body)
-        if not cleaned_body:
+        paragraphs = _clean_section_paragraphs(sec_body)
+        if not paragraphs:
             continue
-        raw_sentences = _split_sentences_safe(cleaned_body)
+
+        raw_sentences: list[str] = []
+        for para in paragraphs:
+            raw_sentences.extend(_split_sentences_safe(para))
+
         if sec_title == "intro" and len(raw_sentences) > 1 and _is_dry_bio_sentence(raw_sentences[0]):
             raw_sentences = raw_sentences[1:]
 
@@ -355,16 +446,28 @@ class MusicTriviaService:
                     "FROM music_trivia_cache WHERE entity_key = ?",
                     (entity_key,),
                 )
-                return [
-                    {
-                        "id": row[0],
-                        "fact_text": row[1],
-                        "source": row[2],
-                        "is_spoken": int(row[3] or 0),
-                        "fetched_at": float(row[4] or 0.0),
-                    }
-                    for row in cur.fetchall()
-                ]
+                valid_rows: list[dict[str, Any]] = []
+                bad_ids: list[int] = []
+                for row in cur.fetchall():
+                    row_id = int(row[0])
+                    fact_text = str(row[1] or "")
+                    source = str(row[2] or "")
+                    if source == "wikipedia" and not _is_valid_standalone_fact(fact_text):
+                        bad_ids.append(row_id)
+                        continue
+                    valid_rows.append(
+                        {
+                            "id": row_id,
+                            "fact_text": fact_text,
+                            "source": source,
+                            "is_spoken": int(row[3] or 0),
+                            "fetched_at": float(row[4] or 0.0),
+                        }
+                    )
+                if bad_ids:
+                    placeholders = ",".join("?" for _ in bad_ids)
+                    conn.execute(f"DELETE FROM music_trivia_cache WHERE id IN ({placeholders})", bad_ids)
+                return valid_rows
 
     def _store_facts(
         self,
@@ -420,7 +523,9 @@ class MusicTriviaService:
             res = self.wiki.fetch_article_full(q, timeout=2.5)
             if not res:
                 continue
-            _, extract = res
+            article_title, extract = res
+            if not _is_relevant_article_title(article_title, track):
+                continue
             facts = extract_story_facts(extract)
             if facts:
                 return f"track:{_normalize_entity_part(primary_artist)}:{_normalize_entity_part(track)}", facts
@@ -439,7 +544,9 @@ class MusicTriviaService:
             res = self.wiki.fetch_article_full(q, timeout=2.5)
             if not res:
                 continue
-            _, extract = res
+            article_title, extract = res
+            if not _is_relevant_article_title(article_title, primary_artist):
+                continue
             facts = extract_story_facts(extract)
             if facts:
                 return f"artist:{_normalize_entity_part(primary_artist)}", facts

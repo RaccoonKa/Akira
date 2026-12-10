@@ -76,7 +76,6 @@ CANONICAL_USER_TEXTS = {
     "media_next_track": "Следующий трек",
     "media_previous_track": "Предыдущий трек",
     "spotify_now_playing": "Что сейчас играет?",
-    "spotify_music_trivia": "Интересный факт о текущем треке",
     "move_window": "Перемещение окна",
     "spotify_add_to_queue": "Добавь в очередь",
     "spotify_shuffle": "Перемешивание треков",
@@ -199,22 +198,38 @@ class CommandParser:
             return False
         try:
             samples = np.frombuffer(audio_data, dtype=np.int16).astype(np.float32)
-            peak = np.max(np.abs(samples))
-            if peak < 25:
+            peak = float(np.max(np.abs(samples)))
+            if peak < 25.0:
                 return False
 
-            zcr = np.mean(np.abs(np.diff(np.sign(samples)))) / 2.0
-            fft_vals = np.abs(np.fft.rfft(samples))
-            freqs = np.fft.rfftfreq(len(samples), 1.0 / 16000.0)
+            frame_len = 320
+            num_frames = int(len(samples) / frame_len)
+            if num_frames <= 0:
+                return False
+            framed = samples[:num_frames * frame_len].reshape(num_frames, frame_len)
+            frame_rms = np.sqrt(np.mean(framed * framed, axis=1))
+            max_rms = float(np.max(frame_rms))
+            if max_rms < 40.0:
+                return False
 
-            low_energy = np.sum(fft_vals[(freqs >= 250) & (freqs < 750)] ** 2) + 1e-6
-            high_energy = np.sum(fft_vals[(freqs >= 1300) & (freqs < 6500)] ** 2) + 1e-6
+            active_mask = frame_rms >= max(100.0, 0.20 * max_rms)
+            active_samples = framed[active_mask].reshape(-1)
+            if active_samples.size < 1600:
+                return False
+
+            active_rms = float(np.sqrt(np.mean(active_samples * active_samples)))
+            zcr = float(np.mean(np.abs(np.diff(np.sign(active_samples)))) / 2.0)
+            fft_vals = np.abs(np.fft.rfft(active_samples))
+            freqs = np.fft.rfftfreq(len(active_samples), 1.0 / 16000.0)
+
+            low_energy = float(np.sum(fft_vals[(freqs >= 100) & (freqs < 750)] ** 2)) + 1e-6
+            high_energy = float(np.sum(fft_vals[(freqs >= 1500) & (freqs < 6500)] ** 2)) + 1e-6
             ratio = high_energy / low_energy
 
-            is_ratio_whisper = (ratio > 1.65 and zcr > 0.12)
-            is_noise_whisper = (zcr > 0.20 and peak < 12000)
+            is_ratio_whisper = (active_rms < 1600.0 and ratio > 2.2 and zcr > 0.14)
+            is_soft_whisper = (active_rms < 900.0 and zcr > 0.22 and ratio > 1.6)
 
-            return bool(is_ratio_whisper or is_noise_whisper)
+            return bool(is_ratio_whisper or is_soft_whisper)
         except Exception as exc:
             logger.debug("Whisper acoustic detection skipped: %s", exc)
             return False
