@@ -1000,6 +1000,17 @@ class SystemActions:
         return spotify_manager.get_currently_playing_text()
 
     @staticmethod
+    def spotify_music_trivia(text="", slots=None):
+        info = spotify_manager.get_currently_playing()
+        if not info or not info.get("is_playing") or not info.get("title"):
+            return "Сейчас музыка в Spotify не запущена — хочешь, включу твою волну или любимый плейлист?"
+        from services.music_trivia import get_music_trivia_service
+        reply = get_music_trivia_service().get_trivia_for_track(info, is_direct=True)
+        if reply:
+            return reply
+        return spotify_manager.get_currently_playing_text()
+
+    @staticmethod
     def spotify_add_to_queue(text="", slots=None):
         raw = str(text or "").strip()
         q = re.sub(

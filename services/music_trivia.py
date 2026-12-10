@@ -1,0 +1,512 @@
+import os
+import random
+import re
+import sqlite3
+import threading
+import time
+from typing import Any
+
+from core.logger import get_logger
+from core.utils.config import get_user_data_path, load_config
+from services.wikipedia.wikipedia_manager import WikipediaManager
+
+logger = get_logger("music_trivia")
+
+CACHE_TTL_SEC = 30 * 86400
+DJ_COOLDOWN_SEC = 2400.0
+DJ_TRIGGER_PROBABILITY = 0.18
+MIN_TRACK_STABLE_SEC = 10.0
+MIN_FACT_LEN = 45
+MAX_FACT_LEN = 230
+
+MUSIC_VALIDATOR_MARKERS = (
+    "альбом",
+    "сингл",
+    "песня",
+    "вокалист",
+    "группа",
+    "музыкант",
+    "релиз",
+    "трек",
+    "саундтрек",
+    "концерт",
+)
+
+PRIORITY_SECTION_KEYWORDS = (
+    "история создания",
+    "интересные факты",
+    "запись",
+    "критика",
+    "о песне",
+    "музыкальное видео",
+    "видеоклип",
+    "клип",
+    "сюжет",
+    "успех",
+    "признание",
+)
+
+STORY_HOOK_KEYWORDS = (
+    "изначально",
+    "посвящена",
+    "саундтрек",
+    "вдохнов",
+    "случайно",
+    "назван",
+    "рекорд",
+    "запрещ",
+    "грэмми",
+    "написал",
+    "записан",
+    "впервые",
+    "клип",
+    "кавер",
+)
+
+DRY_ENCYCLOPEDIC_PATTERNS = (
+    r"\b(?:родился|родилась|основана|образована|сформирована)\s+в\s+\d{4}\b",
+    r"\b(?:российск|советск|американск|британск|шведск|немецк)\w+\s+(?:рок-|поп-|хип-хоп-|рэп-)?(?:группа|певец|певица|музыкант|исполнитель)\b",
+)
+
+
+def _normalize_entity_part(text: str) -> str:
+    return re.sub(r"\s+", " ", str(text or "").strip().lower())
+
+
+def _extract_primary_artist(artist_str: str) -> str:
+    raw = str(artist_str or "").strip()
+    if not raw:
+        return ""
+    parts = re.split(r",|\s+feat\.?\s+|\s+ft\.?\s+|\s*&\s*", raw, flags=re.IGNORECASE)
+    return parts[0].strip() if parts else raw
+
+
+def _extract_all_artists(artist_str: str) -> list[str]:
+    raw = str(artist_str or "").strip()
+    if not raw:
+        return []
+    parts = re.split(r",|\s+feat\.?\s+|\s+ft\.?\s+|\s*&\s*", raw, flags=re.IGNORECASE)
+    return [p.strip() for p in parts if p.strip()]
+
+
+def clean_wiki_for_tts(text: str) -> str:
+    if not text:
+        return ""
+    cleaned = str(text).replace("\u0301", "")
+    cleaned = re.sub(r"\[[^\]]*\]", "", cleaned)
+    cleaned = re.sub(r"\([^)]*(?:англ\.|лат\.|род\.|произн\.|МФА|ˈ|ˌ|\[|/)[^)]*\)", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\([^)]{0,40}\)", "", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    cleaned = re.sub(r"\s+([.,!?;:])", r"\1", cleaned)
+    return cleaned.strip()
+
+
+def is_music_article(article_text: str) -> bool:
+    if not article_text:
+        return False
+    low = article_text.lower()
+    if "может означать:" in low[:350] or "многозначный термин" in low[:350]:
+        return False
+    hits = sum(1 for marker in MUSIC_VALIDATOR_MARKERS if marker in low)
+    if len(low) < 400:
+        return hits >= 1
+    return hits >= 2
+
+
+def _split_sections(raw_extract: str) -> list[tuple[str, str]]:
+    sections: list[tuple[str, str]] = []
+    cur_title = "intro"
+    cur_lines: list[str] = []
+    for line in str(raw_extract or "").splitlines():
+        m = re.match(r"^\s*={2,4}\s*([^=]+?)\s*={2,4}\s*$", line)
+        if m:
+            body = "\n".join(cur_lines).strip()
+            if body:
+                sections.append((cur_title, body))
+            cur_title = m.group(1).strip().lower()
+            cur_lines = []
+        else:
+            cur_lines.append(line)
+    body = "\n".join(cur_lines).strip()
+    if body:
+        sections.append((cur_title, body))
+    return sections
+
+
+def _is_dry_bio_sentence(sentence: str) -> bool:
+    low = sentence.lower()
+    return any(re.search(pat, low) for pat in DRY_ENCYCLOPEDIC_PATTERNS)
+
+
+def _score_sentence(sentence: str, section_priority: int) -> int:
+    low = sentence.lower()
+    score = section_priority * 10
+    for hook in STORY_HOOK_KEYWORDS:
+        if hook in low:
+            score += 6
+    if _is_dry_bio_sentence(sentence):
+        score -= 12
+    if 70 <= len(sentence) <= 190:
+        score += 3
+    return score
+
+
+def extract_story_facts(article_text: str, max_facts: int = 12) -> list[str]:
+    if not article_text or not is_music_article(article_text):
+        return []
+
+    sections = _split_sections(article_text)
+    candidates: list[tuple[int, str]] = []
+    seen_norm: set[str] = set()
+
+    for sec_title, sec_body in sections:
+        if any(skip in sec_title for skip in ("примечания", "ссылки", "литература", "дискография", "состав", "см. также", "награды и номинации")):
+            continue
+        is_priority = any(k in sec_title for k in PRIORITY_SECTION_KEYWORDS)
+        sec_prio = 2 if is_priority else (0 if sec_title == "intro" else 1)
+
+        cleaned_body = clean_wiki_for_tts(sec_body)
+        if not cleaned_body:
+            continue
+        raw_sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", cleaned_body) if s.strip()]
+        if sec_title == "intro" and len(raw_sentences) > 1 and _is_dry_bio_sentence(raw_sentences[0]):
+            raw_sentences = raw_sentences[1:]
+
+        idx = 0
+        while idx < len(raw_sentences):
+            sent = raw_sentences[idx]
+            if len(sent) < MIN_FACT_LEN and idx + 1 < len(raw_sentences):
+                merged = f"{sent} {raw_sentences[idx + 1]}"
+                if MIN_FACT_LEN <= len(merged) <= MAX_FACT_LEN:
+                    sent = merged
+                    idx += 1
+            idx += 1
+
+            if len(sent) < MIN_FACT_LEN or len(sent) > MAX_FACT_LEN:
+                continue
+            if not re.search(r"[а-яА-ЯёЁ]", sent):
+                continue
+            norm = sent.lower()
+            if norm in seen_norm:
+                continue
+            seen_norm.add(norm)
+            candidates.append((_score_sentence(sent, sec_prio), sent))
+
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return [text for _, text in candidates[:max_facts]]
+
+
+def build_spotify_metadata_facts(track_info: dict[str, Any]) -> list[str]:
+    facts: list[str] = []
+    title = str(track_info.get("title") or "").strip()
+    artist = str(track_info.get("artist") or "").strip()
+    album = str(track_info.get("album") or "").strip()
+    year = str(track_info.get("release_year") or "").strip()
+    artists_list = _extract_all_artists(artist)
+
+    if album and year:
+        facts.append(f"трек «{title}» вышел в {year} году на альбоме «{album}»")
+    elif album:
+        facts.append(f"эта композиция входит в альбом «{album}»")
+    elif year:
+        facts.append(f"трек «{title}» увидел свет в {year} году")
+
+    if len(artists_list) >= 2:
+        co_artists = ", ".join(artists_list[1:3])
+        facts.append(f"это совместный фит {artists_list[0]} вместе с {co_artists}")
+
+    return facts
+
+
+def format_trivia_speech(
+    fact_text: str,
+    artist_name: str = "",
+    track_name: str = "",
+    source: str = "wikipedia",
+    user_gender: str = "male",
+    rng: random.Random | None = None,
+) -> str:
+    chooser = rng if rng is not None else random
+    end_a = "а" if str(user_gender or "male").strip().lower() == "female" else ""
+    artist = str(artist_name or "этот исполнитель").strip()
+    fact_clean = str(fact_text or "").strip()
+    if fact_clean and fact_clean[-1] in ".!?":
+        fact_no_dot = fact_clean[:-1]
+    else:
+        fact_no_dot = fact_clean
+    fact_lower_start = fact_clean[0].lower() + fact_clean[1:] if len(fact_clean) > 1 and not fact_clean[:2].isupper() else fact_clean
+
+    if source == "spotify":
+        templates = [
+            f"Кстати, {fact_no_dot} ✨",
+            f"Люблю этот вайб! Между прочим, {fact_no_dot} 🎧",
+            f"Из моих музыкальных заметок: {fact_no_dot}.",
+        ]
+        return chooser.choice(templates)
+
+    templates = [
+        f"О, раз уж заиграл {artist} — а ты знал{end_a}, что {fact_lower_start.rstrip('.!?')}?",
+        f"Обожаю этот трек! Кстати, факт в тему: {fact_clean} ✨",
+        f"Минутка музыкального кэша: {fact_clean}",
+        f"Тс-с, музыкальная байка про {artist}: {fact_clean} 🎧",
+    ]
+    return chooser.choice(templates)
+
+
+class MusicTriviaService:
+    def __init__(self, db_path: str | None = None, wiki_manager: WikipediaManager | None = None):
+        self.db_path = db_path or get_user_data_path("music_trivia.db")
+        self.wiki = wiki_manager if wiki_manager is not None else WikipediaManager(lang="ru")
+        self._lock = threading.RLock()
+        self._last_dj_ts = 0.0
+        self._tracked_key = ""
+        self._tracked_since = 0.0
+        self._dj_evaluated_for_key = ""
+        self._init_db()
+
+    def _connect(self) -> sqlite3.Connection:
+        os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
+        return sqlite3.connect(self.db_path, timeout=5.0)
+
+    def _init_db(self) -> None:
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS music_trivia_cache ("
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                    "entity_key TEXT NOT NULL, "
+                    "artist_name TEXT NOT NULL, "
+                    "track_name TEXT NOT NULL, "
+                    "fact_text TEXT NOT NULL, "
+                    "source TEXT NOT NULL, "
+                    "is_spoken INTEGER NOT NULL DEFAULT 0, "
+                    "fetched_at REAL NOT NULL"
+                    ")"
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_music_trivia_entity ON music_trivia_cache(entity_key, is_spoken)"
+                )
+
+    def _get_cached_rows(self, entity_key: str) -> list[dict[str, Any]]:
+        with self._lock:
+            with self._connect() as conn:
+                cur = conn.execute(
+                    "SELECT id, fact_text, source, is_spoken, fetched_at "
+                    "FROM music_trivia_cache WHERE entity_key = ?",
+                    (entity_key,),
+                )
+                return [
+                    {
+                        "id": row[0],
+                        "fact_text": row[1],
+                        "source": row[2],
+                        "is_spoken": int(row[3] or 0),
+                        "fetched_at": float(row[4] or 0.0),
+                    }
+                    for row in cur.fetchall()
+                ]
+
+    def _store_facts(
+        self,
+        entity_key: str,
+        artist_name: str,
+        track_name: str,
+        facts: list[str],
+        source: str,
+        now_ts: float | None = None,
+    ) -> None:
+        ts = float(now_ts if now_ts is not None else time.time())
+        with self._lock:
+            with self._connect() as conn:
+                existing = {
+                    row[0].strip().lower()
+                    for row in conn.execute(
+                        "SELECT fact_text FROM music_trivia_cache WHERE entity_key = ?",
+                        (entity_key,),
+                    ).fetchall()
+                }
+                for fact in facts:
+                    clean = str(fact or "").strip()
+                    if not clean or clean.lower() in existing:
+                        continue
+                    existing.add(clean.lower())
+                    conn.execute(
+                        "INSERT INTO music_trivia_cache "
+                        "(entity_key, artist_name, track_name, fact_text, source, is_spoken, fetched_at) "
+                        "VALUES (?, ?, ?, ?, ?, 0, ?)",
+                        (entity_key, artist_name, track_name, clean, source, ts),
+                    )
+                conn.execute(
+                    "UPDATE music_trivia_cache SET fetched_at = ? WHERE entity_key = ?",
+                    (ts, entity_key),
+                )
+
+    def _mark_spoken(self, row_id: int) -> None:
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute("UPDATE music_trivia_cache SET is_spoken = 1 WHERE id = ?", (int(row_id),))
+
+    def _fetch_wikipedia_facts_cascade(self, track_name: str, artist_name: str) -> tuple[str, list[str]]:
+        primary_artist = _extract_primary_artist(artist_name)
+        track = str(track_name or "").strip()
+
+        track_queries: list[str] = []
+        if track:
+            track_queries.append(f"{track} (песня)")
+            if primary_artist:
+                track_queries.append(f"{track} ({primary_artist})")
+
+        for q in track_queries:
+            res = self.wiki.fetch_article_full(q, timeout=2.5)
+            if not res:
+                continue
+            _, extract = res
+            facts = extract_story_facts(extract)
+            if facts:
+                return f"track:{_normalize_entity_part(primary_artist)}:{_normalize_entity_part(track)}", facts
+
+        artist_queries: list[str] = []
+        if primary_artist:
+            artist_queries.extend([
+                f"{primary_artist} (группа)",
+                f"{primary_artist} (музыкант)",
+                f"{primary_artist} (певец)",
+                f"{primary_artist} (певица)",
+                primary_artist,
+            ])
+
+        for q in artist_queries:
+            res = self.wiki.fetch_article_full(q, timeout=2.5)
+            if not res:
+                continue
+            _, extract = res
+            facts = extract_story_facts(extract)
+            if facts:
+                return f"artist:{_normalize_entity_part(primary_artist)}", facts
+
+        return "", []
+
+    def get_trivia_for_track(
+        self,
+        track_info: dict[str, Any],
+        is_direct: bool = False,
+        cfg: dict[str, Any] | None = None,
+        now_ts: float | None = None,
+    ) -> str | None:
+        if not isinstance(track_info, dict):
+            return None
+        title = str(track_info.get("title") or "").strip()
+        artist = str(track_info.get("artist") or "").strip()
+        if not title and not artist:
+            return None
+
+        primary_artist = _extract_primary_artist(artist)
+        now_val = float(now_ts if now_ts is not None else time.time())
+        conf = cfg if isinstance(cfg, dict) else load_config()
+        user_gender = str(conf.get("user_gender") or "male").strip().lower()
+
+        track_key = f"track:{_normalize_entity_part(primary_artist)}:{_normalize_entity_part(title)}"
+        artist_key = f"artist:{_normalize_entity_part(primary_artist)}" if primary_artist else track_key
+
+        all_cached: list[dict[str, Any]] = []
+        latest_fetch = 0.0
+        for key in (track_key, artist_key):
+            rows = self._get_cached_rows(key)
+            for row in rows:
+                latest_fetch = max(latest_fetch, row["fetched_at"])
+                all_cached.append(row)
+
+        unspoken = [r for r in all_cached if r["is_spoken"] == 0]
+        cache_fresh = bool(all_cached) and (now_val - latest_fetch) < CACHE_TTL_SEC
+
+        if not unspoken and not cache_fresh:
+            entity_key, wiki_facts = self._fetch_wikipedia_facts_cascade(title, artist)
+            if wiki_facts and entity_key:
+                self._store_facts(entity_key, primary_artist or artist, title, wiki_facts, "wikipedia", now_ts=now_val)
+                all_cached = self._get_cached_rows(entity_key)
+                unspoken = [r for r in all_cached if r["is_spoken"] == 0]
+            else:
+                meta_facts = build_spotify_metadata_facts(track_info)
+                if meta_facts:
+                    self._store_facts(track_key, primary_artist or artist, title, meta_facts, "spotify", now_ts=now_val)
+                    all_cached = self._get_cached_rows(track_key)
+                    unspoken = [r for r in all_cached if r["is_spoken"] == 0]
+
+        if unspoken:
+            picked = random.choice(unspoken)
+            self._mark_spoken(picked["id"])
+            return format_trivia_speech(
+                picked["fact_text"],
+                artist_name=primary_artist or artist,
+                track_name=title,
+                source=picked["source"],
+                user_gender=user_gender,
+            )
+
+        if not is_direct:
+            return None
+
+        meta_facts = build_spotify_metadata_facts(track_info)
+        if meta_facts:
+            meta_line = format_trivia_speech(
+                meta_facts[0],
+                artist_name=primary_artist or artist,
+                track_name=title,
+                source="spotify",
+                user_gender=user_gender,
+            )
+            return f"Все главные байки про {primary_artist or artist} я тебе уже рассказывала! {meta_line}"
+
+        who = primary_artist or artist or f"«{title}»"
+        return f"Кажется, все самые интересные истории про {who} я тебе уже рассказала — не хочу повторяться 😉"
+
+    def evaluate_dj_trigger(
+        self,
+        track_info: dict[str, Any] | None,
+        now_mono: float | None = None,
+        is_game_mode: bool = False,
+        is_muted: bool = False,
+        is_busy: bool = False,
+        rand_val: float | None = None,
+    ) -> bool:
+        now_m = float(now_mono if now_mono is not None else time.monotonic())
+        if not track_info or not track_info.get("is_playing") or not track_info.get("title"):
+            self._tracked_key = ""
+            self._tracked_since = 0.0
+            return False
+
+        t_key = f"{_normalize_entity_part(track_info.get('artist', ''))}::{_normalize_entity_part(track_info.get('title', ''))}"
+        if t_key != self._tracked_key:
+            self._tracked_key = t_key
+            self._tracked_since = now_m
+            return False
+
+        if self._dj_evaluated_for_key == t_key:
+            return False
+
+        if (now_m - self._tracked_since) < MIN_TRACK_STABLE_SEC:
+            return False
+
+        if is_game_mode or is_muted or is_busy:
+            return False
+
+        if self._last_dj_ts > 0.0 and (now_m - self._last_dj_ts) < DJ_COOLDOWN_SEC:
+            self._dj_evaluated_for_key = t_key
+            return False
+
+        self._dj_evaluated_for_key = t_key
+        roll = float(rand_val if rand_val is not None else random.random())
+        if roll < DJ_TRIGGER_PROBABILITY:
+            self._last_dj_ts = now_m
+            return True
+        return False
+
+
+_trivia_instance: MusicTriviaService | None = None
+
+
+def get_music_trivia_service() -> MusicTriviaService:
+    global _trivia_instance
+    if _trivia_instance is None:
+        _trivia_instance = MusicTriviaService()
+    return _trivia_instance

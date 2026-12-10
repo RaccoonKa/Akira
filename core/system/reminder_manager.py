@@ -2,7 +2,7 @@ import os
 import json
 import uuid
 from datetime import datetime, timedelta
-from PyQt6.QtCore import QObject, QTimer, pyqtSignal, QUrl
+from PyQt6.QtCore import QMetaObject, QObject, QThread, QTimer, Qt, QUrl, pyqtSignal
 from PyQt6.QtMultimedia import QSoundEffect
 from core.logger import get_logger
 from core.utils.config import get_user_data_path, get_resource_path
@@ -241,11 +241,17 @@ class ReminderManager(QObject):
             self.state_changed.emit()
         return removed
 
+    def _stop_sound_safe(self):
+        if QThread.currentThread() == self.sound_effect.thread():
+            self.sound_effect.stop()
+        else:
+            QMetaObject.invokeMethod(self.sound_effect, "stop", Qt.ConnectionType.QueuedConnection)
+
     def stop_ringing(self) -> bool:
         if not self.is_ringing and not self.pending_reminder:
             return False
 
-        self.sound_effect.stop()
+        self._stop_sound_safe()
         self.is_ringing = False
         self.active_task = None
         self.pending_reminder = None
@@ -262,7 +268,7 @@ class ReminderManager(QObject):
         if not self.is_ringing or not self.active_task:
             return False
 
-        self.sound_effect.stop()
+        self._stop_sound_safe()
         self.is_ringing = False
 
         if self._is_ducked_by_sound:

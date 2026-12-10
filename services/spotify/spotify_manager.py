@@ -210,7 +210,12 @@ class SpotifyManager:
                 return False
             token = auth_manager.get_access_token()
             if token:
-                self.sp = spotipy.Spotify(auth_manager=auth_manager, requests_timeout=6)
+                self.sp = spotipy.Spotify(
+                    auth_manager=auth_manager,
+                    requests_timeout=4,
+                    retries=0,
+                    status_retries=0,
+                )
                 return True
             return False
         except Exception as e:
@@ -507,55 +512,222 @@ class SpotifyManager:
             return
         raise RuntimeError("Spotify открылся, но не удалось запустить воспроизведение на локальном устройстве.")
 
+    @staticmethod
+    def _extract_track_id_from_mpris(raw_trackid: str) -> str:
+        val = str(raw_trackid or "").strip()
+        if not val:
+            return ""
+        m = re.search(r"(?:spotify:track:|/track/)([A-Za-z0-9]{10,})", val)
+        return m.group(1) if m else ""
+
+    @staticmethod
+    def _parse_dbus_mpris_properties(raw_out: str) -> dict | None:
+        if not raw_out:
+            return None
+        status_m = re.search(r'string\s+"PlaybackStatus"\s+variant\s+string\s+"([^"]+)"', raw_out)
+        status_txt = (status_m.group(1) if status_m else "").strip().lower()
+
+        title_m = re.search(r'string\s+"xesam:title"\s+variant\s+string\s+"([^"]*)"', raw_out)
+        title = (title_m.group(1) if title_m else "").strip()
+        if not title:
+            return None
+
+        artist = ""
+        art_block = re.search(r'string\s+"xesam:artist"\s+variant\s+array\s*\[(.*?)\]', raw_out, re.DOTALL)
+        if art_block:
+            artists = re.findall(r'string\s+"([^"]+)"', art_block.group(1))
+            artist = ", ".join(a.strip() for a in artists if a.strip())
+
+        album_m = re.search(r'string\s+"xesam:album"\s+variant\s+string\s+"([^"]*)"', raw_out)
+        album = (album_m.group(1) if album_m else "").strip()
+
+        tid_m = re.search(r'string\s+"mpris:trackid"\s+variant\s+(?:object\s+path|string)\s+"([^"]+)"', raw_out)
+        raw_tid = (tid_m.group(1) if tid_m else "").strip()
+        track_id = SpotifyManager._extract_track_id_from_mpris(raw_tid)
+
+        len_m = re.search(r'string\s+"mpris:length"\s+variant\s+(?:u?int64)\s+(\d+)', raw_out)
+        duration_ms = int(int(len_m.group(1)) / 1000) if len_m else 0
+
+        pos_m = re.search(r'string\s+"Position"\s+variant\s+int64\s+(-?\d+)', raw_out)
+        progress_ms = max(0, int(int(pos_m.group(1)) / 1000)) if pos_m else 0
+
+        year_m = re.search(r'string\s+"xesam:contentCreated"\s+variant\s+string\s+"(\d{4})', raw_out)
+        release_year = year_m.group(1) if year_m else ""
+
+        return {
+            "title": title,
+            "artist": artist,
+            "album": album,
+            "release_year": release_year,
+            "track_id": track_id,
+            "mpris_trackid": raw_tid,
+            "is_playing": status_txt == "playing",
+            "progress_ms": progress_ms,
+            "duration_ms": duration_ms,
+            "device": "Локальный Spotify",
+            "source": "mpris",
+        }
+
     def _local_now_playing(self) -> dict | None:
         if sys.platform != "win32":
             playerctl = shutil.which("playerctl")
-            if not playerctl:
-                return None
+            if playerctl:
+                try:
+                    status_res = subprocess.run(
+                        [playerctl, "-p", "spotify", "status"],
+                        capture_output=True,
+                        text=True,
+                        timeout=2.0,
+                    )
+                    if status_res.returncode == 0:
+                        status_txt = (status_res.stdout or "").strip().lower()
+                        meta_res = subprocess.run(
+                            [
+                                playerctl,
+                                "-p",
+                                "spotify",
+                                "metadata",
+                                "--format",
+                                "{{title}}|||{{artist}}|||{{album}}|||{{mpris:trackid}}|||{{mpris:length}}",
+                            ],
+                            capture_output=True,
+                            text=True,
+                            timeout=2.0,
+                        )
+                        if meta_res.returncode == 0:
+                            parts = (meta_res.stdout or "").strip().split("|||")
+                            title = parts[0].strip() if len(parts) > 0 else ""
+                            artist = parts[1].strip() if len(parts) > 1 else ""
+                            album = parts[2].strip() if len(parts) > 2 else ""
+                            raw_tid = parts[3].strip() if len(parts) > 3 else ""
+                            raw_len = parts[4].strip() if len(parts) > 4 else ""
+                            duration_ms = int(int(raw_len) / 1000) if raw_len.isdigit() else 0
+                            progress_ms = 0
+                            try:
+                                pos_res = subprocess.run(
+                                    [playerctl, "-p", "spotify", "position"],
+                                    capture_output=True,
+                                    text=True,
+                                    timeout=1.5,
+                                )
+                                if pos_res.returncode == 0 and (pos_res.stdout or "").strip():
+                                    progress_ms = max(0, int(float(pos_res.stdout.strip()) * 1000))
+                            except Exception as pos_exc:
+                                logger.debug("playerctl position probe failed: %s", pos_exc)
+                            if title:
+                                return {
+                                    "title": title,
+                                    "artist": artist,
+                                    "album": album,
+                                    "release_year": "",
+                                    "track_id": self._extract_track_id_from_mpris(raw_tid),
+                                    "mpris_trackid": raw_tid,
+                                    "is_playing": status_txt == "playing",
+                                    "progress_ms": progress_ms,
+                                    "duration_ms": duration_ms,
+                                    "device": "Локальный Spotify",
+                                    "source": "mpris",
+                                }
+                except Exception as e:
+                    logger.debug("MPRIS playerctl now playing probe failed: %s", e)
+
+            dbus_send = shutil.which("dbus-send")
+            if dbus_send:
+                try:
+                    res = subprocess.run(
+                        [
+                            dbus_send,
+                            "--print-reply",
+                            "--dest=org.mpris.MediaPlayer2.spotify",
+                            "/org/mpris/MediaPlayer2",
+                            "org.freedesktop.DBus.Properties.GetAll",
+                            "string:org.mpris.MediaPlayer2.Player",
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=2.0,
+                    )
+                    if res.returncode == 0:
+                        parsed = self._parse_dbus_mpris_properties(res.stdout or "")
+                        if parsed:
+                            return parsed
+                except Exception as e:
+                    logger.debug("MPRIS dbus-send now playing probe failed: %s", e)
+        return None
+
+    def _local_seek(self, position_ms: int | None = None, delta_ms: int | None = None) -> tuple[bool, int]:
+        if sys.platform == "win32":
+            return False, 0
+        info = self._local_now_playing() or {}
+        cur_ms = int(info.get("progress_ms") or 0)
+        dur_ms = int(info.get("duration_ms") or 0)
+        if delta_ms is not None:
+            target_ms = max(0, cur_ms + int(delta_ms))
+            effective_delta_ms = int(delta_ms)
+        elif position_ms is not None:
+            target_ms = max(0, int(position_ms))
+            effective_delta_ms = target_ms - cur_ms
+        else:
+            return False, 0
+        if dur_ms > 0:
+            target_ms = min(target_ms, max(0, dur_ms - 1000))
+
+        playerctl = shutil.which("playerctl")
+        if playerctl:
             try:
-                status_res = subprocess.run(
-                    [playerctl, "-p", "spotify", "status"],
+                if delta_ms is not None:
+                    sec = abs(int(delta_ms)) / 1000.0
+                    sign = "+" if int(delta_ms) >= 0 else "-"
+                    arg = f"{sec:.1f}{sign}"
+                else:
+                    arg = f"{target_ms / 1000.0:.1f}"
+                res = subprocess.run(
+                    [playerctl, "-p", "spotify", "position", arg],
                     capture_output=True,
-                    text=True,
                     timeout=2.0,
                 )
-                if status_res.returncode != 0:
-                    return None
-                status_txt = (status_res.stdout or "").strip().lower()
-                meta_res = subprocess.run(
+                if res.returncode == 0:
+                    return True, target_ms
+            except Exception as e:
+                logger.debug("playerctl spotify seek failed: %s", e)
+
+        dbus_send = shutil.which("dbus-send")
+        if dbus_send:
+            try:
+                raw_tid = str(info.get("mpris_trackid") or "").strip()
+                if position_ms is not None and raw_tid.startswith("/"):
+                    res = subprocess.run(
+                        [
+                            dbus_send,
+                            "--print-reply",
+                            "--dest=org.mpris.MediaPlayer2.spotify",
+                            "/org/mpris/MediaPlayer2",
+                            "org.mpris.MediaPlayer2.Player.SetPosition",
+                            f"objpath:{raw_tid}",
+                            f"int64:{int(target_ms) * 1000}",
+                        ],
+                        capture_output=True,
+                        timeout=2.0,
+                    )
+                    if res.returncode == 0:
+                        return True, target_ms
+                res = subprocess.run(
                     [
-                        playerctl,
-                        "-p",
-                        "spotify",
-                        "metadata",
-                        "--format",
-                        "{{title}}|||{{artist}}|||{{album}}",
+                        dbus_send,
+                        "--print-reply",
+                        "--dest=org.mpris.MediaPlayer2.spotify",
+                        "/org/mpris/MediaPlayer2",
+                        "org.mpris.MediaPlayer2.Player.Seek",
+                        f"int64:{int(effective_delta_ms) * 1000}",
                     ],
                     capture_output=True,
-                    text=True,
                     timeout=2.0,
                 )
-                if meta_res.returncode != 0:
-                    return None
-                parts = (meta_res.stdout or "").strip().split("|||")
-                title = parts[0].strip() if len(parts) > 0 else ""
-                artist = parts[1].strip() if len(parts) > 1 else ""
-                album = parts[2].strip() if len(parts) > 2 else ""
-                if not title:
-                    return None
-                return {
-                    "title": title,
-                    "artist": artist,
-                    "album": album,
-                    "is_playing": status_txt == "playing",
-                    "progress_ms": 0,
-                    "duration_ms": 0,
-                    "device": "Локальный Spotify",
-                    "source": "mpris",
-                }
+                if res.returncode == 0:
+                    return True, target_ms
             except Exception as e:
-                logger.debug("MPRIS now playing probe failed: %s", e)
-        return None
+                logger.debug("dbus-send spotify seek failed: %s", e)
+        return False, 0
 
     def _ensure_ready(self, require_device: bool = True, launch_if_missing: bool = True) -> tuple[bool, str]:
         if not self._load_client_id():
@@ -963,12 +1135,17 @@ class SpotifyManager:
                 item = pb.get("item") if isinstance(pb, dict) else None
                 if item and isinstance(item, dict):
                     artists = ", ".join(a.get("name", "") for a in (item.get("artists") or []) if a.get("name"))
-                    album = str((item.get("album") or {}).get("name") or "").strip()
+                    album_obj = item.get("album") or {}
+                    album = str(album_obj.get("name") or "").strip()
+                    release_date = str(album_obj.get("release_date") or "").strip()
+                    release_year = release_date[:4] if len(release_date) >= 4 and release_date[:4].isdigit() else ""
                     device = str((pb.get("device") or {}).get("name") or "").strip()
                     return {
                         "title": str(item.get("name") or "").strip(),
                         "artist": artists,
                         "album": album,
+                        "release_year": release_year,
+                        "track_id": str(item.get("id") or "").strip(),
                         "is_playing": bool(pb.get("is_playing")),
                         "progress_ms": int(pb.get("progress_ms") or 0),
                         "duration_ms": int(item.get("duration_ms") or 0),
@@ -1047,16 +1224,40 @@ class SpotifyManager:
         self._local_media_control("previous")
         return ""
 
+    def _resolve_current_track_id_and_name(self) -> tuple[str, str]:
+        try:
+            current = self.sp.current_user_playing_track()
+            if current and current.get("item") and current["item"].get("id"):
+                return str(current["item"]["id"]), str(current["item"].get("name") or "трек")
+        except Exception as e:
+            logger.debug("Spotify current_user_playing_track failed: %s", e)
+
+        local = self._local_now_playing()
+        if local and local.get("title"):
+            tid = str(local.get("track_id") or "").strip()
+            title = str(local.get("title") or "трек").strip()
+            artist = str(local.get("artist") or "").strip()
+            if tid:
+                return tid, title
+            try:
+                q = f"{title} {artist}".strip()
+                res = self.sp.search(q=q, limit=1, type="track") or {}
+                items = res.get("tracks", {}).get("items") or []
+                if items and isinstance(items[0], dict) and items[0].get("id"):
+                    return str(items[0]["id"]), str(items[0].get("name") or title)
+            except Exception as se:
+                logger.debug("Spotify fallback track_id search failed: %s", se)
+        return "", ""
+
     def like_current(self) -> tuple[bool, str]:
         ok, err = self._ensure_ready(require_device=False)
         if not ok:
             return False, err
         try:
-            current = self.sp.current_user_playing_track()
-            if current and current.get("item") and current["item"].get("id"):
-                track_id = current["item"]["id"]
+            track_id, track_name = self._resolve_current_track_id_and_name()
+            if track_id:
                 self.sp.current_user_saved_tracks_add([track_id])
-                return True, f"Добавила «{current['item'].get('name', 'трек')}» в любимые Spotify."
+                return True, f"Добавила «{track_name}» в любимые Spotify."
             return False, "Сейчас в Spotify ничего не играет, чтобы поставить лайк."
         except Exception as e:
             logger.error("[Spotify Like Error]: %s", e)
@@ -1067,11 +1268,10 @@ class SpotifyManager:
         if not ok:
             return False, err
         try:
-            current = self.sp.current_user_playing_track()
-            if current and current.get("item") and current["item"].get("id"):
-                track_id = current["item"]["id"]
+            track_id, track_name = self._resolve_current_track_id_and_name()
+            if track_id:
                 self.sp.current_user_saved_tracks_delete([track_id])
-                return True, f"Убрала «{current['item'].get('name', 'трек')}» из любимых Spotify."
+                return True, f"Убрала «{track_name}» из любимых Spotify."
             return False, "Сейчас в Spotify ничего не играет."
         except Exception as e:
             logger.error("[Spotify Unlike Error]: %s", e)
@@ -1106,27 +1306,31 @@ class SpotifyManager:
             return self._format_api_error(e)
 
     def seek_position(self, position_ms: int | None = None, delta_ms: int | None = None) -> str:
+        if position_ms is None and delta_ms is None:
+            return "Укажи, куда перемотать трек."
+
         ok, err = self._ensure_ready(require_device=True, launch_if_missing=False)
-        if not ok:
-            return err
-        try:
-            pb = self.sp.current_playback() or {}
-            duration_ms = int(((pb.get("item") or {}).get("duration_ms")) or 0)
-            current_ms = int(pb.get("progress_ms") or 0)
-            if delta_ms is not None:
-                target_ms = current_ms + int(delta_ms)
-            elif position_ms is not None:
-                target_ms = int(position_ms)
-            else:
-                return "Укажи, куда перемотать трек."
-            target_ms = max(0, target_ms)
-            if duration_ms > 0:
-                target_ms = min(target_ms, max(0, duration_ms - 1000))
-            self.sp.seek_track(target_ms, device_id=self.device_id)
-            return f"Перемотала трек на {_format_ms(target_ms)}."
-        except Exception as e:
-            logger.error("[Spotify Seek Error]: %s", e)
-            return self._format_api_error(e)
+        if ok and self.device_id:
+            try:
+                pb = self.sp.current_playback() or {}
+                duration_ms = int(((pb.get("item") or {}).get("duration_ms")) or 0)
+                current_ms = int(pb.get("progress_ms") or 0)
+                if delta_ms is not None:
+                    target_ms = current_ms + int(delta_ms)
+                else:
+                    target_ms = int(position_ms)
+                target_ms = max(0, target_ms)
+                if duration_ms > 0:
+                    target_ms = min(target_ms, max(0, duration_ms - 1000))
+                self.sp.seek_track(target_ms, device_id=self.device_id)
+                return f"Перемотала трек на {_format_ms(target_ms)}."
+            except Exception as e:
+                logger.info("Spotify API seek_track failed (%s), trying local MPRIS seek.", e)
+
+        local_ok, local_target_ms = self._local_seek(position_ms=position_ms, delta_ms=delta_ms)
+        if local_ok:
+            return f"Перемотала трек на {_format_ms(local_target_ms)}."
+        return err if not ok else "Не удалось перемотать трек в Spotify."
 
     def set_volume(self, volume_percent: int) -> str:
         ok, err = self._ensure_ready(require_device=True, launch_if_missing=False)

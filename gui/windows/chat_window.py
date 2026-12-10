@@ -256,6 +256,7 @@ class MainWindow(QWidget):
     _budget_alert_requested = pyqtSignal(str)
     _cross_device_greeting_ready = pyqtSignal(str, str)
     _cross_device_greeting_fallback = pyqtSignal()
+    _music_trivia_ready = pyqtSignal(str)
 
     def __init__(self, config, tray_ipc_controller=None):
         super().__init__()
@@ -273,6 +274,12 @@ class MainWindow(QWidget):
         self._initial_greeting_handled = False
         self._cross_device_greeting_ready.connect(self._on_cross_device_greeting_ready)
         self._cross_device_greeting_fallback.connect(self._on_cross_device_greeting_fallback)
+        self._music_trivia_ready.connect(self._on_music_trivia_ready)
+        self._music_dj_inflight = False
+        self.music_dj_timer = QTimer(self)
+        self.music_dj_timer.setInterval(5000)
+        self.music_dj_timer.timeout.connect(self._poll_music_dj)
+        self.music_dj_timer.start()
         self.command_parser = CommandParser()
 
         mgr = self.command_parser.reminder_manager
@@ -2229,6 +2236,8 @@ class MainWindow(QWidget):
             self.ny_check_timer.stop()
         if hasattr(self, 'ambient_timer') and self.ambient_timer and self.ambient_timer.isActive():
             self.ambient_timer.stop()
+        if hasattr(self, 'music_dj_timer') and self.music_dj_timer and self.music_dj_timer.isActive():
+            self.music_dj_timer.stop()
         if hasattr(self, '_ny_song_fade_timer') and self._ny_song_fade_timer and self._ny_song_fade_timer.isActive():
             self._ny_song_fade_timer.stop()
         self.stop_new_year_song(fade_sec=0.0)
@@ -2576,6 +2585,65 @@ class MainWindow(QWidget):
         if getattr(self, "_startup_greeting_deferred", False) and not getattr(self, "_initial_greeting_handled", False):
             self._startup_greeting_deferred = False
             self.play_initial_greeting()
+
+    def _is_user_actively_chatting(self) -> bool:
+        if hasattr(self, "input_field") and self.input_field is not None:
+            if self.input_field.hasFocus() and self.input_field.text().strip():
+                return True
+        if hasattr(self, "tts_thread") and self.tts_thread is not None and self.tts_thread.isRunning():
+            return True
+        if hasattr(self, "text_worker") and self.text_worker is not None and self.text_worker.isRunning():
+            return True
+        if hasattr(self, "voice_worker") and self.voice_worker is not None and self.voice_worker.isRunning():
+            return True
+        return False
+
+    def _poll_music_dj(self):
+        if getattr(self, "_is_shutting_down", False) or getattr(self, "_music_dj_inflight", False):
+            return
+        if not getattr(self, "ui_revealed", False):
+            return
+        is_game = bool(getattr(self, "is_game_mode", False))
+        is_muted = bool(getattr(self, "is_muted", False))
+        is_busy = self._is_user_actively_chatting()
+        if is_game or is_muted or is_busy:
+            return
+        self._music_dj_inflight = True
+
+        def _bg_dj():
+            try:
+                from core.system.actions import spotify_manager
+                from services.music_trivia import get_music_trivia_service
+                info = spotify_manager.get_currently_playing()
+                svc = get_music_trivia_service()
+                if svc.evaluate_dj_trigger(
+                    info,
+                    is_game_mode=is_game,
+                    is_muted=is_muted,
+                    is_busy=is_busy,
+                ):
+                    reply = svc.get_trivia_for_track(info, is_direct=False, cfg=load_config())
+                    if reply:
+                        self._music_trivia_ready.emit(reply)
+            except Exception as exc:
+                logger.debug("Music DJ background poll skipped: %s", exc)
+            finally:
+                self._music_dj_inflight = False
+
+        threading.Thread(target=_bg_dj, daemon=True).start()
+
+    def _on_music_trivia_ready(self, reply_text: str):
+        if getattr(self, "_is_shutting_down", False) or not reply_text:
+            return
+        if getattr(self, "is_game_mode", False) or getattr(self, "is_muted", False) or self._is_user_actively_chatting():
+            return
+        if hasattr(self, "chat_history") and hasattr(self.chat_history, "add_akira_message"):
+            self.chat_history.add_akira_message(reply_text, emotion="happy")
+        elif hasattr(self, "chat_history"):
+            self.chat_history.append(f"Акира: {reply_text}")
+        from audio.tts import is_night_whisper_hours
+        use_whisper = is_night_whisper_hours() or bool(self.config.get("is_whisper_mode", False))
+        self.speak_reply(reply_text, is_whisper=use_whisper)
 
     def _is_holiday_song_active(self) -> bool:
         return bool(getattr(self, "_ny_song_playing", False))
@@ -3218,6 +3286,8 @@ class MainWindow(QWidget):
             self.ny_check_timer.stop()
         if hasattr(self, 'ambient_timer') and self.ambient_timer and self.ambient_timer.isActive():
             self.ambient_timer.stop()
+        if hasattr(self, 'music_dj_timer') and self.music_dj_timer and self.music_dj_timer.isActive():
+            self.music_dj_timer.stop()
         if hasattr(self, '_ny_song_fade_timer') and self._ny_song_fade_timer and self._ny_song_fade_timer.isActive():
             self._ny_song_fade_timer.stop()
         self.stop_new_year_song(fade_sec=0.0)

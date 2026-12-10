@@ -217,7 +217,7 @@ class TestStage15SpotifyUpgrade(unittest.TestCase):
         self.assertEqual(parser._check_rules("громкость спотифая 40"), "spotify_volume")
         self.assertEqual(parser._check_rules("какие устройства в спотифае доступны"), "spotify_devices")
         self.assertEqual(parser._check_rules("переключи музыку на телефон"), "spotify_devices")
-        self.assertEqual(parser._check_rules("расскажи про этот трек"), "chat")
+        self.assertEqual(parser._check_rules("расскажи про этот трек"), "spotify_music_trivia")
 
         class _FakeLLM:
             def ask(self, prompt, **_kw):

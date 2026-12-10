@@ -23,6 +23,9 @@ if not getattr(inspect.getsource, "_is_safe", False):
 import os
 import sys
 
+if sys.platform.startswith("linux"):
+    os.environ.setdefault("QT_NO_GLIB", "1")
+
 # Гарантируем корректное определение автономного / скомпилированного режима (Nuitka, PyInstaller и др.)
 if getattr(sys, "frozen", False) or "__compiled__" in globals() or (
     sys.executable and not os.path.basename(sys.executable).lower().startswith("python")
