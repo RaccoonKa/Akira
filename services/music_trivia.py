@@ -399,7 +399,7 @@ def format_trivia_speech(
         f"О, раз уж играет {artist} — а ты знал{end_a}, что {fact_lower_start.rstrip('.!?')}?",
         f"Обожаю этот трек! Кстати, факт в тему: {fact_clean} ✨",
         f"Минутка музыкального кэша: {fact_clean}",
-        f"Тс-с, музыкальная байка про {artist}: {fact_clean} 🎧",
+        f"Секретная музыкальная байка про {artist}: {fact_clean} 🎧",
     ]
     return chooser.choice(templates)
 

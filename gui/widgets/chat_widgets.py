@@ -9,7 +9,6 @@ from PyQt6.QtCore import (
     QEasingCurve,
     QEvent,
     QPointF,
-    QPropertyAnimation,
     QRect,
     QRectF,
     QSize,
@@ -44,6 +43,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 from core.logger import get_logger
+from gui.controllers.focus_animator import FocusSnapshotMixin, FocusWindowAnimator
 from core.utils.config import get_api_key, load_config, save_config
 from core.utils.text_cleaner import clean_chat_display_text
 from gui.ui_helpers import open_file_dialog
@@ -2099,64 +2099,63 @@ class BackgroundFrame(QFrame):
         painter.drawRoundedRect(QRectF(vr_x + 0.5, 0.5, max(1.0, vr_w - 1.0), vr_h - 1.0), 16, 16)
 
 
-class CollapsibleToolbarGroup(QWidget):
+class CollapsibleToolbarGroup(QWidget, FocusSnapshotMixin):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._collapsed = False
-        self._anim = QPropertyAnimation(self, b"maximumWidth", self)
-        self._anim.setDuration(220)
-        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._anim.finished.connect(self._on_anim_finished)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAutoFillBackground(False)
+        self._init_focus_snapshot()
         self._layout = QHBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(3)
         self._buttons = []
+        self._focus_animator = FocusWindowAnimator(
+            self,
+            blur_target=self,
+            open_duration_ms=280,
+            close_duration_ms=220,
+            max_blur_radius=10.0,
+            y_offset_px=0,
+            use_opacity_effect=False,
+            opacity_property=b"transitionOpacity",
+            open_easing=QEasingCurve.Type.InOutCubic,
+            close_easing=QEasingCurve.Type.InCubic,
+            parent=self,
+        )
 
     def add_button(self, btn):
         self._buttons.append(btn)
         self._layout.addWidget(btn)
 
-    def _target_expanded_width(self) -> int:
-        if not self._buttons:
-            return 0
-        spacing = self._layout.spacing()
-        total = 0
-        for idx, btn in enumerate(self._buttons):
-            w = btn.width() if btn.width() > 0 else btn.sizeHint().width()
-            total += max(24, w)
-            if idx > 0:
-                total += spacing
-        return total
+    def paintEvent(self, event):
+        if self._paint_focus_snapshot():
+            return
+        super().paintEvent(event)
 
-    def _on_anim_finished(self):
-        if self._collapsed:
-            self.setMaximumWidth(0)
-            self.hide()
-        else:
-            self.setMaximumWidth(16777215)
+    def _finish_collapse(self):
+        self.end_focus_transition()
+        self.hide()
 
     def set_collapsed(self, collapsed: bool, animate: bool = True):
         self._collapsed = bool(collapsed)
-        self._anim.stop()
-        target_w = self._target_expanded_width()
         if not animate:
+            self._focus_animator.stop_active()
+            self._focus_animator.clear_effects()
+            self.end_focus_transition()
             if self._collapsed:
-                self.setMaximumWidth(0)
                 self.hide()
             else:
-                self.setMaximumWidth(16777215)
                 self.show()
             return
         if self._collapsed:
-            start_w = self.width() if self.isVisible() and self.width() > 0 else target_w
-            self.setMaximumWidth(start_w)
-            self._anim.setStartValue(start_w)
-            self._anim.setEndValue(0)
-            self._anim.start()
+            if not self.isVisible():
+                return
+            self._focus_animator.animate_close(on_finished=self._finish_collapse)
         else:
             self.show()
-            start_w = self.maximumWidth() if self.maximumWidth() < target_w else 0
-            self.setMaximumWidth(start_w)
-            self._anim.setStartValue(start_w)
-            self._anim.setEndValue(target_w)
-            self._anim.start()
+            self._layout.activate()
+            parent_w = self.parentWidget()
+            if parent_w is not None and parent_w.layout() is not None:
+                parent_w.layout().activate()
+            self._focus_animator.animate_open(on_finished=self.end_focus_transition)
