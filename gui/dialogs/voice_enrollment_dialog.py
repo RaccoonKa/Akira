@@ -1,7 +1,6 @@
-import json
+import re
 import numpy as np
 import sounddevice as sd
-import vosk
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QFrame, QProgressBar, QApplication
@@ -11,8 +10,9 @@ from PyQt6.QtGui import (
     QPainter, QPen, QColor, QPainterPath, QFont, QGuiApplication
 )
 from core.logger import get_logger
-from core.utils.config import get_resource_path, load_config
+from core.utils.config import load_config
 from gui.styles import get_main_style
+from services.gigaam_stt import get_gigaam_recognizer
 
 logger = get_logger("voice_enrollment")
 
@@ -81,20 +81,12 @@ class QuickNameRecognizerThread(QThread):
 
             boosted_bytes = _boost_audio_bytes(audio.tobytes())
 
-            model_path = get_resource_path("optimized_models", "model_vosk")
-            vosk.SetLogLevel(-1)
-            model = vosk.Model(model_path)
-            rec = vosk.KaldiRecognizer(model, self.samplerate)
-
-            if rec.AcceptWaveform(boosted_bytes):
-                res = json.loads(rec.Result())
-            else:
-                res = json.loads(rec.FinalResult())
-
-            text = res.get("text", "").strip()
+            recognizer = get_gigaam_recognizer()
+            text = recognizer.transcribe(boosted_bytes).strip()
             if text:
-                words = text.split()
-                clean_name = words[-1].title()
+                words = [re.sub(r"[^\w\-]", "", w) for w in text.split()]
+                words = [w for w in words if w]
+                clean_name = words[-1].title() if words else ""
                 self.name_recognized.emit(clean_name)
             else:
                 self.name_recognized.emit("")

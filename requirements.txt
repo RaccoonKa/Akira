@@ -8,7 +8,7 @@ rich>=13.7.0
 # Нейросети, распознавание и синтез речи
 torch>=2.1.0
 torchaudio>=2.1.0
-vosk>=0.3.45
+onnxruntime>=1.17.0
 piper-tts>=1.2.0
 transformers==4.41.2
 optimum[onnxruntime]>=1.14.0

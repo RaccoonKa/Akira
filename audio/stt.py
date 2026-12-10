@@ -1,18 +1,16 @@
-import os
-import sys
-import re
-import json
 import queue
+import re
+import sys
 import threading
 import time
 import numpy as np
 import sounddevice as sd
-import vosk
 from PyQt6.QtCore import QThread, pyqtSignal
 from core.logger import generate_trace_id, get_logger, trace_context
-from core.nlp.speech.asr_corrector import ASRCorrector
-from core.utils.config import load_config, get_resource_path
 from core.system.actions import ym_manager
+from core.utils.config import get_resource_path, load_config
+from services.gigaam_stt import get_gigaam_recognizer
+from services.silero_vad import SileroVAD, VAD_CHUNK_SAMPLES
 
 logger = get_logger("stt")
 
@@ -34,15 +32,6 @@ except Exception as e:
     logger.debug("soundcard unavailable for STT microphone detection: %s", e)
     sc = None
 
-FAST_PASS_WORDS = {
-    "погода", "погоду", "погоде", "градус", "градусов", "температура", "прогноз",
-    "музыка", "музыку", "трек", "песня", "песню", "пауза", "стоп", "плей",
-    "включи", "выключи", "открой", "закрой", "запусти", "подруби", "вруби",
-    "громкость", "тише", "громче", "звук", "запрет", "обход", "компьютер",
-    "пк", "дискорд", "впн", "свет", "люстра", "яркость", "ютуб", "спотифай",
-    "расскажи", "умеешь", "делаешь", "дела", "привет", "кто", "что", "как", "зачем", "почему"
-}
-
 ALLOWED_PREFIXES = {
     "эй", "ну", "а", "слушай", "привет", "здравствуй", "хей", "так", "ок", "ладно"
 }
@@ -58,7 +47,8 @@ COMMAND_ROOTS = [
     "включ", "выключ", "открой", "закрой", "запуст", "постав", "сделай",
     "переключ", "выруб", "вруб", "прибав", "убав", "заблокируй", "залочь",
     "покажи", "смени", "найди", "заведи", "потуши", "зажги", "сыграй",
-    "перемотай", "напомни", "пауз", "стоп", "продолжи", "удали", "отмени", "сбрось"
+    "перемотай", "напомни", "пауз", "стоп", "продолжи", "удали", "отмени", "сбрось",
+    "сдвин", "подвин", "передвин", "отойд", "уйд", "перелет", "прочитай", "посмотр"
 ]
 
 SYSTEM_TARGETS = {
@@ -67,7 +57,8 @@ SYSTEM_TARGETS = {
     "громкость", "тише", "громче", "звук", "звука", "запрет", "обход", "компьютер",
     "пк", "комп", "дискорд", "впн", "vpn", "свет", "люстра", "люстру", "лампа", "лампу",
     "розетка", "розетку", "яркость", "ютуб", "спотифай", "таймер", "будильник",
-    "напоминание", "фильм", "сериал", "кино", "видео", "игра", "игры", "города", "данетки"
+    "напоминание", "фильм", "сериал", "кино", "видео", "игра", "игры", "города", "данетки",
+    "влево", "вправо", "вверх", "вниз", "центр", "середину", "угол", "монитор", "экран"
 }
 
 CHAT_WORDS = {
@@ -87,11 +78,6 @@ class STTThread(QThread):
     def __init__(self, model_path=None, parent=None):
         super().__init__(parent)
         self.followup_timeout = 3.5
-        if getattr(sys, 'frozen', False):
-            base_dir = os.path.dirname(sys.executable)
-        else:
-            base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
         self._running = True
         self._stop_event = threading.Event()
         self.is_paused = False
@@ -103,8 +89,9 @@ class STTThread(QThread):
         self.manual_trigger_flag = False
         self.is_speaking = False
         self.last_trace_id = ""
-        self.corrector = None
-        self.model_path = model_path if model_path else get_resource_path("optimized_models", "model_vosk")
+        self._custom_model_path = model_path
+        self.model_path = model_path if model_path else get_resource_path("optimized_models", "gigaam_v4")
+        self.vad_model_path = get_resource_path("optimized_models", "vad", "silero_vad.onnx")
 
         cfg = load_config()
         assistant_name = cfg.get("assistant_name", "акира").lower()
@@ -148,8 +135,8 @@ class STTThread(QThread):
             import math
             from scipy.signal import resample_poly
             common = math.gcd(int(src_rate), int(dst_rate))
-            up = int(dst_rate) // common
-            down = int(src_rate) // common
+            up = int(int(dst_rate) / common)
+            down = int(int(src_rate) / common)
             return resample_poly(samples, up, down).astype(np.float32)
         except Exception as e:
             logger.debug("scipy resample fallback to numpy interp: %s", e)
@@ -162,7 +149,7 @@ class STTThread(QThread):
         raw = np.frombuffer(indata, dtype=np.int16).astype(np.float32)
         stream_ch = getattr(self, "_stream_channels", 1)
         if stream_ch > 1 and len(raw) >= stream_ch:
-            usable = (len(raw) // stream_ch) * stream_ch
+            usable = int(len(raw) / stream_ch) * stream_ch
             audio_data = raw[:usable].reshape(-1, stream_ch).mean(axis=1)
         else:
             audio_data = raw
@@ -174,27 +161,18 @@ class STTThread(QThread):
             return
 
         audio_data = audio_data - np.mean(audio_data)
-
-        peak = np.max(np.abs(audio_data))
-
-        if peak > 10.0:
-            target_peak = 20000.0
-            gain = min(12.0, max(1.0, target_peak / max(peak, 1.0)))
-            boosted = np.clip(audio_data * gain, -32768, 32767).astype(np.int16)
-        else:
-            boosted = audio_data.astype(np.int16)
-
-        self.audio_queue.put(boosted.tobytes())
+        pcm16 = np.clip(audio_data, -32768.0, 32767.0).astype(np.int16)
+        self.audio_queue.put(pcm16.tobytes())
 
     def _is_wake_word(self, word: str) -> bool:
-        clean = re.sub(r'[^\w]', '', word.lower())
+        clean = re.sub(r"[^\w]", "", word.lower())
         if not clean:
             return False
         if clean in self.wake_words:
             return True
         if clean.startswith(("акир", "окир", "акыр")):
             return True
-        if clean in ["пакира", "макира", "окира", "покура", "кира", "киру", "киры", "киро", "аки"]:
+        if clean in ("пакира", "макира", "окира", "покура", "кира", "киру", "киры", "киро", "аки"):
             return True
         return False
 
@@ -207,11 +185,18 @@ class STTThread(QThread):
             return True, 0
 
         if len(words) > 1:
-            clean_first = re.sub(r'[^\w]', '', words[0])
+            clean_first = re.sub(r"[^\w]", "", words[0])
             if clean_first in ALLOWED_PREFIXES and self._is_wake_word(words[1]):
                 return True, 1
 
         return False, -1
+
+    @staticmethod
+    def _extract_command_after_wake(text: str, wake_idx: int) -> str:
+        words = text.split()
+        raw_command = " ".join(words[wake_idx + 1:]).strip()
+        raw_command = re.sub(r"^[\s,.:;!\-—–]+", "", raw_command).strip()
+        return raw_command
 
     def _is_likely_command(self, text: str) -> bool:
         words = text.lower().split()
@@ -221,7 +206,7 @@ class STTThread(QThread):
         if len(words) <= 7:
             return True
 
-        clean_words = [re.sub(r'[^\w]', '', w) for w in words]
+        clean_words = [re.sub(r"[^\w]", "", w) for w in words]
         word_set = set(clean_words)
 
         if word_set & QUERY_WORDS:
@@ -238,61 +223,58 @@ class STTThread(QThread):
     def trigger_manual_listen(self):
         self.manual_trigger_flag = True
 
-    def _smart_correct(self, raw_text: str) -> str:
-        clean = raw_text.strip().lower()
-        if not clean:
-            return ""
-
-        words = clean.split()
-        if len(words) <= 8:
-            logger.debug("[STT Фаст-пас]: Короткая фраза (%s сл.) -> без задержки", len(words))
-            return clean
-
-        word_set = set(re.findall(r'\w+', clean))
-        if word_set & FAST_PASS_WORDS:
-            logger.debug("[STT Фаст-пас]: Найдено триггер-слово -> без задержки")
-            return clean
-
-        if self.corrector is None:
-            self.corrector = ASRCorrector()
-
-        t0 = time.perf_counter()
-        logger.debug("[STT]: Запуск корректора на CPU для: '%s'", raw_text)
-        corrected = self.corrector.correct(raw_text)
-        logger.debug("[STT]: Корректор отработал за %.2fс -> '%s'", time.perf_counter() - t0, corrected)
-        return corrected
+    def _get_configured_device(self):
+        cfg = load_config()
+        for key in ("microphone_device_index", "audio_device_index", "microphone_index"):
+            val = cfg.get(key)
+            if val is not None and val != "":
+                return val
+        return None
 
     def _get_default_mic_info(self):
-        """Определяет актуальный системный микрофон по умолчанию (soundcard + fallback через sounddevice)."""
         if sc is not None:
             try:
                 mic = sc.default_microphone()
                 if mic:
-                    return getattr(mic, 'id', None), getattr(mic, 'name', 'Default Microphone')
+                    return getattr(mic, "id", None), getattr(mic, "name", "Default Microphone")
             except Exception as e:
                 logger.debug("soundcard default microphone probe failed: %s", e)
         try:
-            dev = sd.query_devices(kind='input')
+            dev = sd.query_devices(kind="input")
             if dev:
-                return f"sd:{dev.get('index', 0)}", dev.get('name', 'Default Microphone')
+                return f"sd:{dev.get('index', 0)}", dev.get("name", "Default Microphone")
         except Exception as e:
             logger.debug("sounddevice default input probe failed: %s", e)
         return None, None
 
     def _is_tts_active(self) -> bool:
-        """Проверяет, говорит ли Акира сейчас, чтобы не прерывать PortAudio."""
         main_win = self.parent()
-        if main_win and hasattr(main_win, 'tts_thread'):
+        if main_win and hasattr(main_win, "tts_thread"):
             return main_win.tts_thread.isRunning()
-        return getattr(self, 'is_speaking', False)
+        return getattr(self, "is_speaking", False)
+
+    def _is_game_mode_active(self) -> bool:
+        main_win = self.parent()
+        if main_win and getattr(main_win, "is_game_mode", False):
+            return True
+        return False
+
+    def _is_whisper_mode_active(self) -> bool:
+        main_win = self.parent()
+        if main_win and getattr(main_win, "is_whisper_mode", False):
+            return True
+        try:
+            return bool(load_config().get("is_whisper_mode", False))
+        except Exception:
+            return False
 
     def _open_stream(self):
-        """Создает и запускает входной аудиопоток с автоматическим ресемплингом в 16 кГц."""
         rate_candidates = [self.samplerate]
         channel_candidates = [1]
+        configured_device = self._get_configured_device()
 
         try:
-            dev = sd.query_devices(kind="input")
+            dev = sd.query_devices(configured_device, kind="input") if configured_device is not None else sd.query_devices(kind="input")
             if dev:
                 def_sr = int(round(float(dev.get("default_samplerate") or 0)))
                 if def_sr > 0 and def_sr not in rate_candidates:
@@ -310,13 +292,16 @@ class STTThread(QThread):
         for ch in channel_candidates:
             for sr in rate_candidates:
                 try:
-                    stream = sd.RawInputStream(
-                        samplerate=sr,
-                        blocksize=4000 if sr == self.samplerate else max(1024, int(round(sr * 0.25))),
-                        dtype="int16",
-                        channels=ch,
-                        callback=self._audio_callback,
-                    )
+                    kwargs = {
+                        "samplerate": sr,
+                        "blocksize": VAD_CHUNK_SAMPLES if sr == self.samplerate else max(512, int(round(sr * 0.032))),
+                        "dtype": "int16",
+                        "channels": ch,
+                        "callback": self._audio_callback,
+                    }
+                    if configured_device is not None:
+                        kwargs["device"] = configured_device
+                    stream = sd.RawInputStream(**kwargs)
                     stream.start()
                     self._stream_samplerate = sr
                     self._stream_channels = ch
@@ -339,6 +324,72 @@ class STTThread(QThread):
             logger.error("[STT Stream Error]: Не удалось открыть поток микрофона: %s", err_str)
         return None
 
+    def _handle_recognized_phrase(
+        self,
+        text: str,
+        phrase_audio: bytes,
+        stt_ms: float,
+        active_mode: bool,
+        vad: SileroVAD,
+    ) -> tuple[bool, float]:
+        if not text:
+            return active_mode, 0.0
+
+        main_win = self.parent()
+        is_alarm_ringing = False
+        if main_win and hasattr(main_win, "command_parser"):
+            is_alarm_ringing = main_win.command_parser.reminder_manager.is_ringing
+
+        if is_alarm_ringing:
+            tid = generate_trace_id()
+            self.last_trace_id = tid
+            with trace_context(tid):
+                logger.info("stage=stt duration_ms=%.2f mode=alarm", stt_ms)
+            self.text_recognized.emit(text, phrase_audio)
+            return active_mode, 0.0
+
+        has_wake, wake_idx = self._contains_wake_word(text)
+
+        if has_wake:
+            self.wake_word_detected.emit()
+            self.followup_timeout = 4.5
+            raw_command = self._extract_command_after_wake(text, wake_idx)
+            if raw_command:
+                if not self._is_likely_command(raw_command):
+                    ym_manager.unduck(100)
+                    self.listening_state_changed.emit(False)
+                    return False, 0.0
+
+                ym_manager.duck()
+                tid = generate_trace_id()
+                self.last_trace_id = tid
+                with trace_context(tid):
+                    logger.info("stage=stt duration_ms=%.2f mode=wake", stt_ms)
+                self.text_recognized.emit(raw_command, phrase_audio)
+                self.listening_state_changed.emit(False)
+                return False, 0.0
+
+            vad.reset()
+            ym_manager.duck()
+            self.listening_state_changed.emit(True)
+            return True, time.time()
+
+        if active_mode:
+            if not self._is_likely_command(text):
+                ym_manager.unduck(100)
+                self.listening_state_changed.emit(False)
+                return False, 0.0
+
+            tid = generate_trace_id()
+            self.last_trace_id = tid
+            with trace_context(tid):
+                logger.info("stage=stt duration_ms=%.2f mode=followup", stt_ms)
+            self.text_recognized.emit(text, phrase_audio)
+            self.listening_state_changed.emit(False)
+            return False, 0.0
+
+        return active_mode, 0.0
+
     def run(self):
         if _HAS_COM:
             try:
@@ -347,17 +398,16 @@ class STTThread(QThread):
                 logger.debug("STT CoInitialize skipped: %s", e)
 
         try:
-            vosk.SetLogLevel(-1)
-            model = vosk.Model(self.model_path)
-            recognizer = vosk.KaldiRecognizer(model, self.samplerate)
+            vad = SileroVAD(model_path=self.vad_model_path)
+            recognizer = get_gigaam_recognizer(self._custom_model_path)
         except Exception as e:
-            logger.error("STT Vosk model load error: %s", e)
-            self.error_occurred.emit(f"Ошибка загрузки модели Vosk: {e}")
+            logger.error("STT GigaAM/Silero model load error: %s", e)
+            self.error_occurred.emit(f"Ошибка загрузки моделей STT: {e}")
             if _HAS_COM:
                 try:
                     CoUninitialize()
                 except Exception as uninit_err:
-                    logger.debug("STT CoUninitialize skipped after Vosk error: %s", uninit_err)
+                    logger.debug("STT CoUninitialize skipped after load error: %s", uninit_err)
             return
 
         if not self._running:
@@ -378,19 +428,18 @@ class STTThread(QThread):
 
         active_mode = False
         active_start_time = 0.0
-        utterance_start = None
-        utterance_buffer = bytearray()
-        wake_signaled = False
+        sample_buffer = np.zeros(0, dtype=np.float32)
         device_check_counter = 0
-        retry_threshold = 15
+        retry_threshold = 45
+        whisper_check_ts = 0.0
+        cached_whisper_mode = False
 
         self.listening_state_changed.emit(False)
 
         try:
             while self._running and not self._stop_event.is_set() and not self.isInterruptionRequested():
-                # 1. Проверка смены устройства и здоровья потока
                 device_check_counter += 1
-                check_limit = 15 if (stream is not None and stream.active) else retry_threshold
+                check_limit = 45 if (stream is not None and stream.active) else retry_threshold
                 if device_check_counter >= check_limit:
                     device_check_counter = 0
 
@@ -398,7 +447,6 @@ class STTThread(QThread):
                     new_mic_id, new_mic_name = self._get_default_mic_info()
                     mic_changed = (new_mic_id is not None and new_mic_id != current_mic_id)
 
-                    # Переподключаем только когда TTS не выводит звук
                     if (mic_changed or is_stream_dead) and not self._is_tts_active():
                         if stream:
                             try:
@@ -416,26 +464,26 @@ class STTThread(QThread):
 
                         with self.audio_queue.mutex:
                             self.audio_queue.queue.clear()
-                        utterance_buffer.clear()
-                        recognizer.Reset()
+                        sample_buffer = np.zeros(0, dtype=np.float32)
+                        vad.reset()
 
                         stream = self._open_stream()
                         if stream:
-                            retry_threshold = 15
+                            retry_threshold = 45
                             current_mic_id = new_mic_id
                             current_mic_name = new_mic_name
                             logger.info("Microphone switched to: %s", current_mic_name)
                         else:
-                            retry_threshold = min(75, retry_threshold * 2)
+                            retry_threshold = min(180, retry_threshold * 2)
 
                 if stream is None:
                     self.msleep(200)
                     continue
 
-                if self.is_paused:
+                if self.is_paused or self._is_game_mode_active():
                     active_mode = False
-                    utterance_buffer.clear()
-                    wake_signaled = False
+                    sample_buffer = np.zeros(0, dtype=np.float32)
+                    vad.reset()
                     try:
                         self.audio_queue.get(timeout=0.1)
                     except queue.Empty:
@@ -443,6 +491,8 @@ class STTThread(QThread):
                     continue
 
                 if self.is_speaking:
+                    sample_buffer = np.zeros(0, dtype=np.float32)
+                    vad.reset()
                     try:
                         self.audio_queue.get(timeout=0.1)
                     except queue.Empty:
@@ -453,112 +503,72 @@ class STTThread(QThread):
                     self.manual_trigger_flag = False
                     active_mode = True
                     active_start_time = time.time()
-                    recognizer.Reset()
-                    utterance_buffer.clear()
-                    wake_signaled = False
+                    sample_buffer = np.zeros(0, dtype=np.float32)
+                    vad.reset()
                     ym_manager.duck()
                     self.listening_state_changed.emit(True)
 
-                if active_mode and (time.time() - active_start_time > self.followup_timeout):
+                if active_mode and not vad.is_in_speech and (time.time() - active_start_time > self.followup_timeout):
                     active_mode = False
-                    utterance_buffer.clear()
-                    wake_signaled = False
+                    vad.reset()
                     ym_manager.unduck(100)
                     self.listening_state_changed.emit(False)
 
                 try:
-                    data = self.audio_queue.get(timeout=0.1)
+                    data = self.audio_queue.get(timeout=0.08)
                 except queue.Empty:
                     continue
 
-                if not utterance_buffer:
-                    utterance_start = time.perf_counter()
-                utterance_buffer.extend(data)
+                if not data:
+                    continue
 
-                if recognizer.AcceptWaveform(data):
-                    result = json.loads(recognizer.Result())
-                    text = result.get("text", "").strip()
-                    phrase_audio = bytes(utterance_buffer)
-                    stt_ms = (time.perf_counter() - utterance_start) * 1000.0 if utterance_start else 0.0
-                    utterance_start = None
-                    utterance_buffer.clear()
-                    wake_signaled = False
+                now_mono = time.monotonic()
+                if now_mono - whisper_check_ts >= 1.5:
+                    cached_whisper_mode = self._is_whisper_mode_active()
+                    whisper_check_ts = now_mono
 
-                    if not text:
-                        continue
-
-                    main_win = self.parent()
-                    is_alarm_ringing = False
-                    if main_win and hasattr(main_win, 'command_parser'):
-                        is_alarm_ringing = main_win.command_parser.reminder_manager.is_ringing
-
-                    if is_alarm_ringing:
-                        tid = generate_trace_id()
-                        self.last_trace_id = tid
-                        with trace_context(tid):
-                            logger.info("stage=stt duration_ms=%.2f mode=alarm", stt_ms)
-                        self.text_recognized.emit(text, phrase_audio)
-                        continue
-
-                    has_wake, wake_idx = self._contains_wake_word(text)
-
-                    if has_wake:
-                        self.wake_word_detected.emit()
-                        self.followup_timeout = 4.5
-                        words = text.split()
-                        raw_command = " ".join(words[wake_idx + 1:]).strip()
-                        if raw_command:
-                            if not self._is_likely_command(raw_command):
-                                ym_manager.unduck(100)
-                                self.listening_state_changed.emit(False)
-                                active_mode = False
-                                continue
-
-                            ym_manager.duck()
-                            command = self._smart_correct(raw_command)
-                            tid = generate_trace_id()
-                            self.last_trace_id = tid
-                            with trace_context(tid):
-                                logger.info("stage=stt duration_ms=%.2f mode=wake", stt_ms)
-                            self.text_recognized.emit(command, phrase_audio)
-                            active_mode = False
-                            self.listening_state_changed.emit(False)
-                        else:
-                            active_mode = True
-                            active_start_time = time.time()
-                            recognizer.Reset()
-                            ym_manager.duck()
-                            self.listening_state_changed.emit(True)
-                    elif active_mode:
-                        if not self._is_likely_command(text):
-                            ym_manager.unduck(100)
-                            self.listening_state_changed.emit(False)
-                            active_mode = False
-                            continue
-
-                        command = self._smart_correct(text)
-                        tid = generate_trace_id()
-                        self.last_trace_id = tid
-                        with trace_context(tid):
-                            logger.info("stage=stt duration_ms=%.2f mode=followup", stt_ms)
-                        self.text_recognized.emit(command, phrase_audio)
-                        active_mode = False
-                        self.listening_state_changed.emit(False)
+                incoming = np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768.0
+                if sample_buffer.size == 0:
+                    sample_buffer = incoming
                 else:
-                    partial_res = json.loads(recognizer.PartialResult())
-                    partial_text = partial_res.get("partial", "").strip()
+                    sample_buffer = np.concatenate((sample_buffer, incoming))
 
-                    if active_mode:
-                        if partial_text:
-                            active_start_time = time.time()
-                    else:
-                        if partial_text and not wake_signaled:
-                            has_wake, _ = self._contains_wake_word(partial_text)
-                            if has_wake:
-                                wake_signaled = True
-                                self.wake_word_detected.emit()
-                                ym_manager.duck()
-                                self.listening_state_changed.emit(True)
+                offset = 0
+                total_samples = sample_buffer.size
+                while total_samples - offset >= VAD_CHUNK_SAMPLES:
+                    chunk = sample_buffer[offset:offset + VAD_CHUNK_SAMPLES]
+                    offset += VAD_CHUNK_SAMPLES
+
+                    _, phrase_f32 = vad.process_chunk(
+                        chunk,
+                        active_mode=active_mode,
+                        is_whisper_mode=cached_whisper_mode,
+                    )
+                    if active_mode and vad.is_in_speech:
+                        active_start_time = time.time()
+
+                    if phrase_f32 is not None:
+                        t0 = time.perf_counter()
+                        try:
+                            text = recognizer.transcribe(phrase_f32).strip()
+                        except Exception as e:
+                            logger.error("GigaAM transcription error: %s", e)
+                            text = ""
+                        stt_ms = (time.perf_counter() - t0) * 1000.0
+                        phrase_audio = np.clip(phrase_f32 * 32768.0, -32768.0, 32767.0).astype(np.int16).tobytes()
+                        new_active, new_start = self._handle_recognized_phrase(
+                            text=text,
+                            phrase_audio=phrase_audio,
+                            stt_ms=stt_ms,
+                            active_mode=active_mode,
+                            vad=vad,
+                        )
+                        active_mode = new_active
+                        if new_start > 0.0:
+                            active_start_time = new_start
+
+                if offset > 0:
+                    sample_buffer = sample_buffer[offset:]
         finally:
             if stream:
                 try:

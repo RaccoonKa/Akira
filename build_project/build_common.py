@@ -39,7 +39,6 @@ ML_EXTERNAL_MODULES = [
     "dlib",
     "onnxruntime",
     "piper",
-    "vosk",
     "fastembed",
     "sklearn",
     "librosa",

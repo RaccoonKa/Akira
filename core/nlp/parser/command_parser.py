@@ -305,8 +305,21 @@ class CommandParser:
 
         return False
 
+    @staticmethod
+    def _normalize_rule_text(text: str) -> str:
+        if not text:
+            return ""
+        text_low = re.sub(r"\s+", " ", text.lower()).strip()
+        text_low = text_low.strip(" .,!?;:…—–-\"'«»()[]")
+        without_wake = re.sub(
+            r"^(?:(?:эй|слушай|привет)[,\s]+)?(?:акира|аки|кира)[,:\-—–!\s]+",
+            "",
+            text_low,
+        ).strip(" .,!?;:…—–-\"'«»()[]")
+        return without_wake if without_wake else text_low
+
     def _check_rules(self, text):
-        text_low = text.lower().strip()
+        text_low = self._normalize_rule_text(text)
         words = set(re.findall(r'\w+', text_low))
 
         creator_names = ["светозар", "светозара", "светозару", "светозаром", "светозаре", "свят", "свята", "святу", "святом"]
@@ -1039,7 +1052,7 @@ class CommandParser:
         end_yy = "ая" if is_female else "ый"
         end_oy = "ая" if is_female else "ой"
 
-        text_low = text.lower().strip() if text else ""
+        text_low = self._normalize_rule_text(text) if text else ""
         user_display = text.strip() if text else ""
         is_whisper = self._detect_whisper(audio_data) if is_voice else False
 
