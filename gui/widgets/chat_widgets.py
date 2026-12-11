@@ -2102,131 +2102,88 @@ class CollapsibleToolbarGroup(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._collapsed = False
-        self._layout = QHBoxLayout(self)
+        self._buttons = []
+        self._full_width = 0
+        self.setFixedHeight(26)
+        self._inner = QWidget(self)
+        self._inner.setFixedHeight(26)
+        self._layout = QHBoxLayout(self._inner)
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(3)
-        self._buttons = []
+        self._anim = QVariantAnimation(self)
+        self._anim.setDuration(260)
+        self._anim.setEasingCurve(QEasingCurve.Type.InOutCubic)
+        self._anim.valueChanged.connect(self._on_anim_step)
+        self._anim.finished.connect(self._on_anim_finished)
 
     def add_button(self, btn):
+        btn.setParent(self._inner)
         self._buttons.append(btn)
         self._layout.addWidget(btn)
+        self._recalc_full_width()
+
+    def _recalc_full_width(self) -> int:
+        if not self._buttons:
+            self._full_width = 0
+            return 0
+        spacing = self._layout.spacing()
+        total = 0
+        for idx, btn in enumerate(self._buttons):
+            w = btn.sizeHint().width()
+            if w <= 0:
+                w = btn.width()
+            total += max(26, w)
+            if idx > 0:
+                total += spacing
+        self._full_width = total
+        self._inner.setFixedWidth(total)
+        if not self._collapsed and self._anim.state() != QVariantAnimation.State.Running:
+            self.setFixedWidth(total)
+        return total
+
+    def _on_anim_step(self, val):
+        cur_w = max(0, min(self._full_width, int(round(float(val)))))
+        if self.width() != cur_w:
+            self.setFixedWidth(cur_w)
+
+    def _on_anim_finished(self):
+        if self._collapsed:
+            self.setFixedWidth(0)
+            self.hide()
+        else:
+            self.setFixedWidth(self._full_width)
 
     def set_collapsed(self, collapsed: bool, animate: bool = False):
         self._collapsed = bool(collapsed)
+        self._anim.stop()
+        full_w = self._recalc_full_width()
+        if not animate:
+            if self._collapsed:
+                self.setFixedWidth(0)
+                self.hide()
+            else:
+                self.setFixedWidth(full_w)
+                self.show()
+            return
         if self._collapsed:
-            self.hide()
+            if not self.isVisible():
+                self.setFixedWidth(0)
+                return
+            start_w = float(self.width() if self.width() > 0 else full_w)
+            self._anim.setStartValue(start_w)
+            self._anim.setEndValue(0.0)
+            self._anim.start()
         else:
-            self.show()
+            start_w = float(self.width() if self.isVisible() else 0)
+            if not self.isVisible():
+                self.setFixedWidth(0)
+                self.show()
+            self._anim.setStartValue(start_w)
+            self._anim.setEndValue(float(full_w))
+            self._anim.start()
 
 
 class TitleBarFadeContainer(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFixedHeight(30)
-        self._fade_anim = None
-        self._fade_pixmap = None
-        self._fade_opacity = 1.0
-        self._fade_active = False
-        self._hidden_children = []
-        self._pending_swap = None
-
-    def _restore_children(self):
-        for ch in self._hidden_children:
-            try:
-                ch.show()
-            except Exception:
-                pass
-        self._hidden_children = []
-
-    def _capture_snapshot(self):
-        self._restore_children()
-        if self.layout() is not None:
-            self.layout().activate()
-        w = max(1, self.width())
-        h = max(1, self.height())
-        dpr = float(self.devicePixelRatioF() or 1.0)
-        pm = QPixmap(max(1, int(round(w * dpr))), max(1, int(round(h * dpr))))
-        pm.setDevicePixelRatio(dpr)
-        pm.fill(Qt.GlobalColor.transparent)
-        self.render(pm)
-        self._fade_pixmap = pm
-        self._fade_active = True
-        hidden = []
-        for ch in self.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly):
-            if not ch.isHidden():
-                ch.hide()
-                hidden.append(ch)
-        self._hidden_children = hidden
-        self.update()
-
-    def _finish_fade(self):
-        self._fade_anim = None
-        self._fade_active = False
-        self._fade_pixmap = None
-        self._fade_opacity = 1.0
-        self._restore_children()
-        self.update()
-
-    def paintEvent(self, event):
-        if self._fade_active and self._fade_pixmap is not None:
-            op = max(0.0, min(1.0, float(self._fade_opacity)))
-            if op > 0.002:
-                painter = QPainter(self)
-                painter.setOpacity(op)
-                painter.drawPixmap(0, 0, self._fade_pixmap)
-                painter.end()
-            return
-        super().paintEvent(event)
-
-    def _on_opacity_step(self, val):
-        self._fade_opacity = float(val)
-        self.update()
-
-    def animate_mode_switch(self, swap_callback, fade_out_ms: int = 220, fade_in_ms: int = 260):
-        if self._fade_anim is not None:
-            try:
-                self._fade_anim.stop()
-            except Exception:
-                pass
-            self._fade_anim = None
-
-        if not self._fade_active:
-            self._fade_opacity = 1.0
-            self._capture_snapshot()
-
-        self._pending_swap = swap_callback
-        out_anim = QVariantAnimation(self)
-        out_anim.setDuration(max(80, int(fade_out_ms)))
-        out_anim.setStartValue(float(self._fade_opacity))
-        out_anim.setEndValue(0.0)
-        out_anim.setEasingCurve(QEasingCurve.Type.InOutSine)
-        out_anim.valueChanged.connect(self._on_opacity_step)
-
-        def _on_faded_out():
-            cb = self._pending_swap
-            self._pending_swap = None
-            self._restore_children()
-            self._fade_active = False
-            self._fade_pixmap = None
-            if callable(cb):
-                cb()
-            if self.layout() is not None:
-                self.layout().activate()
-            parent_w = self.parentWidget()
-            if parent_w is not None and parent_w.layout() is not None:
-                parent_w.layout().activate()
-            self._fade_opacity = 0.0
-            self._capture_snapshot()
-            in_anim = QVariantAnimation(self)
-            in_anim.setDuration(max(100, int(fade_in_ms)))
-            in_anim.setStartValue(0.0)
-            in_anim.setEndValue(1.0)
-            in_anim.setEasingCurve(QEasingCurve.Type.InOutSine)
-            in_anim.valueChanged.connect(self._on_opacity_step)
-            in_anim.finished.connect(self._finish_fade)
-            self._fade_anim = in_anim
-            in_anim.start()
-
-        out_anim.finished.connect(_on_faded_out)
-        self._fade_anim = out_anim
-        out_anim.start()

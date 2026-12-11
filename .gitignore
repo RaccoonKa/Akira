@@ -109,6 +109,7 @@ personal_data/**/*.db
 personal_data/**/*.db-wal
 personal_data/**/*.db-shm
 personal_data/**/*.sqlite3
+personal_data/configs/cross_device_state.json
 
 # Приватные ассеты, авторские веса и внутренняя документация (Open-Core)
 assets/akira_manifesto.md

@@ -2047,21 +2047,12 @@ class MainWindow(QWidget):
 
     def toggle_toolbar_compact(self):
         self.is_toolbar_compact = not getattr(self, "is_toolbar_compact", False)
-        target_compact = self.is_toolbar_compact
-
-        def _apply_swap():
-            if hasattr(self, "toolbar_extra_group"):
-                self.toolbar_extra_group.set_collapsed(target_compact, animate=False)
-            self.update_title_icons()
-
-        if hasattr(self, "title_btns_widget") and hasattr(self.title_btns_widget, "animate_mode_switch"):
-            self.title_btns_widget.animate_mode_switch(_apply_swap)
-        else:
-            _apply_swap()
-
+        if hasattr(self, "toolbar_extra_group"):
+            self.toolbar_extra_group.set_collapsed(self.is_toolbar_compact, animate=True)
+        self.update_title_icons()
         if isinstance(self.config, dict):
             self.config["toolbar_compact"] = self.is_toolbar_compact
-        QTimer.singleShot(450, lambda: save_config({**load_config(), "toolbar_compact": self.is_toolbar_compact}))
+        QTimer.singleShot(350, lambda: save_config({**load_config(), "toolbar_compact": self.is_toolbar_compact}))
 
     def toggle_mute(self):
         self.is_muted = not self.is_muted
