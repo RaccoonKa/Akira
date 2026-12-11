@@ -1060,6 +1060,11 @@ class CommandParser:
     def _process_command_impl(self, text, audio_data=None, is_voice=False, attached_file=None, source="compact"):
         if not text and not attached_file:
             return ""
+        try:
+            from services.telegram.telegram_bot import send_user_activity_ping
+            send_user_activity_ping()
+        except Exception as exc:
+            logger.debug("User activity ping skipped: %s", exc)
 
         cfg = load_config()
         is_female = cfg.get("user_gender", "male").lower() == "female"

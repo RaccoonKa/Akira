@@ -1068,6 +1068,7 @@ class MainWindow(QWidget):
             self.telegram_thread.portrait_synced.connect(self._on_remote_portrait_synced)
             self.telegram_thread.cloud_history_pulled.connect(self._on_cloud_history_pulled)
             self.telegram_thread.care_checkin_requested.connect(lambda st: __import__("services.care_state", fromlist=["handle_care_checkin_for_main_window"]).handle_care_checkin_for_main_window(self, st))
+            self.telegram_thread.proactive_dispatch_received.connect(lambda pl: __import__("services.proactive_director", fromlist=["deliver_proactive_dispatch_to_main_window"]).deliver_proactive_dispatch_to_main_window(self, pl))
             self.telegram_thread.start()
 
     def _check_updates(self):

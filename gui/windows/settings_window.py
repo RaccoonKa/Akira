@@ -125,6 +125,7 @@ def convert_audio_to_wav(src_path: str, dst_path: str) -> bool:
 SPEECH_HINTS = {
     "autostart": "Включив автозапуск, я буду просыпаться одновременно с твоим компьютером. Тебе даже не придётся искать мою иконку — я сразу буду тут, готова помогать.",
     "ambient_chatter": "Когда тумблер включён, я иногда сама вставляю короткие живые реплики вслух во время нашей работы. Если хочется полной тишины без спонтанных комментариев — просто отключи его.",
+    "chattiness_mode": "Управляет частотой моих фоновых инициативных сообщений: Тихоня (1–2 в день), Баланс (3–5 в день) или Болтушка (5–7 в день). Срочные уведомления приходят всегда 24/7.",
     "theme": "Выбирай комфортное оформление интерфейса: тёплая тёмная ночь или светлый шёлковый фарфор.",
     "framerate": "Выбирай частоту кадров, сбалансированный режим на шестьдесят кадров подходит для слабого компьютера, а ультра-режим на сто двадцать кадров делает частицы и анимации идеально мягкими.",
     "voice_volume": "Ползунок регулирует громкость моей речи относительно системного звука!",
@@ -2118,6 +2119,35 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         row_tg_l.addWidget(self.pair_btn)
         self.card_sys.add_widget(row_tg)
 
+        row_chatty = QFrame(self.card_sys.content_widget)
+        row_chatty.setObjectName("BentoCell")
+        row_chatty_outer = QVBoxLayout(row_chatty)
+        row_chatty_outer.setContentsMargins(8, 6, 8, 6)
+        row_chatty_outer.setSpacing(3)
+        row_chatty_top = QHBoxLayout()
+        row_chatty_top.setContentsMargins(0, 0, 0, 0)
+        row_chatty_top.setSpacing(6)
+        lbl_chatty = QLabel("Инициативность Акиры")
+        lbl_chatty.setObjectName("ToggleLabel")
+        lbl_chatty.setFont(QFont(self.font_family, 10))
+        row_chatty_top.addWidget(lbl_chatty)
+        row_chatty_top.addStretch()
+        row_chatty_top.addWidget(self._create_hint_button("chattiness_mode"))
+        self.chattiness_combo = NoScrollComboBox(row_chatty)
+        self.chattiness_combo.setObjectName("SettingCombo")
+        self.chattiness_combo.setFont(QFont(self.font_family, 9))
+        self.chattiness_combo.setFixedWidth(122)
+        self.chattiness_combo.addItem("Тихоня (1–2)", "quiet")
+        self.chattiness_combo.addItem("Баланс (3–5)", "balanced")
+        self.chattiness_combo.addItem("Болтушка (5–7)", "chatty")
+        row_chatty_top.addWidget(self.chattiness_combo)
+        row_chatty_outer.addLayout(row_chatty_top)
+        lbl_chatty_note = QLabel("Срочные уведомления приходят всегда 24/7")
+        lbl_chatty_note.setObjectName("BentoStatusIdle")
+        lbl_chatty_note.setFont(QFont(self.font_family, 8))
+        row_chatty_outer.addWidget(lbl_chatty_note)
+        self.card_sys.add_widget(row_chatty)
+
         scroll_layout.addWidget(self.card_sys)
 
         self.card_modes = BentoCard("ПРОФИЛИ ДЕЙСТВИЙ", self.font_family, self, expanded=False)
@@ -2643,6 +2673,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         self.theme_combo.currentIndexChanged.connect(self.auto_save)
         self.voice_slider.sliderReleased.connect(self.auto_save)
         self.alarm_sound_combo.currentIndexChanged.connect(self.auto_save)
+        self.chattiness_combo.currentIndexChanged.connect(self.auto_save)
         self.face_rec_toggle.toggled.connect(lambda checked: self._on_bio_toggle_changed(checked, "Встаю на защиту"))
         self.eye_tracking_toggle.toggled.connect(lambda checked: self._on_bio_toggle_changed(checked, "Начинаю следить за твоими глазками"))
         self.gestures_toggle.toggled.connect(lambda checked: self._on_bio_toggle_changed(checked, "Показывай лапки"))
@@ -3851,7 +3882,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
             self.live_vision_ambient_toggle,
         ):
             tog.set_theme(self.current_theme)
-        for combo_attr in ("gender_combo", "combo_portrait_category", "theme_combo", "alarm_sound_combo"):
+        for combo_attr in ("gender_combo", "combo_portrait_category", "theme_combo", "alarm_sound_combo", "chattiness_combo"):
             combo = getattr(self, combo_attr, None)
             if combo is not None and hasattr(combo, "set_theme"):
                 combo.set_theme(self.current_theme)
@@ -3899,6 +3930,11 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         idx_alarm = self.alarm_sound_combo.findData(alarm_sound_val)
         if idx_alarm != -1:
             self.alarm_sound_combo.setCurrentIndex(idx_alarm)
+
+        chattiness_val = str(cfg.get("chattiness_mode") or "balanced").strip().lower()
+        idx_chatty = self.chattiness_combo.findData(chattiness_val)
+        if idx_chatty != -1:
+            self.chattiness_combo.setCurrentIndex(idx_chatty)
 
         sounds_dir = get_user_data_path("sounds")
         os.makedirs(sounds_dir, exist_ok=True)
@@ -4034,6 +4070,16 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         config_data["voice_volume"] = self.voice_slider.value()
         config_data["alarm_sound"] = self.alarm_sound_combo.currentData()
         config_data["custom_alarm_path"] = self.custom_alarm_path
+
+        prev_chattiness = str(config_data.get("chattiness_mode") or "balanced").strip().lower()
+        new_chattiness = str(self.chattiness_combo.currentData() or "balanced").strip().lower()
+        config_data["chattiness_mode"] = new_chattiness
+        if new_chattiness != prev_chattiness:
+            try:
+                from services.telegram.telegram_bot import send_chattiness_mode
+                send_chattiness_mode(new_chattiness)
+            except Exception as exc:
+                logger.debug("Chattiness mode WS push skipped: %s", exc)
 
         use_spotify_val = self._selected_music_service == "spotify"
         config_data["music_service"] = "spotify" if use_spotify_val else "yandex"

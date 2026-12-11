@@ -173,6 +173,7 @@ DEFAULT_CONFIG = {
     "live_vision_enabled": False,
     "live_vision_ambient_enabled": False,
     "telegram_cloud_chat_enabled": True,
+    "chattiness_mode": "balanced",
     "new_year_greeted_year": 0,
     "work_apps": [
         "https://github.com"

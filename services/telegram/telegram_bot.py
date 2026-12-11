@@ -220,6 +220,52 @@ def register_pairing_token(token: str, expires_at: float):
 
 def send_alert_to_server(base64_img: str, caption: str):
     _enqueue_message({"action": "security_alert", "image_base64": base64_img, "caption": caption})
+    send_proactive_event("urgent", "desktop_camera_alert", {"text": str(caption or "Тревога камеры")})
+
+
+_last_activity_ping_mono: float = 0.0
+_activity_ping_lock = threading.Lock()
+
+
+def send_user_activity_ping(now_mono: float | None = None) -> bool:
+    global _last_activity_ping_mono
+    from services.proactive_director import USER_ACTIVITY_PING_COOLDOWN_SEC
+    now_val = float(now_mono if now_mono is not None else time.monotonic())
+    with _activity_ping_lock:
+        if _last_activity_ping_mono > 0.0 and (now_val - _last_activity_ping_mono) < USER_ACTIVITY_PING_COOLDOWN_SEC:
+            return False
+        _last_activity_ping_mono = now_val
+    _enqueue_message({"action": "user_activity_ping"})
+    return True
+
+
+def send_proactive_event(
+    category: str,
+    source: str,
+    payload: dict | None = None,
+    delay_sec: int = 0,
+) -> bool:
+    from services.proactive_director import PROACTIVE_CATEGORIES
+    clean_cat = str(category or "banter").strip().lower()
+    if clean_cat not in PROACTIVE_CATEGORIES:
+        clean_cat = "banter"
+    event_payload = dict(payload) if isinstance(payload, dict) else {}
+    msg = {
+        "action": "push_proactive_event",
+        "category": clean_cat,
+        "source": str(source or "desktop_event").strip() or "desktop_event",
+        "payload": event_payload,
+        "delay_sec": max(0, int(delay_sec or 0)),
+    }
+    _enqueue_message(msg)
+    return True
+
+
+def send_chattiness_mode(mode: str) -> bool:
+    from services.proactive_director import normalize_chattiness_mode
+    clean_mode = normalize_chattiness_mode(mode)
+    _enqueue_message({"action": "set_chattiness_mode", "mode": clean_mode})
+    return True
 
 
 def build_cloud_profile_payload(cfg: dict | None = None) -> dict:
@@ -606,6 +652,7 @@ class DownloadWatcher:
                 if should_finish:
                     self.running = False
                     _enqueue_message({"action": "download_completed"})
+                    send_proactive_event("urgent", "desktop_download_completed", {"text": "Фоновая загрузка завершена"})
                     _platform_power.shutdown_system(delay_seconds=60)
                     logger.info("[DownloadWatcher]: Закачки завершены, запущен таймер на 60с перед выключением")
                     break
@@ -620,6 +667,7 @@ class TelegramBotThread(QThread):
     portrait_synced = pyqtSignal()
     cloud_history_pulled = pyqtSignal(list)
     care_checkin_requested = pyqtSignal(dict)
+    proactive_dispatch_received = pyqtSignal(dict)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -694,7 +742,9 @@ class TelegramBotThread(QThread):
                     cfg_now = load_config()
                     if cfg_now.get("api_keys", {}).get("telegram_admin_id"):
                         try:
+                            from services.proactive_director import normalize_chattiness_mode
                             await ws.send(json.dumps(build_cloud_profile_payload(cfg_now)))
+                            await ws.send(json.dumps({"action": "set_chattiness_mode", "mode": normalize_chattiness_mode(cfg_now.get("chattiness_mode"))}))
                             await ws.send(json.dumps({"action": "pull_cloud_history"}))
                         except Exception as e:
                             logger.warning("Initial Telegram cloud sync failed: %s", e)
@@ -824,6 +874,13 @@ class TelegramBotThread(QThread):
 
         if action == "cloud_profile_synced":
             is_cloud_profile_synced = True
+            return
+
+        if action == "proactive_dispatch":
+            try:
+                self.proactive_dispatch_received.emit(dict(data))
+            except Exception as exc:
+                logger.debug("Proactive dispatch signal skipped: %s", exc)
             return
 
         if action == "care_state_sync":
