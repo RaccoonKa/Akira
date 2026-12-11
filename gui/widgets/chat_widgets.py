@@ -2103,29 +2103,39 @@ class CollapsibleToolbarGroup(QWidget):
         super().__init__(parent)
         self._collapsed = False
         self._buttons = []
-        self._full_width = 0
+        self._toggle_btn = None
+        self._toggle_w = 26
+        self._gap = 3
+        self._extra_width = 0
+        self._cur_w = 0
         self.setFixedHeight(26)
-        self._inner = QWidget(self)
+        self._clip = QWidget(self)
+        self._clip.setFixedHeight(26)
+        self._inner = QWidget(self._clip)
         self._inner.setFixedHeight(26)
         self._layout = QHBoxLayout(self._inner)
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(3)
         self._anim = QVariantAnimation(self)
-        self._anim.setDuration(260)
+        self._anim.setDuration(280)
         self._anim.setEasingCurve(QEasingCurve.Type.InOutCubic)
         self._anim.valueChanged.connect(self._on_anim_step)
         self._anim.finished.connect(self._on_anim_finished)
+
+    def set_toggle_button(self, btn):
+        btn.setParent(self)
+        self._toggle_btn = btn
+        w = btn.sizeHint().width()
+        self._toggle_w = max(26, w if w > 0 else btn.width())
+        self._recalc_geometry()
 
     def add_button(self, btn):
         btn.setParent(self._inner)
         self._buttons.append(btn)
         self._layout.addWidget(btn)
-        self._recalc_full_width()
+        self._recalc_geometry()
 
-    def _recalc_full_width(self) -> int:
-        if not self._buttons:
-            self._full_width = 0
-            return 0
+    def _recalc_geometry(self) -> int:
         spacing = self._layout.spacing()
         total = 0
         for idx, btn in enumerate(self._buttons):
@@ -2135,55 +2145,103 @@ class CollapsibleToolbarGroup(QWidget):
             total += max(26, w)
             if idx > 0:
                 total += spacing
-        self._full_width = total
+        self._extra_width = total
         self._inner.setFixedWidth(total)
-        if not self._collapsed and self._anim.state() != QVariantAnimation.State.Running:
-            self.setFixedWidth(total)
+        fixed_total = self._toggle_w + (self._gap + total if total > 0 else 0)
+        self.setFixedWidth(fixed_total)
+        if self._anim.state() != QVariantAnimation.State.Running:
+            self._apply_cur_width(0 if self._collapsed else total)
         return total
 
+    def _apply_cur_width(self, cur_w: int):
+        cur_w = max(0, min(self._extra_width, int(cur_w)))
+        self._cur_w = cur_w
+        right_edge = self._toggle_w + self._gap + self._extra_width
+        clip_x = right_edge - cur_w
+        self._clip.setGeometry(clip_x, 0, cur_w, 26)
+        self._clip.setVisible(cur_w > 0)
+        if self._toggle_btn is not None:
+            arrow_x = clip_x - self._gap - self._toggle_w if cur_w > 0 else right_edge - self._toggle_w
+            self._toggle_btn.setGeometry(arrow_x, 0, self._toggle_w, 26)
+
     def _on_anim_step(self, val):
-        cur_w = max(0, min(self._full_width, int(round(float(val)))))
-        if self.width() != cur_w:
-            self.setFixedWidth(cur_w)
+        self._apply_cur_width(int(round(float(val))))
 
     def _on_anim_finished(self):
-        if self._collapsed:
-            self.setFixedWidth(0)
-            self.hide()
-        else:
-            self.setFixedWidth(self._full_width)
+        self._apply_cur_width(0 if self._collapsed else self._extra_width)
 
     def set_collapsed(self, collapsed: bool, animate: bool = False):
         self._collapsed = bool(collapsed)
         self._anim.stop()
-        full_w = self._recalc_full_width()
+        full_w = self._recalc_geometry()
         if not animate:
-            if self._collapsed:
-                self.setFixedWidth(0)
-                self.hide()
-            else:
-                self.setFixedWidth(full_w)
-                self.show()
+            self._apply_cur_width(0 if self._collapsed else full_w)
             return
-        if self._collapsed:
-            if not self.isVisible():
-                self.setFixedWidth(0)
-                return
-            start_w = float(self.width() if self.width() > 0 else full_w)
-            self._anim.setStartValue(start_w)
-            self._anim.setEndValue(0.0)
-            self._anim.start()
-        else:
-            start_w = float(self.width() if self.isVisible() else 0)
-            if not self.isVisible():
-                self.setFixedWidth(0)
-                self.show()
-            self._anim.setStartValue(start_w)
-            self._anim.setEndValue(float(full_w))
-            self._anim.start()
+        target = 0.0 if self._collapsed else float(full_w)
+        self._anim.setStartValue(float(self._cur_w))
+        self._anim.setEndValue(target)
+        self._anim.start()
 
 
 class TitleBarFadeContainer(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFixedHeight(30)
+
+
+class ThemeRevealOverlay(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.old_pixmap = None
+        self.radius = 0.0
+        self.center_pt = QPointF(0, 0)
+        self.max_radius = 1.0
+
+        self.anim = QVariantAnimation(self)
+        self.anim.setDuration(760)
+        self.anim.setEasingCurve(QEasingCurve.Type.InOutCubic)
+        self.anim.valueChanged.connect(self._on_anim_step)
+        self.anim.finished.connect(self._on_anim_finished)
+        self.hide()
+
+    def start_reveal(self, old_pixmap: QPixmap, center):
+        self.old_pixmap = old_pixmap
+        self.center_pt = QPointF(center)
+        w, h = self.parent().width(), self.parent().height()
+        self.setGeometry(0, 0, w, h)
+
+        corners = [QPointF(0, 0), QPointF(w, 0), QPointF(0, h), QPointF(w, h)]
+        self.max_radius = max(math.hypot(c.x() - self.center_pt.x(), c.y() - self.center_pt.y()) for c in corners) + 20.0
+
+        self.radius = 0.0
+        self.show()
+        self.raise_()
+
+        self.anim.stop()
+        self.anim.setStartValue(0.0)
+        self.anim.setEndValue(self.max_radius)
+        self.anim.start()
+
+    def _on_anim_step(self, val):
+        self.radius = float(val)
+        self.update()
+
+    def _on_anim_finished(self):
+        self.hide()
+        self.old_pixmap = None
+
+    def paintEvent(self, event):
+        if not self.old_pixmap or self.radius >= self.max_radius:
+            return
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        path = QPainterPath()
+        path.setFillRule(Qt.FillRule.OddEvenFill)
+        path.addRoundedRect(QRectF(0, 0, self.width(), self.height()), 16, 16)
+        path.addEllipse(self.center_pt, self.radius, self.radius)
+
+        painter.setClipPath(path)
+        painter.drawPixmap(self.rect(), self.old_pixmap)

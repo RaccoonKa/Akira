@@ -1,6 +1,5 @@
 import os
 import sys
-import math
 import time
 import random
 import atexit
@@ -36,6 +35,7 @@ from gui.widgets.chat_widgets import (
     SVG_STUDIO_COLLAPSE,
     SVG_UPDATE,
     SVG_VOLUME,
+    ThemeRevealOverlay as ThemeRevealOverlay,
     ThinkingLabel as ThinkingLabel,
     TitleBarFadeContainer,
 )
@@ -55,7 +55,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import (
     Qt, QPoint, QRect, QRectF, QTimer, QPropertyAnimation, QVariantAnimation,
     QEasingCurve, QThread, pyqtSignal, QEvent,
-    QPointF, QAbstractNativeEventFilter, QCoreApplication, QUrl
+    QAbstractNativeEventFilter, QCoreApplication, QUrl
 )
 try:
     from PyQt6.QtMultimedia import QMediaPlayer, QAudioOutput
@@ -63,7 +63,7 @@ except Exception as e:
     logger.debug("QtMultimedia unavailable for holiday players: %s", e)
     QMediaPlayer = QAudioOutput = None
 from PyQt6.QtGui import (
-    QPainter, QPainterPath, QFont, QFontDatabase, QGuiApplication, QPixmap
+    QPainterPath, QFont, QFontDatabase, QGuiApplication
 )
 from gui.styles import get_main_style
 from gui.windows.settings_window import SettingsFrame
@@ -192,64 +192,6 @@ class _XcbConfigureNotifyGate(QAbstractNativeEventFilter):
         except Exception as e:
             logger.debug("XCB ConfigureNotify inspect failed: %s", e)
         return False, 0
-
-
-class ThemeRevealOverlay(QWidget):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self.old_pixmap = None
-        self.radius = 0.0
-        self.center_pt = QPointF(0, 0)
-        self.max_radius = 1.0
-
-        self.anim = QVariantAnimation(self)
-        self.anim.setDuration(420)
-        self.anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self.anim.valueChanged.connect(self._on_anim_step)
-        self.anim.finished.connect(self._on_anim_finished)
-        self.hide()
-
-    def start_reveal(self, old_pixmap: QPixmap, center: QPoint):
-        self.old_pixmap = old_pixmap
-        self.center_pt = QPointF(center)
-        w, h = self.parent().width(), self.parent().height()
-        self.setGeometry(0, 0, w, h)
-
-        corners = [QPointF(0, 0), QPointF(w, 0), QPointF(0, h), QPointF(w, h)]
-        self.max_radius = max(math.hypot(c.x() - self.center_pt.x(), c.y() - self.center_pt.y()) for c in corners) + 20.0
-
-        self.radius = 0.0
-        self.show()
-        self.raise_()
-
-        self.anim.stop()
-        self.anim.setStartValue(0.0)
-        self.anim.setEndValue(self.max_radius)
-        self.anim.start()
-
-    def _on_anim_step(self, val):
-        self.radius = float(val)
-        self.update()
-
-    def _on_anim_finished(self):
-        self.hide()
-        self.old_pixmap = None
-
-    def paintEvent(self, event):
-        if not self.old_pixmap or self.radius >= self.max_radius:
-            return
-
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-        path = QPainterPath()
-        path.setFillRule(Qt.FillRule.OddEvenFill)
-        path.addRoundedRect(QRectF(0, 0, self.width(), self.height()), 16, 16)
-        path.addEllipse(self.center_pt, self.radius, self.radius)
-
-        painter.setClipPath(path)
-        painter.drawPixmap(self.rect(), self.old_pixmap)
 
 
 class MainWindow(QWidget):
@@ -506,37 +448,56 @@ class MainWindow(QWidget):
             self.min_btn.update_icon()
 
     def apply_theme(self, theme: str, initial: bool = False):
+        old_pixmap = None
+        center = None
         if not initial and hasattr(self, 'theme_overlay'):
             old_pixmap = self.grab()
             if hasattr(self, 'settings_panel') and hasattr(self.settings_panel, 'theme_combo') and self.settings_panel.isVisible():
                 combo = self.settings_panel.theme_combo
                 center = combo.mapTo(self, combo.rect().center())
             else:
-                center = QPoint(self.width() // 2, self.height() // 2)
+                center = QPoint(int(self.width() / 2), int(self.height() / 2))
 
         self.current_theme = theme
-        self.bg_frame.setStyleSheet(get_main_style(theme))
-        self.bg_frame.set_theme(theme)
-        self.left_panel.set_theme(theme)
-        self.right_panel.set_theme(theme)
-        self.settings_panel.set_theme(theme)
-        if hasattr(self, 'studio_panel'):
-            self.studio_panel.set_theme(theme)
-
-        self.mini_window.setStyleSheet(get_main_style(theme))
-        self.mini_window.set_theme(theme)
-        self.update_title_icons()
-
-        self._apply_main_window_acrylic(theme=theme)
+        style_css = get_main_style(theme)
+        self.setUpdatesEnabled(False)
+        try:
+            self.bg_frame.setStyleSheet(style_css)
+            self.bg_frame.set_theme(theme)
+            self.left_panel.set_theme(theme)
+            self.right_panel.set_theme(theme)
+            self.settings_panel.set_theme(theme)
+            self.update_title_icons()
+            if initial or (hasattr(self, 'studio_panel') and self.studio_panel.isVisible()):
+                self.studio_panel.set_theme(theme)
+            if initial or self.mini_window.isVisible():
+                self.mini_window.setStyleSheet(style_css)
+                self.mini_window.set_theme(theme)
+        finally:
+            self.setUpdatesEnabled(True)
 
         if not initial:
-            cfg = load_config()
-            cfg["theme"] = theme
             if isinstance(self.config, dict):
                 self.config["theme"] = theme
-            save_config(cfg)
-            if hasattr(self, 'theme_overlay'):
+            if hasattr(self, 'theme_overlay') and old_pixmap is not None:
                 self.theme_overlay.start_reveal(old_pixmap, center)
+
+            def _finish_deferred_theme():
+                if getattr(self, "_is_shutting_down", False) or self.current_theme != theme:
+                    return
+                if hasattr(self, 'studio_panel') and not self.studio_panel.isVisible():
+                    self.studio_panel.set_theme(theme)
+                if hasattr(self, 'mini_window') and not self.mini_window.isVisible():
+                    self.mini_window.setStyleSheet(style_css)
+                    self.mini_window.set_theme(theme)
+                self._apply_main_window_acrylic(theme=theme)
+                cfg = load_config()
+                cfg["theme"] = theme
+                save_config(cfg)
+
+            QTimer.singleShot(820, _finish_deferred_theme)
+        else:
+            self._apply_main_window_acrylic(theme=theme)
 
     def _on_timer_fired(self, task):
         text = task.get("text", "Таймер")
@@ -1771,15 +1732,15 @@ class MainWindow(QWidget):
 
         self.is_toolbar_compact = bool(self.config.get("toolbar_compact", False)) if isinstance(self.config, dict) else False
 
+        self.toolbar_extra_group = CollapsibleToolbarGroup(self.title_btns_widget)
+
         self.toolbar_toggle_btn = EmotionHoverButton(
             SVG_CHEVRON_LEFT if self.is_toolbar_compact else SVG_CHEVRON_RIGHT,
             main_window=self,
         )
         self.toolbar_toggle_btn.setToolTip("Развернуть панель" if self.is_toolbar_compact else "Свернуть панель")
         self.toolbar_toggle_btn.clicked.connect(self.toggle_toolbar_compact)
-        title_btns_layout.addWidget(self.toolbar_toggle_btn)
-
-        self.toolbar_extra_group = CollapsibleToolbarGroup(self.title_btns_widget)
+        self.toolbar_extra_group.set_toggle_button(self.toolbar_toggle_btn)
 
         self.game_mode_btn = EmotionHoverButton(SVG_GAMEPAD, main_window=self)
         self.game_mode_btn.setToolTip("Игровой режим (отключить реакции на речь)")
