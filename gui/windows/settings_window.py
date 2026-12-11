@@ -4061,9 +4061,8 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         theme_val = self.theme_combo.currentData()
         config_data["theme"] = theme_val
         if theme_val != self.current_theme:
-            self.current_theme = theme_val
             self.theme_changed.emit(theme_val)
-            self.update()
+            self.current_theme = theme_val
 
         config_data["voice_volume"] = self.voice_slider.value()
         config_data["alarm_sound"] = self.alarm_sound_combo.currentData()

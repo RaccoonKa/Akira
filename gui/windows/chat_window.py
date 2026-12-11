@@ -473,14 +473,14 @@ class MainWindow(QWidget):
             if initial or self.mini_window.isVisible():
                 self.mini_window.setStyleSheet(style_css)
                 self.mini_window.set_theme(theme)
+            if not initial and hasattr(self, 'theme_overlay') and old_pixmap is not None:
+                self.theme_overlay.start_reveal(old_pixmap, center)
         finally:
             self.setUpdatesEnabled(True)
 
         if not initial:
             if isinstance(self.config, dict):
                 self.config["theme"] = theme
-            if hasattr(self, 'theme_overlay') and old_pixmap is not None:
-                self.theme_overlay.start_reveal(old_pixmap, center)
 
             def _finish_deferred_theme():
                 if getattr(self, "_is_shutting_down", False) or self.current_theme != theme:
@@ -491,9 +491,10 @@ class MainWindow(QWidget):
                     self.mini_window.setStyleSheet(style_css)
                     self.mini_window.set_theme(theme)
                 self._apply_main_window_acrylic(theme=theme)
-                cfg = load_config()
-                cfg["theme"] = theme
-                save_config(cfg)
+                threading.Thread(
+                    target=lambda: save_config({**load_config(), "theme": theme}),
+                    daemon=True,
+                ).start()
 
             QTimer.singleShot(820, _finish_deferred_theme)
         else:
@@ -2008,12 +2009,16 @@ class MainWindow(QWidget):
 
     def toggle_toolbar_compact(self):
         self.is_toolbar_compact = not getattr(self, "is_toolbar_compact", False)
+        compact_val = self.is_toolbar_compact
         if hasattr(self, "toolbar_extra_group"):
-            self.toolbar_extra_group.set_collapsed(self.is_toolbar_compact, animate=True)
+            self.toolbar_extra_group.set_collapsed(compact_val, animate=True)
         self.update_title_icons()
         if isinstance(self.config, dict):
-            self.config["toolbar_compact"] = self.is_toolbar_compact
-        QTimer.singleShot(350, lambda: save_config({**load_config(), "toolbar_compact": self.is_toolbar_compact}))
+            self.config["toolbar_compact"] = compact_val
+        threading.Thread(
+            target=lambda: save_config({**load_config(), "toolbar_compact": compact_val}),
+            daemon=True,
+        ).start()
 
     def toggle_mute(self):
         self.is_muted = not self.is_muted
