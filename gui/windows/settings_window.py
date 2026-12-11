@@ -256,8 +256,8 @@ class PortraitWrappedLabel(QLabel):
         return QSize(w, self.heightForWidth(w))
 
     def minimumSizeHint(self) -> QSize:
-        w = self.width() if self.width() > 60 else 140
-        return QSize(0, self.heightForWidth(w))
+        fm = QFontMetrics(self.font())
+        return QSize(0, fm.lineSpacing() + self._extra_bottom)
 
 
 class BentoCard(QFrame):
@@ -392,13 +392,11 @@ class BentoCard(QFrame):
                 if wg is not None and wg.isHidden():
                     continue
                 max_b = max(max_b, it.geometry().bottom() + 1)
-            h_lay = (
-                self.content_layout.totalHeightForWidth(w)
-                if self.content_layout.hasHeightForWidth()
-                else self.content_layout.sizeHint().height()
-            )
-            h = max(max_b, h_lay, self.content_layout.sizeHint().height())
-            h_final = max(0, int(h or 0))
+            bottom_m = self.content_layout.contentsMargins().bottom()
+            if max_b > 0:
+                h_final = int(max_b + bottom_m)
+            else:
+                h_final = max(0, int(self.content_layout.sizeHint().height() or 0))
             self.content_widget.setFixedHeight(max(1, h_final))
             self.content_widget.setGeometry(0, 0, w, max(1, h_final))
             self.content_layout.activate()
@@ -2137,9 +2135,9 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         self.chattiness_combo.setObjectName("SettingCombo")
         self.chattiness_combo.setFont(QFont(self.font_family, 9))
         self.chattiness_combo.setFixedWidth(122)
-        self.chattiness_combo.addItem("Тихоня (1–2)", "quiet")
-        self.chattiness_combo.addItem("Баланс (3–5)", "balanced")
-        self.chattiness_combo.addItem("Болтушка (5–7)", "chatty")
+        self.chattiness_combo.addItem("Тихоня", "quiet")
+        self.chattiness_combo.addItem("Баланс", "balanced")
+        self.chattiness_combo.addItem("Болтушка", "chatty")
         row_chatty_top.addWidget(self.chattiness_combo)
         row_chatty_outer.addLayout(row_chatty_top)
         lbl_chatty_note = QLabel("Срочные уведомления приходят всегда 24/7")

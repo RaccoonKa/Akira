@@ -2122,6 +2122,7 @@ class CollapsibleToolbarGroup(QWidget):
 class TitleBarFadeContainer(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setFixedHeight(30)
         self._fade_anim = None
         self._fade_pixmap = None
         self._fade_opacity = 1.0
@@ -2181,7 +2182,7 @@ class TitleBarFadeContainer(QWidget):
         self._fade_opacity = float(val)
         self.update()
 
-    def animate_mode_switch(self, swap_callback, fade_out_ms: int = 160, fade_in_ms: int = 200):
+    def animate_mode_switch(self, swap_callback, fade_out_ms: int = 220, fade_in_ms: int = 260):
         if self._fade_anim is not None:
             try:
                 self._fade_anim.stop()
@@ -2195,10 +2196,10 @@ class TitleBarFadeContainer(QWidget):
 
         self._pending_swap = swap_callback
         out_anim = QVariantAnimation(self)
-        out_anim.setDuration(max(60, int(fade_out_ms)))
+        out_anim.setDuration(max(80, int(fade_out_ms)))
         out_anim.setStartValue(float(self._fade_opacity))
         out_anim.setEndValue(0.0)
-        out_anim.setEasingCurve(QEasingCurve.Type.InCubic)
+        out_anim.setEasingCurve(QEasingCurve.Type.InOutSine)
         out_anim.valueChanged.connect(self._on_opacity_step)
 
         def _on_faded_out():
@@ -2217,10 +2218,10 @@ class TitleBarFadeContainer(QWidget):
             self._fade_opacity = 0.0
             self._capture_snapshot()
             in_anim = QVariantAnimation(self)
-            in_anim.setDuration(max(80, int(fade_in_ms)))
+            in_anim.setDuration(max(100, int(fade_in_ms)))
             in_anim.setStartValue(0.0)
             in_anim.setEndValue(1.0)
-            in_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+            in_anim.setEasingCurve(QEasingCurve.Type.InOutSine)
             in_anim.valueChanged.connect(self._on_opacity_step)
             in_anim.finished.connect(self._finish_fade)
             self._fade_anim = in_anim

@@ -437,6 +437,8 @@ class TTSThread(QThread):
 
         text = expand_year_ordinals_ru(text)
         text = re.sub(r'\b(\d{1,2}):(\d{2})\b', _expand_time, text)
+        text = re.sub(r'\b(\d+)\s{0,2}/\s{0,2}(\d+)\b', r'\1 на \2', text)
+        text = re.sub(r'\b(\d+)\s*[-–—]\s*(\d+)\b', r'\1 \2', text)
 
         emoji_pattern = re.compile(
             "["
@@ -460,7 +462,7 @@ class TTSThread(QThread):
         cleaned = re.sub(r'([аеёиоуыэюяАЕЁИОУЫЭЮЯ])\+', r'\1' + '\u0301', cleaned)
 
         cleaned = cleaned.lower().strip()
-        cleaned = cleaned.replace('!', '.').replace(';', ',').replace('—', '-')
+        cleaned = cleaned.replace('!', '.').replace(';', ',').replace('—', '-').replace('–', '-')
         cleaned = re.sub(r'\.+', '.', cleaned)
         cleaned = re.sub(r'[^\w\s\.,!?\-\u0301]', '', cleaned)
         cleaned = re.sub(r'\s+', ' ', cleaned).strip()
