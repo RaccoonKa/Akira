@@ -169,7 +169,7 @@ DEFAULT_CONFIG = {
     "is_game_mode": False,
     "is_mini_mode": False,
     "is_whisper_mode": False,
-    "is_ambient_chatter_enabled": True,
+    "is_ambient_chatter_enabled": False,
     "live_vision_enabled": False,
     "live_vision_ambient_enabled": False,
     "telegram_cloud_chat_enabled": True,

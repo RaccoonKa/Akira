@@ -262,7 +262,7 @@ class MainWindow(QWidget):
 
         self.is_muted = self.config.get("is_muted", False) if isinstance(self.config, dict) else False
         self.is_game_mode = bool(self.config.get("is_game_mode", False)) if isinstance(self.config, dict) else False
-        self.is_ambient_chatter_enabled = bool(self.config.get("is_ambient_chatter_enabled", True)) if isinstance(self.config, dict) else True
+        self.is_ambient_chatter_enabled = (str(self.config.get("chattiness_mode", "balanced") or "balanced").strip().lower() == "chatty") if isinstance(self.config, dict) else False
         self._ambient_recent = []
         self._last_user_interaction_ts = time.time()
         self.ambient_worker = None

@@ -124,8 +124,7 @@ def convert_audio_to_wav(src_path: str, dst_path: str) -> bool:
 
 SPEECH_HINTS = {
     "autostart": "Включив автозапуск, я буду просыпаться одновременно с твоим компьютером. Тебе даже не придётся искать мою иконку — я сразу буду тут, готова помогать.",
-    "ambient_chatter": "Когда тумблер включён, я иногда сама вставляю короткие живые реплики вслух во время нашей работы. Если хочется полной тишины без спонтанных комментариев — просто отключи его.",
-    "chattiness_mode": "Управляет частотой моих фоновых инициативных сообщений: Тихоня (1–2 в день), Баланс (3–5 в день) или Болтушка (5–7 в день). Срочные уведомления приходят всегда 24/7.",
+    "chattiness_mode": "Управляет частотой моих фоновых инициативных сообщений: Тихоня (1–2 в день), Баланс (3–5 в день) или Болтушка (5–7 в день + живые спонтанные комментарии вслух). Срочные уведомления приходят всегда 24/7.",
     "theme": "Выбирай комфортное оформление интерфейса: тёплая тёмная ночь или светлый шёлковый фарфор.",
     "framerate": "Выбирай частоту кадров, сбалансированный режим на шестьдесят кадров подходит для слабого компьютера, а ультра-режим на сто двадцать кадров делает частицы и анимации идеально мягкими.",
     "voice_volume": "Ползунок регулирует громкость моей речи относительно системного звука!",
@@ -2022,6 +2021,27 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
 
         self.card_sys.add_layout(row_sys_top)
 
+        row_chatty = QFrame(self.card_sys.content_widget)
+        row_chatty.setObjectName("BentoCell")
+        row_chatty_l = QHBoxLayout(row_chatty)
+        row_chatty_l.setContentsMargins(8, 6, 8, 6)
+        row_chatty_l.setSpacing(6)
+        lbl_chatty = QLabel("Инициативность Акиры")
+        lbl_chatty.setObjectName("ToggleLabel")
+        lbl_chatty.setFont(QFont(self.font_family, 10))
+        row_chatty_l.addWidget(lbl_chatty)
+        row_chatty_l.addStretch()
+        row_chatty_l.addWidget(self._create_hint_button("chattiness_mode"))
+        self.chattiness_combo = NoScrollComboBox(row_chatty)
+        self.chattiness_combo.setObjectName("SettingCombo")
+        self.chattiness_combo.setFont(QFont(self.font_family, 9))
+        self.chattiness_combo.setFixedWidth(105)
+        self.chattiness_combo.addItem("Тихоня", "quiet")
+        self.chattiness_combo.addItem("Баланс", "balanced")
+        self.chattiness_combo.addItem("Болтушка", "chatty")
+        row_chatty_l.addWidget(self.chattiness_combo)
+        self.card_sys.add_widget(row_chatty)
+
         row_vol = QFrame(self.card_sys.content_widget)
         row_vol.setObjectName("BentoCell")
         row_vol_l = QHBoxLayout(row_vol)
@@ -2040,20 +2060,6 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         self.voice_slider.valueChanged.connect(self._on_volume_slider_changed)
         row_vol_l.addWidget(self.voice_slider)
         self.card_sys.add_widget(row_vol)
-
-        row_chatter = QFrame(self.card_sys.content_widget)
-        row_chatter.setObjectName("BentoCell")
-        row_chatter_l = QHBoxLayout(row_chatter)
-        row_chatter_l.setContentsMargins(8, 6, 8, 6)
-        lbl_chatter = QLabel("Живые комментарии")
-        lbl_chatter.setObjectName("ToggleLabel")
-        lbl_chatter.setFont(QFont(self.font_family, 10))
-        row_chatter_l.addWidget(lbl_chatter)
-        row_chatter_l.addStretch()
-        row_chatter_l.addWidget(self._create_hint_button("ambient_chatter"))
-        self.ambient_chatter_toggle = ModernToggle(parent=row_chatter)
-        row_chatter_l.addWidget(self.ambient_chatter_toggle)
-        self.card_sys.add_widget(row_chatter)
 
         row_alarm = QFrame(self.card_sys.content_widget)
         row_alarm.setObjectName("BentoCell")
@@ -2116,35 +2122,6 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         self.pair_btn.clicked.connect(self._open_telegram_pairing)
         row_tg_l.addWidget(self.pair_btn)
         self.card_sys.add_widget(row_tg)
-
-        row_chatty = QFrame(self.card_sys.content_widget)
-        row_chatty.setObjectName("BentoCell")
-        row_chatty_outer = QVBoxLayout(row_chatty)
-        row_chatty_outer.setContentsMargins(8, 6, 8, 6)
-        row_chatty_outer.setSpacing(3)
-        row_chatty_top = QHBoxLayout()
-        row_chatty_top.setContentsMargins(0, 0, 0, 0)
-        row_chatty_top.setSpacing(6)
-        lbl_chatty = QLabel("Инициативность Акиры")
-        lbl_chatty.setObjectName("ToggleLabel")
-        lbl_chatty.setFont(QFont(self.font_family, 10))
-        row_chatty_top.addWidget(lbl_chatty)
-        row_chatty_top.addStretch()
-        row_chatty_top.addWidget(self._create_hint_button("chattiness_mode"))
-        self.chattiness_combo = NoScrollComboBox(row_chatty)
-        self.chattiness_combo.setObjectName("SettingCombo")
-        self.chattiness_combo.setFont(QFont(self.font_family, 9))
-        self.chattiness_combo.setFixedWidth(122)
-        self.chattiness_combo.addItem("Тихоня", "quiet")
-        self.chattiness_combo.addItem("Баланс", "balanced")
-        self.chattiness_combo.addItem("Болтушка", "chatty")
-        row_chatty_top.addWidget(self.chattiness_combo)
-        row_chatty_outer.addLayout(row_chatty_top)
-        lbl_chatty_note = QLabel("Срочные уведомления приходят всегда 24/7")
-        lbl_chatty_note.setObjectName("BentoStatusIdle")
-        lbl_chatty_note.setFont(QFont(self.font_family, 8))
-        row_chatty_outer.addWidget(lbl_chatty_note)
-        self.card_sys.add_widget(row_chatty)
 
         scroll_layout.addWidget(self.card_sys)
 
@@ -2667,7 +2644,6 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         self.name_input.editingFinished.connect(self.auto_save)
         self.gender_combo.currentIndexChanged.connect(self.auto_save)
         self.autostart_toggle.toggled.connect(self.auto_save)
-        self.ambient_chatter_toggle.toggled.connect(self.auto_save)
         self.theme_combo.currentIndexChanged.connect(self.auto_save)
         self.voice_slider.sliderReleased.connect(self.auto_save)
         self.alarm_sound_combo.currentIndexChanged.connect(self.auto_save)
@@ -3872,7 +3848,6 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
     def _update_theme_ui(self):
         for tog in (
             self.autostart_toggle,
-            self.ambient_chatter_toggle,
             self.face_rec_toggle,
             self.eye_tracking_toggle,
             self.gestures_toggle,
@@ -3909,7 +3884,6 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         modules = cfg.get("modules", {})
 
         self.autostart_toggle.setChecked(cfg.get("autostart", False))
-        self.ambient_chatter_toggle.setChecked(bool(cfg.get("is_ambient_chatter_enabled", True)))
         self._refresh_voiceprint_ui()
 
         theme_val = cfg.get("theme", "dark").lower()
@@ -4052,12 +4026,6 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         config_data["autostart"] = autostart_val
         self._apply_autostart(autostart_val)
 
-        chatter_val = self.ambient_chatter_toggle.isChecked()
-        config_data["is_ambient_chatter_enabled"] = chatter_val
-        parent_win = self.parent()
-        if parent_win is not None and hasattr(parent_win, "set_ambient_chatter_enabled"):
-            parent_win.set_ambient_chatter_enabled(chatter_val)
-
         theme_val = self.theme_combo.currentData()
         config_data["theme"] = theme_val
         if theme_val != self.current_theme:
@@ -4071,6 +4039,11 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         prev_chattiness = str(config_data.get("chattiness_mode") or "balanced").strip().lower()
         new_chattiness = str(self.chattiness_combo.currentData() or "balanced").strip().lower()
         config_data["chattiness_mode"] = new_chattiness
+        chatter_val = new_chattiness == "chatty"
+        config_data["is_ambient_chatter_enabled"] = chatter_val
+        parent_win = self.parent()
+        if parent_win is not None and hasattr(parent_win, "set_ambient_chatter_enabled"):
+            parent_win.set_ambient_chatter_enabled(chatter_val)
         if new_chattiness != prev_chattiness:
             try:
                 from services.telegram.telegram_bot import send_chattiness_mode

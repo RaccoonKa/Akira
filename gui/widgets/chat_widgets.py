@@ -1027,6 +1027,9 @@ class ChatHistoryFeed(SmoothScrollArea):
         parent=None,
     ):
         super().__init__(parent)
+        self._wheel_step_mult = 0.45
+        self._friction = 0.92
+        self._max_velocity = 5.5
         self.font_family = font_family
         self.chat_font_family = chat_font_family or font_family
         self.current_theme = theme

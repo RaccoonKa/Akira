@@ -216,6 +216,8 @@ class SmoothScrollArea(QScrollArea):
         self._current_pos = 0.0
         self._velocity = 0.0
         self._friction = 0.94
+        self._wheel_step_mult = 1.0
+        self._max_velocity = 12.0
         self._auto_target = None
         self.user_scrolled_up = False
         self._internal_scroll = False
@@ -295,11 +297,12 @@ class SmoothScrollArea(QScrollArea):
         p_delta = event.pixelDelta().y()
         a_delta = event.angleDelta().y()
 
+        step_mult = float(getattr(self, "_wheel_step_mult", 1.0))
         if p_delta != 0:
-            impulse = -p_delta * 0.13
+            impulse = -p_delta * 0.13 * step_mult
             scrolling_up = p_delta > 0
         elif a_delta != 0:
-            impulse = -(a_delta / 120.0) * 2.65
+            impulse = -(a_delta / 120.0) * 2.65 * step_mult
             scrolling_up = a_delta > 0
         else:
             super().wheelEvent(event)
@@ -316,8 +319,9 @@ class SmoothScrollArea(QScrollArea):
             self._current_pos = float(v_bar.value())
             self._velocity = 0.0
 
+        max_vel = float(getattr(self, "_max_velocity", 12.0))
         self._velocity += impulse
-        self._velocity = max(-12.0, min(12.0, self._velocity))
+        self._velocity = max(-max_vel, min(max_vel, self._velocity))
 
         if not self._timer.isActive():
             self._timer.start()
