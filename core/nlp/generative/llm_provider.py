@@ -225,11 +225,16 @@ class LLMProvider:
         ("Uchū", "uchuu"),
     ]
 
-    def __init__(self, max_history=10):
+    MAX_COMPACT_HISTORY_MESSAGES = 60
+    MAX_HISTORY_CHARS = 28000
+    MIN_GUARANTEED_HISTORY_MESSAGES = 12
+
+    def __init__(self, max_history=60):
         self.max_history = max_history
         self.history = []
         self.compact_history = []
-        self.max_compact_history = 14
+        self.max_compact_history = self.MAX_COMPACT_HISTORY_MESSAGES
+        self.max_history_chars = self.MAX_HISTORY_CHARS
         self._history_lock = threading.RLock()
         self.memory = MemoryManager()
         self.lore_rag = LoreRAG()
@@ -957,7 +962,7 @@ class LLMProvider:
         now_ts = time.time()
         with self._history_lock:
             self.history.append({"role": "assistant", "content": clean})
-            max_msgs = self.max_history * 2
+            max_msgs = max(1, int(self.max_history))
             if len(self.history) > max_msgs:
                 self.history = self.history[-max_msgs:]
             if source in ("compact", "telegram"):
@@ -965,7 +970,7 @@ class LLMProvider:
                 if len(self.compact_history) > self.max_compact_history:
                     self.compact_history = self.compact_history[-self.max_compact_history:]
 
-    def export_compact_snapshot(self, max_messages: int = 14, max_chars: int = 1800) -> list[dict]:
+    def export_compact_snapshot(self, max_messages: int = 60, max_chars: int = 1800) -> list[dict]:
         with self._history_lock:
             snapshot = []
             for item in self.compact_history[-max_messages:]:
@@ -1017,10 +1022,56 @@ class LLMProvider:
             logger.debug("Cloud timestamp parse failed for %r: %s", text, exc)
             return 0.0
 
+    @staticmethod
+    def _estimate_message_chars(message: dict) -> int:
+        if not isinstance(message, dict):
+            return 0
+        content = message.get("content", "")
+        if isinstance(content, str):
+            return len(content)
+        if isinstance(content, list):
+            total = 0
+            for part in content:
+                if isinstance(part, dict):
+                    if part.get("type") == "text":
+                        total += len(str(part.get("text") or ""))
+                    elif part.get("type") == "image_url":
+                        total += 256
+                elif isinstance(part, str):
+                    total += len(part)
+            return total
+        return len(str(content or ""))
+
+    @classmethod
+    def trim_messages_by_window(
+        cls,
+        messages: list[dict],
+        max_messages: int = 60,
+        max_chars: int = 28000,
+        min_guaranteed: int = 12,
+    ) -> list[dict]:
+        if not messages:
+            return []
+        msg_limit = max(1, int(max_messages))
+        char_limit = max(1, int(max_chars))
+        guaranteed = max(1, min(int(min_guaranteed), msg_limit))
+        tail = list(messages)[-msg_limit:]
+        selected: list[dict] = []
+        total_chars = 0
+        for msg in reversed(tail):
+            msg_len = cls._estimate_message_chars(msg)
+            if len(selected) < guaranteed or (total_chars + msg_len <= char_limit):
+                selected.append(msg)
+                total_chars += msg_len
+            else:
+                break
+        selected.reverse()
+        return selected
+
     def merge_cloud_history(
         self,
         cloud_messages: list[dict],
-        max_turns: int = 14,
+        max_turns: int = 60,
         extract_facts: bool = True,
     ) -> int:
         valid = []
@@ -1081,6 +1132,40 @@ class LLMProvider:
                         logger.debug("Cloud history memory extraction skipped: %s", exc)
 
         return len(valid)
+
+    def replace_synced_context(
+        self,
+        cloud_messages: list[dict],
+        max_turns: int = 60,
+    ) -> int:
+        valid = []
+        for msg in (cloud_messages or []):
+            if not isinstance(msg, dict):
+                continue
+            role = msg.get("role")
+            content = str(msg.get("content", "")).strip()
+            if role in ("user", "assistant") and content:
+                created_at = self._parse_cloud_ts(msg.get("created_at"))
+                try:
+                    msg_id = int(msg.get("id") or 0)
+                except (TypeError, ValueError):
+                    msg_id = 0
+                valid.append((created_at, msg_id, role, content))
+        if not valid:
+            return 0
+        valid.sort(key=lambda item: (item[0], item[1]))
+        limit = max(1, int(max_turns))
+        trimmed = valid[-limit:]
+        rebuilt: list[dict] = []
+        for created_at, _, role, raw_content in trimmed:
+            entry: dict = {"role": role, "content": raw_content[:1800]}
+            if created_at > 0:
+                entry["created_at"] = created_at
+            rebuilt.append(entry)
+        with self._history_lock:
+            self.history = [{"role": m["role"], "content": m["content"]} for m in rebuilt[-self.max_history:]]
+            self.compact_history = [dict(m) for m in rebuilt[-self.max_compact_history:]]
+        return len(rebuilt)
 
     def _snapshot_history(self) -> list[dict]:
         with self._history_lock:
@@ -1296,9 +1381,11 @@ class LLMProvider:
                 return budget_msg
 
         history_snapshot = self._snapshot_history()
-        messages_history = history_snapshot + [{"role": "user", "content": user_text}]
-        if len(messages_history) > self.max_history:
-            messages_history = messages_history[-self.max_history:]
+        messages_history = self.trim_messages_by_window(
+            history_snapshot + [{"role": "user", "content": user_text}],
+            max_messages=self.max_history,
+            max_chars=self.max_history_chars,
+        )
 
         answer = ""
         active_client = None

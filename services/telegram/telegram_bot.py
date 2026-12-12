@@ -436,7 +436,7 @@ def build_context_snapshot_payload(parser=None, device_offline_transition: bool 
     memory_summary = ""
     if llm is not None:
         if hasattr(llm, "export_compact_snapshot"):
-            messages = llm.export_compact_snapshot(max_messages=14, max_chars=1800)
+            messages = llm.export_compact_snapshot(max_messages=60, max_chars=1800)
         mem = getattr(llm, "memory", None)
         if mem is not None and hasattr(mem, "get_memory_summary"):
             memory_summary = mem.get_memory_summary(max_chars=2000)
@@ -975,7 +975,7 @@ class TelegramBotThread(QThread):
                 if llm is not None and hasattr(llm, "merge_cloud_history"):
                     has_server_ops = bool(fresh_ops) and ops_applied_ok
                     try:
-                        llm.merge_cloud_history(fresh, extract_facts=not has_server_ops)
+                        llm.merge_cloud_history(fresh, max_turns=60, extract_facts=not has_server_ops)
                     except TypeError:
                         llm.merge_cloud_history(fresh)
                 _render_pulled_messages_to_ui(fresh)
@@ -1005,6 +1005,17 @@ class TelegramBotThread(QThread):
                 self.cloud_history_pulled.emit(list(incoming))
             except Exception as exc:
                 logger.debug("Cloud history continuity signal skipped: %s", exc)
+            return
+
+        if action == "replace_synced_context":
+            incoming = data.get("messages") or []
+            parser = get_command_parser() if incoming else None
+            llm = getattr(parser, "llm", None) if parser is not None else None
+            if llm is not None and hasattr(llm, "replace_synced_context"):
+                try:
+                    llm.replace_synced_context(incoming, max_turns=60)
+                except Exception as exc:
+                    logger.debug("replace_synced_context skipped: %s", exc)
             return
 
         if action == "cloud_history_acked":

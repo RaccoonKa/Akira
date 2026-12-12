@@ -81,7 +81,7 @@ class TestStage10AmbientChatter(unittest.TestCase):
         from gui.windows.chat_window import MainWindow
 
         app = QApplication.instance() or QApplication(sys.argv)
-        w = MainWindow({"is_ambient_chatter_enabled": True, "theme": "dark"})
+        w = MainWindow({"chattiness_mode": "chatty", "theme": "dark"})
         try:
             self.assertFalse(hasattr(w, "chatter_btn"))
             self.assertTrue(hasattr(w, "toolbar_toggle_btn"))

@@ -41,7 +41,7 @@ class TelegramPairDialog(QDialog):
 
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setFixedSize(380, 500)
+        self.setFixedSize(380, 550)
         self.setStyleSheet(get_main_style(self.current_theme))
 
         self.token = uuid.uuid4().hex[:10]
@@ -150,6 +150,25 @@ class TelegramPairDialog(QDialog):
         link_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         link_lbl.setOpenExternalLinks(True)
         layout.addWidget(link_lbl)
+
+        self.approval_notice_lbl = QLabel(
+            "⚠ Доступ к боту выдаётся вручную: после нажатия «Старт» заявка отправится "
+            "разработчику, и подключение заработает только после его одобрения."
+        )
+        self.approval_notice_lbl.setFont(QFont(self.font_family, 9))
+        self.approval_notice_lbl.setWordWrap(True)
+        if self.current_theme == "light":
+            notice_style = (
+                "color: #92400e; background-color: rgba(245, 158, 11, 0.14); "
+                "border: 1px solid rgba(217, 119, 6, 0.35); border-radius: 8px; padding: 6px 8px;"
+            )
+        else:
+            notice_style = (
+                "color: #fde68a; background-color: rgba(251, 191, 36, 0.12); "
+                "border: 1px solid rgba(251, 191, 36, 0.32); border-radius: 8px; padding: 6px 8px;"
+            )
+        self.approval_notice_lbl.setStyleSheet(notice_style)
+        layout.addWidget(self.approval_notice_lbl)
 
         self.status_lbl = QLabel("Ожидание нажатия кнопки 'Старт'...")
         self.status_lbl.setFont(QFont(self.font_family, 10))
