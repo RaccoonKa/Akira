@@ -1,5 +1,6 @@
 import datetime
-from typing import Any
+import re
+from typing import Any, Callable
 
 from core.logger import get_logger
 
@@ -9,6 +10,20 @@ CHATTINESS_MODES = ("quiet", "balanced", "chatty")
 DEFAULT_CHATTINESS_MODE = "balanced"
 USER_ACTIVITY_PING_COOLDOWN_SEC = 60.0
 PROACTIVE_CATEGORIES = ("urgent", "care", "spark", "banter")
+MIN_FOLLOWUP_DELAY_SEC = 120
+MAX_FOLLOWUP_DELAY_SEC = 43200
+
+FOLLOWUP_TAG_REGEX = re.compile(
+    r"\[\[FOLLOWUP:\s*(\d+)\s*([mhчм])\s*(?:\|\s*(.*?))?\]\]",
+    re.IGNORECASE,
+)
+
+NATURAL_PROMISE_REGEX = re.compile(
+    r"(?:напишу|вернусь|проверю|разбужу|загляну|спрошу|пингану|постучусь)"
+    r"[^.!?\n]{0,35}?через\s+"
+    r"(?:(\d+)\s*(минут\w*|мин|час\w*|ч)|(полчаса|полтора\s+часа))",
+    re.IGNORECASE,
+)
 
 
 def normalize_chattiness_mode(mode: str | None) -> str:
@@ -106,3 +121,77 @@ def deliver_proactive_dispatch_to_main_window(
             logger.debug("Care state mark_discussed after proactive care skipped: %s", exc)
 
     return True
+
+
+def _clamp_followup_delay(raw_seconds: int) -> int:
+    return max(MIN_FOLLOWUP_DELAY_SEC, min(MAX_FOLLOWUP_DELAY_SEC, int(raw_seconds)))
+
+
+def extract_and_schedule_followup(
+    raw_text: str,
+    send_event_cb: Callable[..., Any] | None = None,
+) -> str:
+    if not raw_text:
+        return ""
+
+    text = str(raw_text)
+    delay_sec = 0
+    reason = ""
+
+    tag_match = FOLLOWUP_TAG_REGEX.search(text)
+    if tag_match:
+        amount = int(tag_match.group(1))
+        unit = tag_match.group(2).lower()
+        raw_reason = str(tag_match.group(3) or "").strip()
+        mult = 3600 if unit in ("h", "ч") else 60
+        delay_sec = _clamp_followup_delay(amount * mult)
+        reason = raw_reason
+        clean_text = FOLLOWUP_TAG_REGEX.sub("", text)
+        clean_text = re.sub(r"[ \t]{2,}", " ", clean_text)
+        clean_text = re.sub(r"\n{3,}", "\n\n", clean_text).strip()
+    else:
+        clean_text = text.strip()
+        promise_match = NATURAL_PROMISE_REGEX.search(clean_text)
+        if promise_match:
+            num_str = promise_match.group(1)
+            unit_str = (promise_match.group(2) or "").lower()
+            word_span = (promise_match.group(3) or "").lower()
+            if word_span:
+                raw_sec = 5400 if "полтора" in word_span else 1800
+            elif num_str:
+                val = int(num_str)
+                raw_sec = val * 3600 if unit_str.startswith("ч") else val * 60
+            else:
+                raw_sec = 0
+            if raw_sec > 0:
+                delay_sec = _clamp_followup_delay(raw_sec)
+                reason = promise_match.group(0).strip()
+
+    if delay_sec >= MIN_FOLLOWUP_DELAY_SEC:
+        payload_text = (reason or clean_text[:120]).strip()
+        if callable(send_event_cb):
+            try:
+                send_event_cb(
+                    category="spark",
+                    source="desktop_followup",
+                    payload={"text": payload_text},
+                    delay_sec=delay_sec,
+                )
+            except Exception as exc:
+                logger.debug("Followup custom callback failed: %s", exc)
+        else:
+            try:
+                from services.telegram import telegram_bot as tg_mod
+                ws_client = getattr(tg_mod, "active_ws_client", None)
+                loop = getattr(ws_client, "loop", None) if ws_client is not None else None
+                if loop is not None and loop.is_running():
+                    tg_mod.send_proactive_event(
+                        category="spark",
+                        source="desktop_followup",
+                        payload={"text": payload_text},
+                        delay_sec=delay_sec,
+                    )
+            except Exception as exc:
+                logger.debug("Followup WS schedule skipped: %s", exc)
+
+    return clean_text

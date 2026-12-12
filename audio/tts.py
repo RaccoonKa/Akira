@@ -551,18 +551,15 @@ class TTSThread(QThread):
         if not raw_text:
             return []
 
-        # 1. Заменяем явные маркеры смеха (*хихикает*, *смеется* и т.д.) на токен смеха ДО clean_voice_text,
-        # так как clean_voice_text иначе вырежет их как сценические ремарки в звездочках.
-        marked = LAUGH_REGEX.sub(" @@@AKIRALAUGH@@@ ", raw_text)
+        raw_clean = re.sub(r'\[\[FOLLOWUP:[^\]]*\]\]', ' ', raw_text, flags=re.IGNORECASE)
+        marked = LAUGH_REGEX.sub(" @@@AKIRALAUGH@@@ ", raw_clean)
 
-        # 2. Автоматически добавляем смех перед шутливыми фразами («Шучу», «Пошутила» и т.п.)
         joke_pattern = re.compile(r'(?:(?<=[.!?…—–\n])\s*|\b|^)([Шш]учу\b|[Пп]ошутила\b|[Шш]утка\b)')
         marked = joke_pattern.sub(r' @@@AKIRALAUGH@@@ \1', marked)
 
-        # 3. Схлопываем идущие подряд токены смеха в один
         marked = re.sub(r'(?:\s*@@@AKIRALAUGH@@@\s*)+', ' @@@AKIRALAUGH@@@ ', marked).strip()
 
-        # 4. Вырезаем любые оставшиеся действия/ремарки (*улыбается*, [вздыхает]), не связанные со смехом
+        marked = re.sub(r'(?<!\*)\*[^*\n]{2,45}\*(?!\*)', ' ', marked)
         marked = NON_LAUGH_ACTION_REGEX.sub(" ", marked)
 
         tokens = marked.split("@@@AKIRALAUGH@@@")
@@ -598,7 +595,8 @@ class TTSThread(QThread):
 
         segments = self._parse_speech_and_laugh_segments(raw_text)
         if not segments:
-            cleaned = self._clean_text_for_tts(raw_text)
+            fallback_voice = clean_voice_text(raw_text)
+            cleaned = self._clean_text_for_tts(fallback_voice) if fallback_voice else ""
             if cleaned and re.search(r'[a-zа-яё0-9]', cleaned):
                 segments = [('sentence', cleaned)]
 

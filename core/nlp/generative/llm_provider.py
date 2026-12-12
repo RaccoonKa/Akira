@@ -922,6 +922,12 @@ class LLMProvider:
             except Exception as exc:
                 logger.debug("Care state mark_discussed skipped: %s", exc)
 
+        try:
+            from services.proactive_director import extract_and_schedule_followup
+            ans = extract_and_schedule_followup(ans)
+        except Exception as exc:
+            logger.debug("Followup extraction skipped: %s", exc)
+
         return ans
 
     def _record_compact_turn(self, user_text: str, assistant_text: str, source: str = "compact"):

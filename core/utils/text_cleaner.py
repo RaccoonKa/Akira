@@ -15,6 +15,19 @@ CHAT_ACTION_TAG_REGEX = re.compile(
     re.IGNORECASE
 )
 
+VOICE_ASTERISK_ACTION_REGEX = re.compile(r'(?<!\*)\*[^*\n]{2,45}\*(?!\*)')
+FOLLOWUP_TAG_STRIP_REGEX = re.compile(r'\[\[FOLLOWUP:[^\]]*\]\]', re.IGNORECASE)
+CHAT_LAUGH_TAG_REGEX = re.compile(
+    r'(?:'
+    r'(?<!\*)\*\s*[^*\n]{0,24}?(?:сме[её]т?ся|хихик\w*)\s*\*(?!\*)'
+    r'|'
+    r'\[\s*[^\d\]\n]*?(?:сме[еёх]|хихик)[^\d\]\n]*?\]'
+    r'|'
+    r'\(\s*[^\)\n]*?(?:сме[еёх]|хихик)[^\)\n]*?\)'
+    r')',
+    re.IGNORECASE,
+)
+
 
 def clean_voice_text(text: str) -> str:
     """
@@ -36,11 +49,11 @@ def clean_voice_text(text: str) -> str:
     text_clean = re.sub(r'```[\s\S]*?```', '. ', text)
     text_clean = re.sub(r'```[a-zA-Z0-9_\-\+#\.]*[ \t]*\r?\n[\s\S]*$', '. ', text_clean)
     text_clean = re.sub(r'\[AKIRA_(?:IMAGE|AUDIO):[^\]]+\]', '', text_clean)
+    text_clean = FOLLOWUP_TAG_STRIP_REGEX.sub(' ', text_clean)
 
-    # 2. Снимаем инлайн-код (убираем обратные кавычки, оставляя читаемый текст)
     text_clean = re.sub(r'`([^`\n]+)`', r'\1', text_clean)
 
-    # 3. Удаляем сценические ремарки
+    text_clean = VOICE_ASTERISK_ACTION_REGEX.sub(" ", text_clean)
     text_clean = CHAT_ACTION_TAG_REGEX.sub(" ", text_clean)
 
     # 4. Снимаем Markdown ссылки [текст](url) -> текст
@@ -98,12 +111,12 @@ def clean_chat_display_text(text: str) -> str:
         code_snippets.append(m.group(0))
         return f"@@@CODEBLOCK{idx}@@@"
 
-    # Защищаем блоки кода, инлайн-код и медиа-теги [AKIRA_IMAGE:...] / [AKIRA_AUDIO:...]
     protected = re.sub(r'```[\s\S]*?```|`[^`\n]+`|\[AKIRA_(?:IMAGE|AUDIO):[^\]]+\]', _store_code, text)
+    protected = FOLLOWUP_TAG_STRIP_REGEX.sub('', protected)
 
     lines = []
     for line in protected.splitlines():
-        line_clean = CHAT_ACTION_TAG_REGEX.sub(" ", line)
+        line_clean = CHAT_LAUGH_TAG_REGEX.sub(" ", line)
         line_clean = re.sub(r'^[,\s!?:;.\-]+', '', line_clean)
         line_clean = re.sub(r'[ \t]+', ' ', line_clean)
         line_clean = re.sub(r'\s+([,.:!?])', r'\1', line_clean).strip()
