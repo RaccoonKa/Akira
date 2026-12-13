@@ -187,22 +187,27 @@ QPushButton#WizardPrimaryBtn:disabled {
 }
 
 QPushButton#WizardActionBtn {
+    background-color: #ded7c4;
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #ede8db, stop:1 #d6cebe);
     color: #121008;
-    border: none;
+    border: 1px solid #ede8db;
     border-radius: 7px;
     padding: 5px 12px;
+    font-weight: bold;
     letter-spacing: 0.6px;
 }
 
 QPushButton#WizardActionBtn:hover {
+    background-color: #ffffff;
     background: #ffffff;
     color: #121008;
 }
 
 QPushButton#WizardActionBtn:disabled {
+    background-color: rgba(120, 115, 95, 0.25);
     background: rgba(120, 115, 95, 0.25);
     color: rgba(222, 215, 196, 0.45);
+    border: 1px solid rgba(120, 115, 95, 0.35);
 }
 
 QPushButton#WizardSecondaryBtn {
@@ -373,19 +378,22 @@ QPushButton#WizardPrimaryBtn:disabled {
 QPushButton#WizardActionBtn {
     background-color: #111318;
     color: #ffffff;
-    border: none;
+    border: 1px solid #111318;
     border-radius: 7px;
     padding: 5px 12px;
+    font-weight: bold;
     letter-spacing: 0.6px;
 }
 
 QPushButton#WizardActionBtn:hover {
     background-color: #2b313d;
+    color: #ffffff;
 }
 
 QPushButton#WizardActionBtn:disabled {
     background-color: rgba(17, 19, 24, 0.20);
     color: rgba(17, 19, 24, 0.45);
+    border: 1px solid rgba(17, 19, 24, 0.22);
 }
 
 QPushButton#WizardSecondaryBtn {
@@ -772,7 +780,8 @@ class OnboardingWizard(QDialog):
         bg_layout.addWidget(self.step_indicator)
 
         self.stack = QStackedWidget()
-        self.stack.setStyleSheet("background: transparent; border: none;")
+        self.stack.setObjectName("WizardStack")
+        self.stack.setStyleSheet("QStackedWidget#WizardStack { background: transparent; border: none; }")
 
         self.step0_widget = self._create_step0_activation()
         self.step1_widget = self._create_step1()
