@@ -8,7 +8,7 @@ from typing import Any
 import httpx
 
 from core.logger import get_logger
-from core.utils.config import get_hub_base_url, get_hub_client_token, get_user_data_path
+from core.utils.config import get_activation_token, get_hub_base_url, get_hub_client_token, get_user_data_path
 
 logger = get_logger("persona_provider")
 
@@ -127,6 +127,9 @@ class PersonaProvider:
         token = get_hub_client_token()
         if token:
             headers["X-Akira-Client-Token"] = token
+        act_token = get_activation_token()
+        if act_token:
+            headers["X-Activation-Token"] = act_token
         return headers
 
     def refresh_from_hub(self, cfg: dict | None = None, force: bool = False) -> dict[str, Any] | None:

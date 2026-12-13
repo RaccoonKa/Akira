@@ -7,7 +7,7 @@ from typing import Any, Awaitable, Callable
 import httpx
 
 from core.logger import get_logger
-from core.utils.config import get_api_key, get_hub_base_url, get_user_data_path, load_config
+from core.utils.config import get_api_key, get_hub_base_url, get_hub_request_headers, get_user_data_path, load_config
 
 logger = get_logger("model_resolver")
 
@@ -177,7 +177,7 @@ class ModelResolver:
             return False
         try:
             with httpx.Client(timeout=self.startup_sync_timeout) as client:
-                resp = client.get(self.vps_url)
+                resp = client.get(self.vps_url, headers=get_hub_request_headers())
                 if resp.status_code != 200:
                     return False
                 payload = resp.json()
@@ -319,7 +319,7 @@ class ModelResolver:
     async def async_fetch_vps_candidates(self, slot: str, excluded: set[str]) -> list[str]:
         try:
             async with httpx.AsyncClient(timeout=self.vps_timeout) as client:
-                resp = await client.get(self.vps_url)
+                resp = await client.get(self.vps_url, headers=get_hub_request_headers())
                 if resp.status_code != 200:
                     return []
                 data = resp.json()

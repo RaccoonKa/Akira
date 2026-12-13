@@ -32,7 +32,7 @@ weather_session.headers.update({
     "Accept": "application/json"
 })
 
-from core.utils.config import get_hub_base_url, get_resource_path, load_config, save_config, get_user_data_path
+from core.utils.config import get_hub_base_url, get_hub_request_headers, get_resource_path, load_config, save_config, get_user_data_path
 from core.system.audio_control import (
     volume_up as _platform_volume_up,
     volume_down as _platform_volume_down,
@@ -1341,6 +1341,7 @@ class SystemActions:
             try:
                 res = weather_session.get(
                     f"{hub_base}/api/weather?city={encoded_city}",
+                    headers=get_hub_request_headers(),
                     timeout=3.5
                 )
                 if res.status_code == 200:

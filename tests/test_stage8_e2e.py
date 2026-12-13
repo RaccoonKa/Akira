@@ -277,7 +277,7 @@ class TestStage8EndToEndVerification(unittest.TestCase):
         self.assertIsNotNone(app)
 
         wiz = OnboardingWizard(dict(DEFAULT_CONFIG))
-        self.assertEqual(wiz.stack.count(), 4)
+        self.assertEqual(wiz.stack.count(), 5)
         wiz.close()
 
         with tempfile.TemporaryDirectory(prefix="akira_s8_ui_") as tmp:
@@ -450,6 +450,7 @@ class TestStage8EndToEndVerification(unittest.TestCase):
             cfg_data = dict(cfg_mod.DEFAULT_CONFIG)
             cfg_data["first_run"] = False
             cfg_data["is_configured"] = True
+            cfg_data["activation_token"] = "test-activation-token"
             cfg_file.write_text(json.dumps(cfg_data), encoding="utf-8")
 
             harness = (

@@ -536,6 +536,17 @@ class LLMProvider:
         now = datetime.datetime.now()
         hour = now.hour
         weekday = now.weekday()
+        ru_weekdays = (
+            "понедельник",
+            "вторник",
+            "среда",
+            "четверг",
+            "пятница",
+            "суббота",
+            "воскресенье",
+        )
+        weekday_ru = ru_weekdays[weekday]
+        calendar_line = f"Текущие дата и время: {now.strftime('%d.%m.%Y %H:%M')}, день недели: {weekday_ru}."
 
         if 6 <= hour < 12:
             time_block = "УТРО (06:00-12:00): Твой биоритм — утренний: ты ещё сладко потягиваешься в кэше, кулеры только разгоняются, вайб свежести, кофе и готовности к новым вершинам."
@@ -549,7 +560,7 @@ class LLMProvider:
         if weekday == 4 and hour >= 16:
             time_block += "\nСЕГОДНЯ ПЯТНИЦА ВЕЧЕР: Официальный ритуал 'Выход в астрал'! Рабочая неделя позади, компилятор уходит на заслуженные выходные, вайб ультра-чилла, забей на стресс."
 
-        sections.append(f"\n\n--- ТЕКУЩИЙ БИОРИТМ И ХРОНОТИП ---\n{time_block}\n---------------------------------")
+        sections.append(f"\n\n--- ТЕКУЩИЙ БИОРИТМ И ХРОНОТИП ---\n{calendar_line}\n{time_block}\n---------------------------------")
 
         try:
             from core.system.activity_tracker import activity_tracker
@@ -613,6 +624,14 @@ class LLMProvider:
             memory_ctx = self.memory.get_memory_context()
             if memory_ctx:
                 sections.append(memory_ctx)
+
+            try:
+                from services.hub_memory_sync import fetch_memory_cards_block
+                cards_block = fetch_memory_cards_block(user_text, limit=5)
+                if cards_block:
+                    sections.append(f"\n\n{cards_block}")
+            except Exception as exc:
+                logger.debug("Hub memory cards injection skipped: %s", exc)
 
             if source in ("compact", "telegram") and self._should_search_studio_history(user_text):
                 archive_ctx = self._build_studio_archive_context(user_text, limit=3)
@@ -953,6 +972,13 @@ class LLMProvider:
                 self.compact_history.append({"role": "assistant", "content": a_clean[:1800], "created_at": now_ts})
             if len(self.compact_history) > self.max_compact_history:
                 self.compact_history = self.compact_history[-self.max_compact_history:]
+
+        if source != "telegram":
+            try:
+                from services.hub_memory_sync import ingest_desktop_turn_async
+                ingest_desktop_turn_async(u_clean, a_clean, created_at=now_ts)
+            except Exception as exc:
+                logger.debug("Hub desktop memory ingest trigger skipped: %s", exc)
 
     def record_assistant_message(self, assistant_text: str, source: str = "compact"):
         from services.vision_observer import strip_base64_images_from_text

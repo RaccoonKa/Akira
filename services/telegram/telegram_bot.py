@@ -26,7 +26,7 @@ if str(ROOT_DIR) not in sys.path:
 from core.nlp.command_parser import CommandParser
 from core.system.actions import SystemActions
 from core.system.git_commit_memory import load_git_commits, scan_git_commits_with_diff
-from core.utils.config import get_api_key, get_hub_base_url, get_hub_ws_url, get_user_data_path, load_config, save_config
+from core.utils.config import get_api_key, get_hub_base_url, get_hub_request_headers, get_hub_ws_url, get_user_data_path, load_config, save_config
 from core.utils.text_cleaner import clean_chat_display_text
 from core.utils.platform_utils import take_screenshot_pil, open_video_capture, subprocess_no_window_kwargs
 
@@ -718,13 +718,16 @@ class TelegramBotThread(QThread):
 
         while self._running and not self._stop_event.is_set() and not self.isInterruptionRequested():
             try:
-                async with websockets.connect(
-                        ws_url,
-                        open_timeout=5,
-                        close_timeout=5,
-                        ping_interval=10,
-                        ping_timeout=5
-                ) as ws:
+                ws_headers = get_hub_request_headers()
+                ws_kwargs = {
+                    "open_timeout": 5,
+                    "close_timeout": 5,
+                    "ping_interval": 10,
+                    "ping_timeout": 5,
+                }
+                if ws_headers:
+                    ws_kwargs["additional_headers"] = ws_headers
+                async with websockets.connect(ws_url, **ws_kwargs) as ws:
                     self.ws = ws
                     _initial_pull_completed = False
                     logger.info("[TelegramBot]: Связь с сервером установлена (UUID: %s)", device_id)

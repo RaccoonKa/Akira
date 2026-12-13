@@ -493,7 +493,8 @@ def main():
 
     config = load_config()
 
-    is_first_run = config.get("first_run", True) and not config.get("is_configured", False)
+    needs_activation = not bool(str(config.get("activation_token", "") or "").strip())
+    is_first_run = (config.get("first_run", True) and not config.get("is_configured", False)) or needs_activation
     if is_first_run:
         wizard = OnboardingWizard(config)
         wizard.setWindowTitle("Akira")
@@ -507,6 +508,8 @@ def main():
 
         wizard.exec()
         config = load_config()
+        if not str(config.get("activation_token", "") or "").strip():
+            sys.exit(0)
 
     window = MainWindow(config, tray_ipc_controller=tray_ipc)
     window.setWindowTitle("Akira")

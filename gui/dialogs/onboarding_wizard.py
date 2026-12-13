@@ -1,9 +1,13 @@
 import os
+import platform
+import socket
 import sys
 import math
 import random
 import shutil
+import threading
 import webbrowser
+import httpx
 from PyQt6.QtWidgets import (
     QDialog, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
     QLabel, QLineEdit, QPushButton, QStackedWidget, QFrame,
@@ -11,7 +15,7 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import (
     Qt, QTimer, QRectF, QPoint, QPointF,
-    QEasingCurve, QVariantAnimation
+    QEasingCurve, QVariantAnimation, pyqtSignal
 )
 from PyQt6.QtGui import (
     QPainter, QPen, QColor, QLinearGradient, QRadialGradient,
@@ -19,7 +23,14 @@ from PyQt6.QtGui import (
 )
 
 from core.logger import get_logger
-from core.utils.config import save_config, load_config, get_user_data_path, get_resource_path
+from core.utils.config import (
+    save_config,
+    load_config,
+    get_user_data_path,
+    get_resource_path,
+    get_hub_base_url,
+    get_or_create_device_uuid,
+)
 
 logger = get_logger("onboarding_wizard")
 from gui.windows.settings_window import ModernToggle, NoScrollComboBox
@@ -170,6 +181,11 @@ QPushButton#WizardPrimaryBtn:hover {
     color: #121008;
 }
 
+QPushButton#WizardPrimaryBtn:disabled {
+    background: rgba(120, 115, 95, 0.25);
+    color: rgba(222, 215, 196, 0.45);
+}
+
 QPushButton#WizardActionBtn {
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #ede8db, stop:1 #d6cebe);
     color: #121008;
@@ -182,6 +198,11 @@ QPushButton#WizardActionBtn {
 QPushButton#WizardActionBtn:hover {
     background: #ffffff;
     color: #121008;
+}
+
+QPushButton#WizardActionBtn:disabled {
+    background: rgba(120, 115, 95, 0.25);
+    color: rgba(222, 215, 196, 0.45);
 }
 
 QPushButton#WizardSecondaryBtn {
@@ -344,6 +365,11 @@ QPushButton#WizardPrimaryBtn:hover {
     background-color: #2b313d;
 }
 
+QPushButton#WizardPrimaryBtn:disabled {
+    background-color: rgba(17, 19, 24, 0.20);
+    color: rgba(17, 19, 24, 0.45);
+}
+
 QPushButton#WizardActionBtn {
     background-color: #111318;
     color: #ffffff;
@@ -355,6 +381,11 @@ QPushButton#WizardActionBtn {
 
 QPushButton#WizardActionBtn:hover {
     background-color: #2b313d;
+}
+
+QPushButton#WizardActionBtn:disabled {
+    background-color: rgba(17, 19, 24, 0.20);
+    color: rgba(17, 19, 24, 0.45);
 }
 
 QPushButton#WizardSecondaryBtn {
@@ -484,14 +515,14 @@ class WizardBackground(QFrame):
 
 
 class StepIndicator(QWidget):
-    def __init__(self, total_steps=4, current_step=0, font_family="Arial", parent=None):
+    def __init__(self, total_steps=5, current_step=0, font_family="Arial", parent=None):
         super().__init__(parent)
         self.total_steps = total_steps
         self.current_step = current_step
         self.font_family = font_family
         self._visual_pos = float(current_step)
         self.current_theme = "dark"
-        self.step_labels = ["01 ПРОФИЛЬ", "02 ИНТЕЛЛЕКТ", "03 СЕНСОРЫ", "04 ЗАПУСК"]
+        self.step_labels = ["01 АКТИВАЦИЯ", "02 ПРОФИЛЬ", "03 ИНТЕЛЛЕКТ", "04 СЕНСОРЫ", "05 ЗАПУСК"]
         self.setFixedHeight(44)
 
         self._anim = QVariantAnimation(self)
@@ -518,7 +549,7 @@ class StepIndicator(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        spacing = 135.0
+        spacing = 105.0
         start_x = (self.width() - (self.total_steps - 1) * spacing) / 2.0
         cy = 13.0
 
@@ -555,7 +586,7 @@ class StepIndicator(QWidget):
 
             if i < len(self.step_labels):
                 painter.setPen(text_col)
-                lbl_rect = QRectF(cx - 58, cy + 9, 116, 18)
+                lbl_rect = QRectF(cx - 48, cy + 9, 96, 18)
                 painter.drawText(lbl_rect, Qt.AlignmentFlag.AlignCenter, self.step_labels[i])
 
         halo = QRadialGradient(current_orb_x, cy, 13)
@@ -648,11 +679,19 @@ class ThemeRevealOverlay(QWidget):
 
 
 class OnboardingWizard(QDialog):
+    _activation_finished = pyqtSignal(bool, str, str, str, str)
+
     def __init__(self, config, parent=None):
         super().__init__(parent)
         self.config = config
         self.drag_position = QPoint()
         self.current_theme = self.config.get("theme", "dark").lower() if isinstance(self.config, dict) else "dark"
+        self._activation_verified = bool(
+            isinstance(self.config, dict) and str(self.config.get("activation_token", "") or "").strip()
+        )
+        self._activation_in_progress = False
+        self._activation_state = "ok" if self._activation_verified else "idle"
+        self._activation_finished.connect(self._on_activation_result)
 
         self._init_window_icon()
         self.setWindowTitle("Akira")
@@ -709,7 +748,7 @@ class OnboardingWizard(QDialog):
         self.header_title.setFont(QFont(self.font_family, 11))
         header_layout.addWidget(self.header_title)
 
-        self.step_counter_lbl = QLabel("ШАГ 1 / 4")
+        self.step_counter_lbl = QLabel("ШАГ 1 / 5")
         self.step_counter_lbl.setObjectName("WizardStepCounter")
         self.step_counter_lbl.setFont(QFont(self.font_family, 8))
         header_layout.addWidget(self.step_counter_lbl)
@@ -729,17 +768,19 @@ class OnboardingWizard(QDialog):
         top_divider.setFixedHeight(1)
         bg_layout.addWidget(top_divider)
 
-        self.step_indicator = StepIndicator(total_steps=4, current_step=0, font_family=self.font_family)
+        self.step_indicator = StepIndicator(total_steps=5, current_step=0, font_family=self.font_family)
         bg_layout.addWidget(self.step_indicator)
 
         self.stack = QStackedWidget()
         self.stack.setStyleSheet("background: transparent; border: none;")
 
+        self.step0_widget = self._create_step0_activation()
         self.step1_widget = self._create_step1()
         self.step2_widget = self._create_step2()
         self.step3_widget = self._create_step3()
         self.step4_widget = self._create_step4()
 
+        self.stack.addWidget(self.step0_widget)
         self.stack.addWidget(self.step1_widget)
         self.stack.addWidget(self.step2_widget)
         self.stack.addWidget(self.step3_widget)
@@ -767,6 +808,7 @@ class OnboardingWizard(QDialog):
         self.next_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.next_btn.setFixedSize(145, 34)
         self.next_btn.clicked.connect(self._go_next)
+        self.next_btn.setEnabled(self._activation_verified)
         btn_row.addWidget(self.next_btn)
 
         bg_layout.addLayout(btn_row)
@@ -811,6 +853,9 @@ class OnboardingWizard(QDialog):
         if hasattr(self, 'lbl_giga_status'):
             c = "#111318" if theme == "light" else "#ded7c4"
             self.lbl_giga_status.setStyleSheet(f"color: {c}; background: transparent;")
+
+        if hasattr(self, '_apply_activation_status_style'):
+            self._apply_activation_status_style()
 
         if hasattr(self, '_rebuild_step4_cards'):
             self._rebuild_step4_cards()
@@ -859,6 +904,181 @@ class OnboardingWizard(QDialog):
         row.setContentsMargins(*padding)
         row.setSpacing(spacing)
         return cell, row
+
+    def _create_step0_activation(self):
+        from gui.ui_helpers import get_monospace_font
+
+        widget = QWidget()
+        layout = QVBoxLayout(widget)
+        layout.setContentsMargins(0, 2, 0, 0)
+        layout.setSpacing(10)
+
+        desc = QLabel(
+            "Для первого запуска Акиры введи одноразовый ключ активации. "
+            "После подтверждения доступ привяжется к этому компьютеру."
+        )
+        desc.setObjectName("WizardDescText")
+        desc.setFont(QFont(self.font_family, 10))
+        desc.setWordWrap(True)
+        layout.addWidget(desc)
+
+        card, card_layout = self._create_card("АКТИВАЦИЯ ЛИЦЕНЗИИ")
+
+        cell_key = QFrame()
+        cell_key.setObjectName("WizardSubCell")
+        cell_l = QVBoxLayout(cell_key)
+        cell_l.setContentsMargins(14, 12, 14, 12)
+        cell_l.setSpacing(10)
+
+        lbl_key = QLabel("Ключ активации")
+        lbl_key.setObjectName("WizardFieldLabel")
+        lbl_key.setFont(QFont(self.font_family, 10))
+        cell_l.addWidget(lbl_key)
+
+        self.activation_key_input = QLineEdit()
+        self.activation_key_input.setObjectName("WizardInput")
+        self.activation_key_input.setFont(get_monospace_font(11))
+        self.activation_key_input.setPlaceholderText("AKIRA-XXXX-XXXX-XXXX")
+        self.activation_key_input.setFixedHeight(36)
+        saved_key = str(self.config.get("activated_key", "") or "").strip() if isinstance(self.config, dict) else ""
+        if self._activation_verified and saved_key:
+            self.activation_key_input.setText(saved_key)
+        self.activation_key_input.returnPressed.connect(self._start_activation)
+        cell_l.addWidget(self.activation_key_input)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+
+        self.btn_paste_activation = QPushButton("ВСТАВИТЬ")
+        self.btn_paste_activation.setObjectName("WizardSecondaryBtn")
+        self.btn_paste_activation.setFont(QFont(self.font_family, 9))
+        self.btn_paste_activation.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_paste_activation.setFixedHeight(32)
+        self.btn_paste_activation.clicked.connect(self._paste_activation_key)
+        btn_row.addWidget(self.btn_paste_activation, 1)
+
+        self.btn_activate = QPushButton("АКТИВИРОВАТЬ")
+        self.btn_activate.setObjectName("WizardActionBtn")
+        self.btn_activate.setFont(QFont(self.font_family, 9))
+        self.btn_activate.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_activate.setFixedHeight(32)
+        self.btn_activate.clicked.connect(self._start_activation)
+        btn_row.addWidget(self.btn_activate, 2)
+
+        cell_l.addLayout(btn_row)
+
+        self.activation_status_lbl = QLabel(
+            "✓ ДОСТУП ПОДТВЕРЖДЁН" if self._activation_verified else "Ожидание ввода ключа активации..."
+        )
+        self.activation_status_lbl.setFont(QFont(self.font_family, 9))
+        self.activation_status_lbl.setWordWrap(True)
+        self._apply_activation_status_style()
+        cell_l.addWidget(self.activation_status_lbl)
+
+        card_layout.addWidget(cell_key)
+        layout.addWidget(card)
+        layout.addStretch()
+        return widget
+
+    def _apply_activation_status_style(self):
+        if not hasattr(self, "activation_status_lbl"):
+            return
+        is_light = self.current_theme == "light"
+        if self._activation_state == "ok":
+            color = "rgb(46, 125, 50)" if is_light else "rgb(102, 187, 106)"
+        elif self._activation_state == "error":
+            color = "rgb(211, 47, 47)" if is_light else "rgb(255, 112, 112)"
+        elif self._activation_state == "pending":
+            color = "rgb(180, 110, 10)" if is_light else "rgb(245, 200, 90)"
+        else:
+            color = "rgb(85, 94, 109)" if is_light else "rgba(255, 253, 231, 0.65)"
+        self.activation_status_lbl.setStyleSheet(f"color: {color}; background: transparent;")
+
+    def _paste_activation_key(self):
+        clip = QApplication.clipboard().text().strip()
+        if clip:
+            self.activation_key_input.setText(clip)
+
+    def _start_activation(self):
+        if self._activation_in_progress:
+            return
+        key_val = self.activation_key_input.text().strip()
+        if not key_val:
+            self._activation_state = "error"
+            self.activation_status_lbl.setText("Введите ключ активации перед проверкой.")
+            self._apply_activation_status_style()
+            return
+
+        hub_url = get_hub_base_url(self.config if isinstance(self.config, dict) else None)
+        if not hub_url:
+            self._activation_state = "error"
+            self.activation_status_lbl.setText("Адрес сервера активации (akira-hub) не настроен.")
+            self._apply_activation_status_style()
+            return
+
+        dev_uuid = get_or_create_device_uuid(self.config if isinstance(self.config, dict) else None)
+        self._activation_in_progress = True
+        self._activation_state = "pending"
+        self.activation_status_lbl.setText("Проверка ключа на сервере...")
+        self._apply_activation_status_style()
+        self.btn_activate.setEnabled(False)
+
+        payload = {
+            "key": key_val,
+            "device_uuid": dev_uuid,
+            "hostname": socket.gethostname(),
+            "platform": platform.system(),
+        }
+        endpoint = f"{hub_url}/api/activate"
+
+        def _worker():
+            try:
+                with httpx.Client(timeout=8.0) as client:
+                    resp = client.post(endpoint, json=payload)
+                data = {}
+                try:
+                    data = resp.json() if resp.content else {}
+                except Exception:
+                    data = {}
+                if resp.status_code == 200 and isinstance(data, dict):
+                    token = str(data.get("activation_token", "") or "").strip()
+                    if data.get("status") == "ok" and token:
+                        self._activation_finished.emit(True, "✓ ДОСТУП ПОДТВЕРЖДЁН", token, key_val, dev_uuid)
+                        return
+                err_msg = ""
+                if isinstance(data, dict):
+                    err_msg = str(data.get("detail") or data.get("message") or "").strip()
+                if not err_msg:
+                    err_msg = f"Ошибка активации (HTTP {resp.status_code}). Проверьте ключ и попробуйте снова."
+                self._activation_finished.emit(False, err_msg, "", key_val, dev_uuid)
+            except httpx.TimeoutException:
+                self._activation_finished.emit(False, "Сервер активации не ответил вовремя (таймаут).", "", key_val, dev_uuid)
+            except Exception as exc:
+                self._activation_finished.emit(False, f"Не удалось связаться с сервером активации: {exc}", "", key_val, dev_uuid)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_activation_result(self, ok: bool, message: str, token: str, key_val: str, dev_uuid: str):
+        self._activation_in_progress = False
+        self.btn_activate.setEnabled(True)
+        if ok and token:
+            cfg = load_config()
+            cfg["activation_token"] = token
+            cfg["activated_key"] = key_val
+            cfg["device_uuid"] = dev_uuid
+            save_config(cfg)
+            self.config = cfg
+            self._activation_verified = True
+            self._activation_state = "ok"
+            self.activation_status_lbl.setText(message or "✓ ДОСТУП ПОДТВЕРЖДЁН")
+            self._apply_activation_status_style()
+            self.next_btn.setEnabled(True)
+        else:
+            self._activation_state = "error"
+            self.activation_status_lbl.setText(message or "Ключ активации отклонён.")
+            self._apply_activation_status_style()
+            if not self._activation_verified:
+                self.next_btn.setEnabled(False)
 
     def _create_step1(self):
         widget = QWidget()
@@ -1335,18 +1555,28 @@ class OnboardingWizard(QDialog):
 
     def _go_next(self):
         cur_idx = self.stack.currentIndex()
-        if cur_idx < self.stack.count() - 1:
-            self._save_current_data()
+        if cur_idx == 0 and not self._activation_verified:
+            self._activation_state = "error"
+            self.activation_status_lbl.setText("Сначала активируй лицензионный ключ, чтобы продолжить.")
+            self._apply_activation_status_style()
+            self.next_btn.setEnabled(False)
+            return
+
+        total_steps = self.stack.count()
+        if cur_idx < total_steps - 1:
+            if cur_idx > 0:
+                self._save_current_data()
             next_idx = cur_idx + 1
             self.stack.setCurrentIndex(next_idx)
             self.step_indicator.set_step(next_idx)
-            self.step_counter_lbl.setText(f"ШАГ {next_idx + 1} / 4")
+            self.step_counter_lbl.setText(f"ШАГ {next_idx + 1} / {total_steps}")
             self.back_btn.show()
+            self.next_btn.setEnabled(True)
 
-            if next_idx == 2:
+            if next_idx == 3:
                 self._update_face_count_btn()
 
-            if next_idx == self.stack.count() - 1:
+            if next_idx == total_steps - 1:
                 self.next_btn.setText("ЗАВЕРШИТЬ ✓")
         else:
             self._save_current_data()
@@ -1354,14 +1584,22 @@ class OnboardingWizard(QDialog):
 
     def _go_back(self):
         cur_idx = self.stack.currentIndex()
+        total_steps = self.stack.count()
         if cur_idx > 0:
             next_idx = cur_idx - 1
             self.stack.setCurrentIndex(next_idx)
             self.step_indicator.set_step(next_idx)
-            self.step_counter_lbl.setText(f"ШАГ {next_idx + 1} / 4")
+            self.step_counter_lbl.setText(f"ШАГ {next_idx + 1} / {total_steps}")
             self.next_btn.setText("ДАЛЕЕ →")
             if next_idx == 0:
                 self.back_btn.hide()
+                self.next_btn.setEnabled(self._activation_verified)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            event.ignore()
+            return
+        super().keyPressEvent(event)
 
     def mousePressEvent(self, event):
         if handle_drag_press(self, event):

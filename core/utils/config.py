@@ -5,6 +5,7 @@ import sys
 import hashlib
 import tempfile
 import urllib.request
+import uuid
 from urllib.parse import urlparse
 from core.utils.platform_utils import get_default_user_data_dir
 from core.logger import get_logger
@@ -102,9 +103,7 @@ def _verify_creator_hash_remote(key_hash: str) -> bool:
         return False
     endpoint = f"{hub_url}/api/auth/verify-creator"
     headers = {"Content-Type": "application/json"}
-    token = get_hub_client_token()
-    if token:
-        headers["X-Akira-Client-Token"] = token
+    headers.update(get_hub_request_headers({}, include_client_token=True))
     body = json.dumps({"key_hash": key_hash}).encode("utf-8")
     req = urllib.request.Request(endpoint, data=body, headers=headers, method="POST")
     try:
@@ -158,6 +157,9 @@ DEFAULT_CONFIG = {
     "autostart": False,
     "first_run": True,
     "is_configured": False,
+    "activation_token": "",
+    "activated_key": "",
+    "device_uuid": "",
     "music_service": "yandex",
     "use_spotify": False,
     "vpn_service": "none",
@@ -353,6 +355,59 @@ def load_config() -> dict:
 def save_config(config_data: dict):
     sanitized, _ = _strip_and_store_secrets(config_data, delete_empty=True)
     _write_raw_config_json(sanitized)
+
+
+def get_activation_token(cfg: dict | None = None) -> str:
+    env_token = os.environ.get("AKIRA_ACTIVATION_TOKEN", "").strip()
+    if env_token:
+        return env_token
+    if isinstance(cfg, dict):
+        tok = str(cfg.get("activation_token", "") or "").strip()
+        if tok:
+            return tok
+    if os.path.exists(CONFIG_FILE):
+        try:
+            with open(CONFIG_FILE, "r", encoding="utf-8") as fh:
+                raw = json.load(fh)
+            if isinstance(raw, dict):
+                tok = str(raw.get("activation_token", "") or "").strip()
+                if tok:
+                    return tok
+        except Exception as exc:
+            logger.debug("Activation token read skipped: %s", exc)
+    return ""
+
+
+def get_or_create_device_uuid(cfg: dict | None = None) -> str:
+    if isinstance(cfg, dict):
+        existing = str(cfg.get("device_uuid", "") or "").strip()
+        if existing:
+            return existing
+    data = cfg if isinstance(cfg, dict) else load_config()
+    dev_id = str(data.get("device_uuid", "") or "").strip()
+    if not dev_id:
+        dev_id = str(uuid.uuid4())
+        data["device_uuid"] = dev_id
+        try:
+            save_config(data)
+        except Exception as exc:
+            logger.debug("Persisting generated device_uuid skipped: %s", exc)
+    return dev_id
+
+
+def get_hub_request_headers(
+    cfg: dict | None = None,
+    include_client_token: bool = True,
+) -> dict[str, str]:
+    headers: dict[str, str] = {}
+    if include_client_token:
+        client_token = get_hub_client_token()
+        if client_token:
+            headers["X-Akira-Client-Token"] = client_token
+    act_token = get_activation_token(cfg)
+    if act_token:
+        headers["X-Activation-Token"] = act_token
+    return headers
 
 
 def get_hub_base_url(cfg: dict | None = None) -> str:
