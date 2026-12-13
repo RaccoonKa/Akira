@@ -274,7 +274,7 @@ class TestStage25ActivationAndHubMemory(unittest.TestCase):
             cfg_dir = tmp_path / "configs"
             cfg_dir.mkdir(parents=True)
             cfg_file = cfg_dir / "config.json"
-            legacy_val = cfg_mod.LEGACY_HUB_URLS[0]
+            legacy_val = "http://203.0.113.50:8000"
             cfg_file.write_text(json.dumps({"hub_url": legacy_val}), encoding="utf-8")
 
             private_dir = tmp_path / "private"

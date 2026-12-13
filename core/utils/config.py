@@ -1,6 +1,7 @@
 import copy
 import json
 import os
+import re
 import sys
 import hashlib
 import tempfile
@@ -50,14 +51,26 @@ AKIRA_GIT_AUTHOR_STRING = f"{AKIRA_GIT_AUTHOR_NAME} <{AKIRA_GIT_AUTHOR_EMAIL}>"
 
 DEFAULT_HUB_URL = ""
 HUB_BASE_URL = DEFAULT_HUB_URL
-LEGACY_HUB_URLS = ("http://185.79.139.120:8000", "185.79.139.120:8000")
+LEGACY_HUB_URLS = ()
+_LEGACY_IPV4_PORT_8000_RE = re.compile(r"^(?:https?://)?(?:\d{1,3}\.){3}\d{1,3}:8000$")
 
 
 def _is_legacy_hub_url(raw_url: str) -> bool:
     norm = str(raw_url or "").strip().rstrip("/").lower()
     if not norm:
         return False
-    return norm in {u.strip().rstrip("/").lower() for u in LEGACY_HUB_URLS}
+    if norm in {u.strip().rstrip("/").lower() for u in LEGACY_HUB_URLS}:
+        return True
+    env_legacy = os.environ.get("AKIRA_LEGACY_HUB_URLS", "")
+    if env_legacy:
+        extra = {u.strip().rstrip("/").lower() for u in env_legacy.split(",") if u.strip()}
+        if norm in extra:
+            return True
+    if _LEGACY_IPV4_PORT_8000_RE.match(norm):
+        host = norm.split("://", 1)[-1].split(":", 1)[0]
+        if not host.startswith(("127.", "10.", "192.168.")):
+            return True
+    return False
 
 
 def _read_private_json_file(filename: str) -> dict:
