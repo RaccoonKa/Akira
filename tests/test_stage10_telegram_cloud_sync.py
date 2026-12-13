@@ -183,7 +183,8 @@ class TestStage10TelegramCloudSync(unittest.TestCase):
                 self.assertTrue(target_file.exists())
                 self.assertFalse(legacy_file.exists())
 
-        with patch.dict(os.environ, {}, clear=False):
+        with patch.dict(os.environ, {}, clear=False), \
+                patch.object(cfg_mod, "_read_private_json_file", return_value={}):
             os.environ.pop("AKIRA_HUB_URL", None)
             self.assertEqual(
                 cfg_mod.get_hub_base_url({"hub_url": "http://10.0.0.5:9000/"}),
@@ -211,7 +212,7 @@ class TestStage10TelegramCloudSync(unittest.TestCase):
                 def json(self):
                     return {"status": "ok", "daily": [{"date": "2026-12-05", "temp_max": 5, "temp_min": 1, "code": 0}]}
 
-            with patch("core.system.actions.weather_session.get", side_effect=lambda url, timeout=None: (seen_weather_urls.append(url), _OkWeatherResp())[1]):
+            with patch("core.system.actions.weather_session.get", side_effect=lambda url, timeout=None, headers=None: (seen_weather_urls.append(url), _OkWeatherResp())[1]):
                 w = SystemActions._fetch_weather_data("Калининград")
                 self.assertIsNotNone(w)
                 self.assertEqual(len(seen_weather_urls), 1)
@@ -345,8 +346,11 @@ class TestStage10TelegramCloudSync(unittest.TestCase):
                 self.assertNotIn(":8000", ws_url)
                 self.assertFalse(ws_url.startswith("ws://"))
 
-                http_ws = cfg_mod.get_hub_ws_url("dev-http-1", {"hub_url": "http://10.0.0.5:9000"})
-                self.assertEqual(http_ws, "ws://10.0.0.5:9000/ws/dev-http-1")
+                self.assertEqual(cfg_mod.get_hub_base_url(stale_cfg), "https://akira-hub.duckdns.org")
+
+                with patch.object(cfg_mod, "_read_private_json_file", return_value={}):
+                    http_ws = cfg_mod.get_hub_ws_url("dev-http-1", {"hub_url": "http://10.0.0.5:9000"})
+                    self.assertEqual(http_ws, "ws://10.0.0.5:9000/ws/dev-http-1")
 
                 https_ws = cfg_mod.get_hub_ws_url("dev-https-2", {"hub_url": "https://akira-hub.duckdns.org"})
                 self.assertEqual(https_ws, "wss://akira-hub.duckdns.org/ws/dev-https-2")

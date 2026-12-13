@@ -50,6 +50,14 @@ AKIRA_GIT_AUTHOR_STRING = f"{AKIRA_GIT_AUTHOR_NAME} <{AKIRA_GIT_AUTHOR_EMAIL}>"
 
 DEFAULT_HUB_URL = ""
 HUB_BASE_URL = DEFAULT_HUB_URL
+LEGACY_HUB_URLS = ("http://185.79.139.120:8000", "185.79.139.120:8000")
+
+
+def _is_legacy_hub_url(raw_url: str) -> bool:
+    norm = str(raw_url or "").strip().rstrip("/").lower()
+    if not norm:
+        return False
+    return norm in {u.strip().rstrip("/").lower() for u in LEGACY_HUB_URLS}
 
 
 def _read_private_json_file(filename: str) -> dict:
@@ -342,10 +350,18 @@ def load_config() -> dict:
         sanitized, _ = _strip_and_store_secrets(cfg, delete_empty=False)
         _write_raw_config_json(sanitized)
 
+    legacy_cleaned = False
+    if _is_legacy_hub_url(cfg.get("hub_url", "")):
+        cfg["hub_url"] = ""
+        legacy_cleaned = True
+
     sanitized, migrated = _strip_and_store_secrets(cfg, delete_empty=False)
-    if migrated > 0:
+    if migrated > 0 or legacy_cleaned:
         _write_raw_config_json(sanitized)
-        logger.info("Migrated %d API secret(s) from config JSON into secure secret store.", migrated)
+        if migrated > 0:
+            logger.info("Migrated %d API secret(s) from config JSON into secure secret store.", migrated)
+        if legacy_cleaned:
+            logger.info("Cleared legacy hub_url from config JSON.")
 
     cfg = _hydrate_secrets_in_memory(cfg)
     cfg["is_developer"] = is_creator_key_valid()
@@ -413,16 +429,24 @@ def get_hub_request_headers(
 def get_hub_base_url(cfg: dict | None = None) -> str:
     env_url = os.environ.get("AKIRA_HUB_URL", "").strip()
     raw = env_url
-    if not raw and isinstance(cfg, dict):
-        raw = str(cfg.get("hub_url", "") or "").strip()
     if not raw:
         private_hub = _read_private_json_file("hub_config.json")
-        raw = str(private_hub.get("hub_url", "") or "").strip()
+        cand = str(private_hub.get("hub_url", "") or "").strip()
+        if cand and not _is_legacy_hub_url(cand):
+            raw = cand
+    if not raw and isinstance(cfg, dict):
+        cand = str(cfg.get("hub_url", "") or "").strip()
+        if cand and not _is_legacy_hub_url(cand):
+            raw = cand
     if not raw and cfg is None:
         data = load_config()
-        raw = str(data.get("hub_url", "") or "").strip()
+        cand = str(data.get("hub_url", "") or "").strip()
+        if cand and not _is_legacy_hub_url(cand):
+            raw = cand
     if not raw:
-        raw = str(DEFAULT_HUB_URL or "").strip()
+        cand = str(DEFAULT_HUB_URL or "").strip()
+        if cand and not _is_legacy_hub_url(cand):
+            raw = cand
     if not raw:
         return ""
     if "://" not in raw:

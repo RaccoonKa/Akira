@@ -106,7 +106,7 @@ class TestStage25ActivationAndHubMemory(unittest.TestCase):
         wiz = OnboardingWizard({"theme": "dark", "activation_token": "", "device_uuid": "dev-42"})
         try:
             wiz.activation_key_input.setText("AKIRA-AAAA-BBBB-CCCC")
-            with patch("gui.dialogs.onboarding_wizard.get_hub_base_url", return_value="http://185.79.139.120:8000"), \
+            with patch("gui.dialogs.onboarding_wizard.get_hub_base_url", return_value="https://hub.example.test"), \
                     patch("gui.dialogs.onboarding_wizard.httpx.Client", _FakeClient), \
                     patch("gui.dialogs.onboarding_wizard.load_config", return_value={"device_uuid": "dev-42"}), \
                     patch("gui.dialogs.onboarding_wizard.save_config", side_effect=lambda c: saved_cfg.update(c)):
@@ -122,7 +122,7 @@ class TestStage25ActivationAndHubMemory(unittest.TestCase):
             self.assertEqual(saved_cfg.get("activation_token"), "tok-new-999")
             self.assertEqual(saved_cfg.get("activated_key"), "AKIRA-AAAA-BBBB-CCCC")
             self.assertEqual(saved_cfg.get("device_uuid"), "dev-42")
-            self.assertEqual(_FakeClient.calls[0][0], "http://185.79.139.120:8000/api/activate")
+            self.assertEqual(_FakeClient.calls[0][0], "https://hub.example.test/api/activate")
             self.assertEqual(_FakeClient.calls[0][1]["key"], "AKIRA-AAAA-BBBB-CCCC")
             self.assertEqual(_FakeClient.calls[0][1]["device_uuid"], "dev-42")
         finally:
@@ -135,7 +135,7 @@ class TestStage25ActivationAndHubMemory(unittest.TestCase):
         wiz_err = OnboardingWizard({"theme": "dark", "activation_token": "", "device_uuid": "dev-43"})
         try:
             wiz_err.activation_key_input.setText("AKIRA-USED-0000-0000")
-            with patch("gui.dialogs.onboarding_wizard.get_hub_base_url", return_value="http://185.79.139.120:8000"), \
+            with patch("gui.dialogs.onboarding_wizard.get_hub_base_url", return_value="https://hub.example.test"), \
                     patch("gui.dialogs.onboarding_wizard.httpx.Client", _FakeClient):
                 wiz_err._start_activation()
                 deadline = time.time() + 3.0
@@ -192,13 +192,14 @@ class TestStage25ActivationAndHubMemory(unittest.TestCase):
                 return _FakeResp(200, {"cards_block": "[КАРТОЧКИ ПАМЯТИ]\n- Проект Akira"})
 
         hms.clear_memory_cards_cache()
-        fake_cfg = {"activation_token": "tok-abc-123", "device_uuid": "dev-777", "hub_url": "http://185.79.139.120:8000"}
-        with patch.object(hms.httpx, "Client", _FakeClient):
+        fake_cfg = {"activation_token": "tok-abc-123", "device_uuid": "dev-777", "hub_url": "https://hub.example.test"}
+        with patch.object(hms.httpx, "Client", _FakeClient), \
+                patch("core.utils.config._read_private_json_file", return_value={}):
             ok = hms.ingest_desktop_turn_blocking("Привет", "Привет, Свят!", created_at=1700000000.0, cfg=fake_cfg)
             self.assertTrue(ok)
             self.assertEqual(len(post_calls), 1)
             url, body, req_headers = post_calls[0]
-            self.assertEqual(url, "http://185.79.139.120:8000/api/memory/ingest")
+            self.assertEqual(url, "https://hub.example.test/api/memory/ingest")
             self.assertEqual(req_headers.get("X-Activation-Token"), "tok-abc-123")
             self.assertEqual(len(body["messages"]), 2)
             self.assertEqual(body["messages"][0]["role"], "user")
@@ -211,7 +212,7 @@ class TestStage25ActivationAndHubMemory(unittest.TestCase):
             self.assertEqual(cards1, cards2)
             self.assertEqual(len(get_calls), 1)
             g_url, g_params, g_headers = get_calls[0]
-            self.assertEqual(g_url, "http://185.79.139.120:8000/api/memory/context")
+            self.assertEqual(g_url, "https://hub.example.test/api/memory/context")
             self.assertEqual(g_params["device_uuid"], "dev-777")
             self.assertEqual(g_params["limit"], 5)
             self.assertEqual(g_headers.get("X-Activation-Token"), "tok-abc-123")
@@ -262,6 +263,50 @@ class TestStage25ActivationAndHubMemory(unittest.TestCase):
             self.assertEqual(se.exception.code, 0)
             fake_wizard.exec.assert_called_once()
             main_win_cls.assert_not_called()
+
+    def test_07_hub_config_priority_and_legacy_ip_migration(self):
+        import json
+        import tempfile
+        from core.utils import config as cfg_mod
+
+        with tempfile.TemporaryDirectory(prefix="akira_hub_mig_") as tmp:
+            tmp_path = Path(tmp)
+            cfg_dir = tmp_path / "configs"
+            cfg_dir.mkdir(parents=True)
+            cfg_file = cfg_dir / "config.json"
+            legacy_val = cfg_mod.LEGACY_HUB_URLS[0]
+            cfg_file.write_text(json.dumps({"hub_url": legacy_val}), encoding="utf-8")
+
+            private_dir = tmp_path / "private"
+            private_dir.mkdir(parents=True)
+            (private_dir / "hub_config.json").write_text(
+                json.dumps({"hub_url": "https://akira-hub.duckdns.org/"}),
+                encoding="utf-8",
+            )
+
+            with patch.dict(os.environ, {}, clear=False), \
+                    patch.object(cfg_mod, "USER_DATA_DIR", str(tmp_path)), \
+                    patch.object(cfg_mod, "ROOT_DIR", str(tmp_path)), \
+                    patch.object(cfg_mod, "CONFIG_DIR", str(cfg_dir)), \
+                    patch.object(cfg_mod, "CONFIG_FILE", str(cfg_file)):
+                os.environ.pop("AKIRA_HUB_URL", None)
+
+                loaded = cfg_mod.load_config()
+                self.assertEqual(loaded.get("hub_url"), "")
+                raw_on_disk = json.loads(cfg_file.read_text(encoding="utf-8"))
+                self.assertEqual(raw_on_disk.get("hub_url"), "")
+
+                self.assertEqual(
+                    cfg_mod.get_hub_base_url({"hub_url": "https://old.example.test"}),
+                    "https://akira-hub.duckdns.org",
+                )
+                self.assertEqual(
+                    cfg_mod.get_hub_base_url(None),
+                    "https://akira-hub.duckdns.org",
+                )
+
+                with patch.object(cfg_mod, "_read_private_json_file", return_value={}):
+                    self.assertEqual(cfg_mod.get_hub_base_url({"hub_url": legacy_val}), "")
 
 
 if __name__ == "__main__":
