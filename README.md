@@ -19,6 +19,9 @@
   multi-document analysis, and generative art/music tap into frontier cloud LLMs.
 </p>
 
+> ### 📖 Для пользователей
+> Если вы пользуетесь Акирой каждый день и хотите быстро освоить голосовые команды, Студию, управление музыкой, фильмами, памятью и Telegram-ботом без технических подробностей — откройте **[Полное руководство пользователя (docs/USER_GUIDE.md)](docs/USER_GUIDE.md)**.
+
 <p align="center">
   <img src="docs/readme/emotions.svg" alt="Akira Emotional Aura Spectrum" width="100%"/>
 </p>
