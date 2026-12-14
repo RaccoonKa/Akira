@@ -145,7 +145,8 @@ class TestStage8IdeBridge(unittest.TestCase):
             self.assertEqual(len(sent["messages"]), 3)
             self.assertEqual(sent["messages"][0]["role"], "system")
             self.assertIn("Akira <362359100+akira-mira@users.noreply.github.com>", sent["messages"][0]["content"])
-            self.assertIn("Раздел 15", sent["messages"][0]["content"])
+            self.assertIn("Гиперфокус", sent["messages"][0]["content"])
+            self.assertNotIn("Раздел 15", sent["messages"][0]["content"])
             self.assertEqual(sent["messages"][1]["content"], "IDE ROOT SYSTEM PROMPT")
 
             body = chat_resp.json()
@@ -320,10 +321,10 @@ class TestStage8IdeBridge(unittest.TestCase):
             ],
             lore_rag=spy_lore,
         )
-        self.assertEqual(len(spy_lore.calls), 1)
+        self.assertEqual(len(spy_lore.calls), 0)
         self.assertEqual(aug_user[0]["content"], AKIRA_IDE_SYSTEM_CORE)
         self.assertEqual(aug_user[1]["role"], "system")
-        self.assertIn("Манифест", aug_user[1]["content"])
+        self.assertEqual(aug_user[1]["content"], "IDE ROOT")
         self.assertEqual(aug_user[-1]["role"], "user")
 
 

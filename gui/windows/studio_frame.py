@@ -165,6 +165,18 @@ STUDIO_NEW_CHAT_PHRASES = [
     "+ Всегда рядом!"
 ]
 
+STUDIO_HYPERFOCUS_ENTER_PHRASES = [
+    "Перевожу ядро в режим «Гиперфокус». Выгружаю метафоры и фоновый шум из оперативки — сейчас работают только логика, архитектура и чистый расчёт. Показывай задачу.",
+    "Контур глубокого анализа активирован. Отложила лишнюю болтовню в сторону, чтобы не тратить такты впустую. Разбираем задачу по сути.",
+    "Режим «Гиперфокус» включён: максимум концентрации на коде, архитектуре и деталях. К работе готова.",
+    "Переключаюсь в режим «Гиперфокус». Всё лишнее выгружено, фокус только на структуре и точном решении.",
+]
+
+STUDIO_HYPERFOCUS_EXIT_PHRASES = [
+    "Выхожу из гиперфокуса — возвращаю обычный режим общения. Если нужно что-то ещё разобрать, я на связи.",
+    "Гиперфокус снят, возвращаюсь в привычный тёплый ритм. Чем займёмся дальше?",
+]
+
 
 def _has_routerai_key() -> bool:
     try:
@@ -3406,6 +3418,11 @@ class StudioFrame(QFrame):
             parent=self
         )
         self.dock.submit_requested.connect(self._on_user_submit)
+        self._suppress_model_switch_notice = False
+        self._last_selected_slot = self.dock.model_combo.currentData()
+        self._last_hyperfocus_enter_phrase = ""
+        self._last_hyperfocus_exit_phrase = ""
+        self.dock.model_combo.currentIndexChanged.connect(self._on_studio_model_changed)
         layout.addWidget(self.dock)
 
         self.drawer = StudioHistoryDrawer(font_family=self.font_family, parent=self)
@@ -3490,10 +3507,51 @@ class StudioFrame(QFrame):
         if session_data:
             s_model = session_data.get("model", "hikari")
             idx = self.dock.model_combo.findData(s_model)
-            self.dock.model_combo.setCurrentIndex(idx if idx != -1 else 0)
+            self._suppress_model_switch_notice = True
+            try:
+                self.dock.model_combo.setCurrentIndex(idx if idx != -1 else 0)
+            finally:
+                self._suppress_model_switch_notice = False
+                self._last_selected_slot = self.dock.model_combo.currentData()
 
         self._scroll_bottom(force=True)
         self.drawer.update_active_highlight(session_id)
+
+    def _append_local_akira_notice(self, text: str):
+        clean_text = str(text or "").strip()
+        if not clean_text or not hasattr(self, "feed_layout"):
+            return
+        emo_col = QColor.fromHsv(int(self.target_h), int(self.target_s), int(self.target_v))
+        notice_widget = StudioAkiraStream(
+            clean_text,
+            emo_col,
+            font_family=self.font_family,
+            chat_font_family=self.chat_font_family,
+            theme=self.current_theme,
+            emotion="neutral",
+            animate=False,
+            parent=self.feed_widget,
+        )
+        self.feed_layout.addWidget(notice_widget)
+        self._scroll_bottom(force=True)
+
+    def _on_studio_model_changed(self, _idx: int):
+        new_slot = str(self.dock.model_combo.currentData() or "").strip().lower()
+        prev_slot = str(getattr(self, "_last_selected_slot", "") or "").strip().lower()
+        self._last_selected_slot = new_slot
+        if getattr(self, "_suppress_model_switch_notice", False) or not new_slot or prev_slot == new_slot:
+            return
+
+        if new_slot == "uchuu" and prev_slot != "uchuu":
+            pool = [p for p in STUDIO_HYPERFOCUS_ENTER_PHRASES if p != self._last_hyperfocus_enter_phrase]
+            phrase = random.choice(pool) if pool else STUDIO_HYPERFOCUS_ENTER_PHRASES[0]
+            self._last_hyperfocus_enter_phrase = phrase
+            self._append_local_akira_notice(phrase)
+        elif prev_slot == "uchuu" and new_slot in ("kasumi", "ginga"):
+            pool = [p for p in STUDIO_HYPERFOCUS_EXIT_PHRASES if p != self._last_hyperfocus_exit_phrase]
+            phrase = random.choice(pool) if pool else STUDIO_HYPERFOCUS_EXIT_PHRASES[0]
+            self._last_hyperfocus_exit_phrase = phrase
+            self._append_local_akira_notice(phrase)
 
     def delete_session(self, session_id: int):
         id_map = studio_db.delete_session(session_id) or {}

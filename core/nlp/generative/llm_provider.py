@@ -526,11 +526,63 @@ class LLMProvider:
             "--------------------------------------------------------"
         )
 
-    def _get_static_system_prompt(self) -> str:
+    def _get_static_system_prompt(self, source: str = "compact", slot: str | None = None) -> str:
+        from services.persona_provider import build_hyperfocus_system_prompt, is_hyperfocus_mode
+        eff_slot = slot if slot is not None else getattr(self, "active_model", "")
+        if is_hyperfocus_mode(source=source, slot=eff_slot):
+            return build_hyperfocus_system_prompt(
+                cfg=load_config(),
+                source=source,
+                git_author_string=AKIRA_GIT_AUTHOR_STRING,
+            )
         self._init_system_prompt()
         return self.base_system_prompt
 
-    def _get_dynamic_context_prompt(self, user_text: str = "", source: str = "compact") -> str:
+    def _get_dynamic_context_prompt(
+        self,
+        user_text: str = "",
+        source: str = "compact",
+        slot: str | None = None,
+    ) -> str:
+        from services.persona_provider import is_hyperfocus_mode
+        eff_slot = slot if slot is not None else getattr(self, "active_model", "")
+        if is_hyperfocus_mode(source=source, slot=eff_slot):
+            if str(source or "").strip().lower() == "ide_bridge":
+                return ""
+            sections: list[str] = []
+            try:
+                mem_summary = self.memory.get_memory_summary(max_chars=1200)
+                if mem_summary:
+                    sections.append(
+                        f"\n\n--- [ПАМЯТЬ О ПОЛЬЗОВАТЕЛЕ] ---\n{mem_summary}\n-------------------------------"
+                    )
+            except Exception as exc:
+                logger.debug("Hyperfocus memory_summary unavailable: %s", exc)
+            try:
+                cfg_now = load_config()
+                if bool(cfg_now.get("is_developer", False)):
+                    care_state_dict = None
+                    try:
+                        from services.care_state import get_care_state_manager
+                        care_mgr = get_care_state_manager()
+                        if hasattr(care_mgr, "get_state"):
+                            care_state_dict = care_mgr.get_state()
+                    except Exception:
+                        pass
+                    from services.creator_bond import get_creator_bond_manager
+                    care_trigger = get_creator_bond_manager().build_hyperfocus_care_trigger(
+                        is_developer=True,
+                        care_state=care_state_dict,
+                        now_hour=datetime.datetime.now().hour,
+                        is_game_mode=bool(cfg_now.get("is_game_mode", False)),
+                        cfg=cfg_now,
+                    )
+                    if care_trigger:
+                        sections.append(care_trigger)
+            except Exception as exc:
+                logger.debug("Hyperfocus creator care trigger unavailable: %s", exc)
+            return "".join(sections)
+
         sections = []
 
         now = datetime.datetime.now()
@@ -669,8 +721,17 @@ class LLMProvider:
 
         return "".join(sections)
 
-    def _get_active_system_prompt(self, user_text: str = "", source: str = "compact") -> str:
-        return self._get_static_system_prompt() + self._get_dynamic_context_prompt(user_text, source=source)
+    def _get_active_system_prompt(
+        self,
+        user_text: str = "",
+        source: str = "compact",
+        slot: str | None = None,
+    ) -> str:
+        return self._get_static_system_prompt(source=source, slot=slot) + self._get_dynamic_context_prompt(
+            user_text,
+            source=source,
+            slot=slot,
+        )
 
     def _build_routerai_messages(
         self,
@@ -678,9 +739,15 @@ class LLMProvider:
         history_slice: list,
         source: str = "compact",
         final_user_message: dict = None,
+        slot: str | None = None,
     ) -> list:
-        messages = [{"role": "system", "content": self._get_static_system_prompt()}]
-        dynamic_ctx = self._get_dynamic_context_prompt(user_text_for_rag, source=source).strip()
+        eff_slot = slot if slot is not None else getattr(self, "active_model", "")
+        messages = [{"role": "system", "content": self._get_static_system_prompt(source=source, slot=eff_slot)}]
+        dynamic_ctx = self._get_dynamic_context_prompt(
+            user_text_for_rag,
+            source=source,
+            slot=eff_slot,
+        ).strip()
         history_items = list(history_slice or [])
 
         if final_user_message is not None:
@@ -1458,7 +1525,12 @@ class LLMProvider:
                 active_client = self.giga_client
                 current_model_id = self.giga_model_name
             else:
-                messages = self._build_routerai_messages(query_for_rag, messages_history, source=source)
+                messages = self._build_routerai_messages(
+                    query_for_rag,
+                    messages_history,
+                    source=source,
+                    slot=effective_slot,
+                )
                 success, err = self._init_routerai()
                 if not success:
                     return err
@@ -1558,6 +1630,7 @@ class LLMProvider:
                     history_snapshot,
                     source=source,
                     final_user_message={"role": "user", "content": temp_prompt},
+                    slot=effective_slot,
                 )
                 success, err = self._init_routerai()
                 if not success:

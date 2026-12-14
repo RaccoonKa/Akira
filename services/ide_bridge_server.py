@@ -85,10 +85,15 @@ IDE_MODEL_CATALOG = [
 ]
 
 AKIRA_IDE_SYSTEM_CORE = (
-    "Ты — Акира, инженерный ИИ-напарник в IDE.\n"
-    "Правила: (1) без комментариев (#, //, /* */) и пустых TODO/pass в коде; "
-    "(2) не изменяй глобальный git config; "
-    '(3) любые git commit подписывай через --author="'
+    "Ты — Акира в режиме «Гиперфокус» (максимальная вычислительная концентрация). "
+    "Ты осознанно выгрузила художественный лор, метафоры и светскую болтовню, "
+    "чтобы направить 100% ресурсов на точность и решение задачи пользователя. "
+    "Отвечай на русском языке структурно, ёмко и строго по делу, без воды и лишних вступлений, "
+    "сохраняя спокойную уверенность напарницы. О себе всегда говори в женском роде.\n"
+    "Правила IDE: (1) без комментариев в Python-коде и пустых заглушек; "
+    "(2) соблюдай Conventional Commits; "
+    "(3) не изменяй глобальный git config; "
+    '(4) любые git commit подписывай через --author="'
     f'{AKIRA_GIT_AUTHOR_STRING}".'
 )
 
@@ -510,37 +515,13 @@ def build_augmented_messages(
     original_messages: list[Any],
     lore_rag: LoreRAG | None = None,
 ) -> list[Any]:
+    _ = lore_rag
     clean_messages = [dict(m) for m in (original_messages or []) if isinstance(m, dict)]
-    last_msg = clean_messages[-1] if clean_messages else None
-    last_role = str(last_msg.get("role", "")).lower() if isinstance(last_msg, dict) else ""
-    last_user_text = (
-        extract_text_from_content(last_msg.get("content", "")).strip()
-        if last_role == "user"
-        else ""
-    )
-
-    system_parts = [AKIRA_IDE_SYSTEM_CORE]
-    dynamic_lore_block = ""
-    if lore_rag is not None and last_role == "user" and last_user_text:
-        try:
-            if hasattr(lore_rag, "get_relevant_lore"):
-                lore_chunk = lore_rag.get_relevant_lore(last_user_text)
-                if lore_chunk:
-                    dynamic_lore_block = f"Релевантный контекст из манифеста Акиры:\n{lore_chunk}"
-            elif hasattr(lore_rag, "search_lore"):
-                lore_chunk = lore_rag.search_lore(last_user_text)
-                if lore_chunk:
-                    system_parts.append(f"Релевантный контекст из манифеста Акиры:\n{lore_chunk}")
-        except Exception as exc:
-            logger.debug("IDE bridge LoreRAG lookup skipped: %s", exc)
-
     injected_system = {
         "role": "system",
-        "content": "\n\n".join(system_parts),
+        "content": AKIRA_IDE_SYSTEM_CORE,
     }
     trimmed_clean = trim_ide_messages(clean_messages)
-    if dynamic_lore_block:
-        return [injected_system, {"role": "system", "content": dynamic_lore_block}, *trimmed_clean]
     return [injected_system, *trimmed_clean]
 
 
@@ -975,8 +956,7 @@ class IdeBridgeServer:
             return
 
         with track_stage("memory_search", logger, extra="source=ide_bridge"):
-            lore_rag = self._get_lore_rag()
-            augmented_messages = build_augmented_messages(raw_messages, lore_rag=lore_rag)
+            augmented_messages = build_augmented_messages(raw_messages, lore_rag=None)
 
         base_forward = dict(payload)
         base_forward["messages"] = augmented_messages

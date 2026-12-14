@@ -501,6 +501,34 @@ class CreatorBondManager:
                 return True
         return False
 
+    def build_hyperfocus_care_trigger(
+        self,
+        is_developer: bool | None = None,
+        care_state: dict[str, Any] | None = None,
+        now_hour: int | None = None,
+        is_game_mode: bool = False,
+        cfg: dict[str, Any] | None = None,
+    ) -> str:
+        if not self._resolve_is_developer(is_developer, cfg):
+            return ""
+        if is_game_mode:
+            return ""
+        hour = int(now_hour) if now_hour is not None else datetime.datetime.now().hour
+        eye_tired = self.is_eye_fatigue_recent()
+        late_night = 2 <= hour < 6
+        late_sick = bool(
+            isinstance(care_state, dict)
+            and bool(care_state.get("is_sick", False))
+            and (hour >= 22 or hour < 6)
+        )
+        if not (eye_tired or late_night or late_sick):
+            return ""
+        return (
+            "\n\n[ЗАБОТА ВОПРЕКИ ЗАПРОСУ]\n"
+            "Если пользователь просит новую необязательную долгую работу ночью или при усталости глаз — "
+            "мягко предложи зафиксировать точку остановки и отдохнуть; утилитарные/системные команды не блокируй."
+        )
+
     def build_prompt_block(
         self,
         is_developer: bool | None = None,

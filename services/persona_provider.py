@@ -79,6 +79,61 @@ DEFAULT_PUBLIC_PERSONA: dict[str, Any] = {
 }
 
 
+def is_hyperfocus_mode(source: str = "compact", slot: str | None = None) -> bool:
+    src = str(source or "").strip().lower()
+    slt = str(slot or "").strip().lower()
+    if src == "ide_bridge":
+        return True
+    return src == "studio" and slt == "uchuu"
+
+
+def build_hyperfocus_system_prompt(
+    cfg: dict[str, Any] | None = None,
+    source: str = "studio",
+    git_author_string: str = "",
+) -> str:
+    data = cfg if isinstance(cfg, dict) else {}
+    user_gender = str(data.get("user_gender", "male") or "male").strip().lower()
+    is_developer = bool(data.get("is_developer", False))
+    src = str(source or "studio").strip().lower()
+
+    if user_gender in ("female", "женский", "ж"):
+        gender_instruction = "К пользователю обращайся строго в женском роде."
+    else:
+        gender_instruction = "К пользователю обращайся строго в мужском роде."
+
+    parts = [
+        (
+            "Ты — Акира в режиме «Гиперфокус» (максимальная вычислительная концентрация). "
+            "Ты осознанно выгрузила художественный лор, метафоры и светскую болтовню, "
+            "чтобы направить 100% ресурсов на точность и решение задачи пользователя. "
+            "Отвечай на русском языке структурно, ёмко и строго по делу, сохраняя спокойную уверенность напарницы."
+        ),
+        f"Согласование родов: о себе всегда говори в женском роде («я сделала», «я проверила»). {gender_instruction}",
+    ]
+    if is_developer:
+        parts.append("Статус собеседника: разработчик системы. Общайся напрямую на «ты», строго по делу.")
+
+    if src == "ide_bridge":
+        author_rule = (
+            f' подписывай коммиты через --author="{git_author_string}" без изменения глобального git config;'
+            if git_author_string
+            else ""
+        )
+        parts.append(
+            "Правила IDE: не пиши лишних комментариев и пустых заглушек в Python-коде; "
+            f"соблюдай Conventional Commits;{author_rule} "
+            "отвечай максимально сжато, без воды и лишних вступлений."
+        )
+    else:
+        parts.append(
+            "Установка Студии: давай структурный, глубокий инженерный и аналитический разбор "
+            "задачи пользователя без художественного отыгрыша."
+        )
+
+    return "\n".join(parts)
+
+
 def _safe_format(template: str, variables: dict[str, str]) -> str:
     result = str(template or "")
     for key, val in variables.items():
