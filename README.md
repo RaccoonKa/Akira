@@ -39,10 +39,10 @@
     <td width="50%" valign="top">
       <h3>🎙️ Speech Pipeline, Ambient Chatter &amp; Game Shield</h3>
       <ul>
-        <li><b>Offline Vosk STT + ASR Neural Corrector:</b> Instant local voice transcription with post-correction and zero cloud lag.</li>
+        <li><b>Silero VAD + GigaAM-v4 INT8 ONNX STT:</b> Instant local Russian/English speech recognition with native punctuation, pre-roll buffering, and adaptive Night Whisper sensitivity — zero cloud STT lag.</li>
         <li><b>JointNLU &amp; Emotion Classifier (ONNX):</b> Intent routing and real-time emotional tone detection running locally on CUDA/DirectML/CPU.</li>
-        <li><b>Piper INT8 Neural TTS:</b> GPU-accelerated synthesis with clause-level pacing, live laughter injection, orthoepic pronunciation dictionary, and automatic <b>Night Whisper Mode</b>.</li>
-        <li><b>Ambient Spoken Chatter:</b> Spontaneous short voice remarks during quiet moments (25–55 min intervals) with strict silence/media/game gates and a dedicated header toggle.</li>
+        <li><b>Piper INT8 Neural TTS:</b> GPU-accelerated synthesis with clause-level pacing, live laughter injection, stage-action filtering, orthoepic pronunciation dictionary, and automatic <b>Night Whisper Mode (21:00–06:00)</b>.</li>
+        <li><b>Proactive Director &amp; Chattiness Presets:</b> Configurable initiative (<i>Quiet / Balanced / Chatty</i> with ambient spoken remarks), health-care check-ins, and server-synced follow-up timers.</li>
         <li><b>Game / Discord Anti-False-Trigger Filter &amp; Voiceprint ID:</b> Prefix gating + acoustic biometrics verify the owner's voice and ignore teammates, streams, or speaker playback.</li>
       </ul>
     </td>
@@ -52,7 +52,7 @@
         <li><b>Modern PyQt6 Workspace:</b> Smooth inertial scrolling in both main chat and Studio, unified jitter-free expansion, SQLite history drawer with auto ID compaction, and real-time title generation.</li>
         <li><b>Multi-File Attachments (Up to 10 Files):</b> Attach up to <b>10 files simultaneously</b> via paperclip or Drag &amp; Drop (code, PDF, DOCX, logs, images) in a chip strip, while compact chat supports quick 1-file analysis.</li>
         <li><b>AI Art &amp; 48 kHz Neural Music Studio:</b> Text-to-Image / multi-reference Image-to-Image (with digital ether shimmer &amp; scan-line reveal) plus stereo 48 kHz song synthesis with waveform seek bar and MP3 export.</li>
-        <li><b>Multi-LLM Core &amp; <code>ModelResolver</code> Auto-Healing:</b> Fluid switching between <code>Hikari</code> (GigaChat), <code>Kasumi</code> (DeepSeek Flash), <code>Ginga</code> (DeepSeek Pro), and <code>Uchū</code> (Gemini Neon) via RouterAI — with lazy VPS config + live <code>/v1/models</code> fallback, language guards, and prompt-leak protection.</li>
+        <li><b>Multi-LLM Core, Hyperfocus &amp; <code>ModelResolver</code>:</b> Fluid switching between <code>Hikari</code> (GigaChat), <code>Kasumi</code> (DeepSeek Flash), <code>Ginga</code> (DeepSeek Pro), and <code>Uchū</code> (Gemini Neon) via RouterAI — with lightweight <b>Hyperfocus Mode</b> for <code>ide_bridge</code> &amp; Studio <code>Uchū</code>, lazy VPS config + live <code>/v1/models</code> auto-healing, language guards, and prompt-leak protection.</li>
       </ul>
     </td>
   </tr>
@@ -63,14 +63,14 @@
         <li><b>Structured User Portrait (v3):</b> Automatically maintains a categorized long-term portrait across 5 domains (<i>identity</i>, <i>tech &amp; projects</i>, <i>preferences</i>, <i>goals</i>, <i>relationship</i>), editable directly in Settings.</li>
         <li><b>Open Loops &amp; Episodic Chronicle:</b> Tracks unfinished user plans with gentle 6-hour cooldown follow-ups (72h TTL) and keeps a 21-day episodic diary of shared milestones.</li>
         <li><b>SQLite FTS5 Archive Search:</b> Instant BM25 full-text recall across past Akira Studio threads on natural prompts like <i>"remember what port we configured"</i> — works from both desktop and Telegram.</li>
-        <li><b>Cross-Device Continuity:</b> Desktop and Telegram share one unified conversation buffer and long-term memory with automatic background synchronization.</li>
+        <li><b>Cross-Device Continuity &amp; 60-Message Context:</b> Desktop and Telegram share a 60-message (28k-char capped) conversation window, two-layer cloud memory cards, and seamless 4-hour cross-device greetings.</li>
       </ul>
     </td>
     <td width="50%" valign="top">
       <h3>💻 Local IDE Bridge (VS Code &amp; Antigravity IDE)</h3>
       <ul>
         <li><b>OpenAI-Compatible Local Server:</b> Runs on <code>http://127.0.0.1:11435/v1</code> (auto-scans free ports, one-click URL copy in Settings) for <b>Cline</b>, <b>Roo Code</b>, <b>Continue</b>, and <b>Google Antigravity IDE</b>.</li>
-        <li><b>Smart Routing, Caching &amp; Context Trimming:</b> Exposes <code>akira-auto</code> (dynamic router), <code>akira-kasumi</code>, <code>akira-ginga</code>, and <code>akira-uchuu</code> with SSE streaming, <code>ModelResolver</code> auto-healing, prefix-cache-friendly Lore injection, and middle-truncation of older turns.</li>
+        <li><b>Smart Routing, Hyperfocus &amp; Context Trimming:</b> Exposes <code>akira-auto</code> (dynamic router), <code>akira-kasumi</code>, <code>akira-ginga</code>, and <code>akira-uchuu</code> with SSE streaming, <code>ModelResolver</code> auto-healing, static <b>Hyperfocus</b> prefix caching (LoreRAG disabled for IDE), and middle-truncation of older turns.</li>
         <li><b>Agent Loop Guard &amp; FinOps Budget Guard:</b> Breaks 3-step identical tool-call loops before spending tokens and enforces configurable daily &amp; IDE session budget limits in Settings.</li>
         <li><b>Lore-Aware Engineering Persona &amp; Git Authorship:</b> Injects Akira's clean-code standards into IDE sessions and signs agent commits as <b>Akira (@akira-mira)</b> via <code>--author</code> without modifying your global <code>git config</code>.</li>
       </ul>
@@ -83,14 +83,15 @@
         <li><b>Direct Torrent Streaming:</b> Stream movies and TV series on demand via TorrServer without waiting for full downloads.</li>
         <li><b>Full VLC Voice Automation:</b> Switch episodes, audio tracks/dubs, subtitles, playback speed, and seek by exact timestamps.</li>
         <li><b>Yandex Music Integration:</b> <i>My Wave</i> without repeats, <i>Favorites</i>, named playlists, automatic continuation with <i>My Wave</i> after single-track requests, and dual-deck equal-power crossfade without startup volume spikes.</li>
-        <li><b>Spotify, YouTube &amp; Media Keys:</b> Auto-fullscreen YouTube playback, Spotify controls, smart volume ducking when Akira speaks, and global media keys.</li>
+        <li><b>Spotify, YouTube, Music Trivia DJ &amp; Media Keys:</b> Auto-fullscreen YouTube playback, Spotify Connect + local MPRIS controls, offline Wikipedia Music Trivia DJ facts (0 LLM tokens), smart volume ducking, and global media keys.</li>
       </ul>
     </td>
     <td width="50%" valign="top">
       <h3>👁️ Biometrics, Vision &amp; Cloud Telegram Hub</h3>
       <ul>
+        <li><b>Live Vision (Opt-In Privacy Toggle):</b> Multimodal scene/object/OCR understanding via webcam (<code>qwen3-vl</code>) with zero-cost idle ring buffer and strict opt-in privacy toggle in Settings.</li>
         <li><b>Owner Face ID &amp; Security Patrol:</b> Recognizes the owner via webcam with adaptive greetings, captures snapshots of unrecognized users, and sends an instant Telegram alert with a one-tap PC lock button.</li>
-        <li><b>Touchless MediaPipe Gestures:</b> Open palm (play/pause), fist (lock screen), victory (safe shutdown), thumbs up (mute), pointing finger (next track), plus blink/eye-fatigue break reminders.</li>
+        <li><b>Touchless MediaPipe Gestures &amp; Whoosh Navigation:</b> Hand gestures for playback/lock/mute, eye-fatigue break reminders, and local voice window navigation (<i>"move to top-right corner"</i>, <i>"dodge"</i>, <i>"next monitor"</i>).</li>
         <li><b>Telegram Remote Hub &amp; Offline Cloud Mode:</b> WebSocket bridge (no static IP needed) with QR pairing approval flow, hardware stats, download auto-shutdown watcher, file drop to <code>Downloads/AkiraFiles</code>, and <b>offline Cloud Chat</b> via RouterAI even when your PC is turned off.</li>
       </ul>
     </td>
@@ -167,9 +168,9 @@
 | Layer | Technologies, Models &amp; Integrations |
 | :--- | :--- |
 | **🧠 Neural &amp; LLM** | GigaChat (`Hikari`), RouterAI (`Kasumi` DeepSeek Flash, `Ginga` DeepSeek Pro, `Uchū` Gemini Neon, Image &amp; 48 kHz Music), `ModelResolver` Auto-Healing, JointNLU (ONNX), Text Emotion Classifier, Lore RAG, RapidOCR |
-| **🎙️ Voice &amp; Audio** | Vosk STT, ASR Neural Corrector, Piper Neural TTS (INT8 ONNX), Ambient Chatter, Live Laughter Injection, CUDA / DirectML Acceleration, Equal-Power Volume Ducker, Orthoepic Normalizer |
-| **🎬 Video &amp; Music** | TorrServer Streaming Engine, VLC Player Controller, Yandex Music API, Spotify API, YouTube Data API |
-| **👁️ Vision &amp; Biometrics** | Face ID (Dlib), MediaPipe Hand Gestures, Eye Fatigue &amp; Blink Tracker, Voiceprint Speaker Verification |
+| **🎙️ Voice &amp; Audio** | Silero VAD (ONNX), GigaAM-v4 INT8 ONNX STT, Piper Neural TTS (INT8 ONNX), Night Whisper Mode, Live Laughter &amp; Stage-Action Filter, CUDA / DirectML Acceleration, Equal-Power Volume Ducker, Orthoepic Normalizer |
+| **🎬 Video &amp; Music** | TorrServer Streaming Engine, VLC Player Controller, Yandex Music API, Spotify Connect &amp; MPRIS, Music Trivia DJ, YouTube Data API |
+| **👁️ Vision &amp; Biometrics** | Live Vision (`qwen3-vl`, Opt-In), Face ID (Dlib), MediaPipe Hand Gestures, Eye Fatigue &amp; Blink Tracker, Voiceprint Speaker Verification |
 | **🌐 Network &amp; IoT** | Browsec, Happ GUI, Sota Connect, WireGuard, V2Ray / Xray, Zapret (`winws`), Yandex Smart Home IoT |
 | **💻 IDE, Remote &amp; Storage** | Local OpenAI-Compatible IDE Bridge (`127.0.0.1:11435`), Telegram Hub + Offline Cloud Chat, Dynamic QR Pairing, Structured User Portrait v3 + Open Loops + Chronicle, SQLite Studio DB with FTS5 |
 | **🛡️ FinOps, Security &amp; Ops** | SQLite Token Cost Tracker (`usage_stats.db`), IDE Loop Guard &amp; Context Trimming, OS Keyring Secret Store, Trace-ID Sanitizing Logger, Dockerized `akira-hub`, GitHub Actions Sterile CI (`Dockerfile.ci`) &amp; Ruff |
