@@ -248,6 +248,18 @@ class ActivityTracker:
         if time.time() - self.last_saved_time >= self.save_interval:
             self._save_data()
 
+        if category not in ("quiet", "gaming"):
+            now_dt = datetime.datetime.now()
+            if 2 <= now_dt.hour < 6:
+                try:
+                    from services.creator_bond import get_creator_bond_manager
+                    get_creator_bond_manager().report_late_night_work(
+                        now_dt=now_dt,
+                        reason=f"late_night_{category}",
+                    )
+                except Exception as exc:
+                    logger.debug("Creator bond late-night telemetry skipped: %s", exc)
+
     def get_recent_summary(self, days: int = 2) -> dict:
         """
         Возвращает агрегированную статистику за последние N дней (по умолчанию вчера и сегодня).

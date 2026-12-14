@@ -223,14 +223,22 @@ class PersonaProvider:
         )
         creator_section = _safe_format(str(creator_tpl or ""), common_vars)
         laugh_rule = _safe_format(str(laugh_tpl or ""), common_vars)
+        bond_doctrine = (
+            _safe_format(str(persona.get("creator_bond_doctrine") or ""), common_vars).strip()
+            if is_developer
+            else ""
+        )
 
         prompt_vars = {
             **common_vars,
             "creator_section": creator_section,
             "laugh_rule": laugh_rule,
+            "creator_bond_doctrine": bond_doctrine,
         }
         base_tpl = str(persona.get("base_system_prompt") or DEFAULT_PUBLIC_PERSONA["base_system_prompt"])
         rendered = _safe_format(base_tpl, prompt_vars)
+        if is_developer and bond_doctrine and "{creator_bond_doctrine}" not in base_tpl:
+            rendered += f"\n\n{bond_doctrine}"
         if "Живое зрение" not in rendered:
             rendered += (
                 "\n\nЖИВОЕ ЗРЕНИЕ (LIVE VISION):\n"

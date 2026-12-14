@@ -1975,27 +1975,49 @@ class MainWindow(QWidget):
         self.chat_history.append(f"Акира: {msg}\n")
         self.speak_reply(msg)
 
-    def on_deep_drowsiness(self):
+    def _handle_eye_fatigue_alert(self, msg: str, reason: str):
+        if getattr(self, "is_game_mode", False):
+            return
         cfg = load_config()
         if not cfg.get("modules", {}).get("eye_tracking", False):
             return
-
-        user_name = cfg.get("user_name", "друг")
-        msg = f"{user_name}, тебе нужно поспать! Не забывай о своём здоровье!"
-
+        is_dev = bool(cfg.get("is_developer", False))
+        use_whisper = bool(cfg.get("is_whisper_mode", False))
+        try:
+            from audio.tts import is_night_whisper_hours
+            use_whisper = use_whisper or is_night_whisper_hours()
+        except Exception:
+            pass
+        if is_dev:
+            try:
+                from services.creator_bond import get_creator_bond_manager
+                bond_mgr = get_creator_bond_manager()
+                bond_mgr.report_eye_fatigue(is_developer=True, is_game_mode=False, reason=reason, cfg=cfg)
+                if bond_mgr.should_use_care_whisper(
+                    is_developer=True,
+                    is_game_mode=False,
+                    is_muted=bool(getattr(self, "is_muted", False)),
+                    cfg=cfg,
+                ):
+                    use_whisper = True
+            except Exception as exc:
+                logger.debug("Creator bond eye-fatigue report skipped: %s", exc)
         self.chat_history.append(f"Акира: {msg}\n")
-        self.speak_reply(msg)
+        self.speak_reply(msg, is_whisper=use_whisper)
+
+    def on_deep_drowsiness(self):
+        user_name = load_config().get("user_name", "друг")
+        self._handle_eye_fatigue_alert(
+            f"{user_name}, тебе нужно поспать! Не забывай о своём здоровье!",
+            "deep_drowsiness_sensor",
+        )
 
     def on_frequent_blinking(self):
-        cfg = load_config()
-        if not cfg.get("modules", {}).get("eye_tracking", False):
-            return
-
-        user_name = cfg.get("user_name", "друг")
-        msg = f"{user_name}, сделай перерыв и отдохни!"
-
-        self.chat_history.append(f"Акира: {msg}\n")
-        self.speak_reply(msg)
+        user_name = load_config().get("user_name", "друг")
+        self._handle_eye_fatigue_alert(
+            f"{user_name}, сделай перерыв и отдохни!",
+            "frequent_blinking_sensor",
+        )
 
     def set_ui_interactive(self, enabled: bool):
         for attr in (
@@ -2964,7 +2986,19 @@ class MainWindow(QWidget):
 
     def speak_reply(self, text, is_whisper=False, trace_id=None):
         if text and not getattr(self, 'is_muted', False):
-            self.tts_thread.say(text, is_whisper=is_whisper, trace_id=trace_id)
+            effective_whisper = bool(is_whisper)
+            if not effective_whisper and isinstance(self.config, dict) and bool(self.config.get("is_developer", False)):
+                try:
+                    from services.creator_bond import get_creator_bond_manager
+                    effective_whisper = get_creator_bond_manager().should_use_care_whisper(
+                        is_developer=True,
+                        is_game_mode=bool(getattr(self, "is_game_mode", False)),
+                        is_muted=False,
+                        cfg=self.config,
+                    )
+                except Exception:
+                    pass
+            self.tts_thread.say(text, is_whisper=effective_whisper, trace_id=trace_id)
 
     def on_speech_recognized(self, text, audio_data=None):
         if not self.ui_revealed or getattr(self, 'is_game_mode', False):

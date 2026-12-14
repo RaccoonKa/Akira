@@ -598,17 +598,46 @@ class LLMProvider:
         except Exception as exc:
             logger.debug("Live Vision scene context unavailable: %s", exc)
 
+        care_state_dict = None
         try:
             from services.care_state import get_care_state_manager
             care_mgr = get_care_state_manager()
             if user_text:
                 care_mgr.check_user_recovery_message(user_text)
+            if hasattr(care_mgr, "get_state"):
+                care_state_dict = care_mgr.get_state()
             care_block, care_should_ask = care_mgr.build_prompt_block()
             self._pending_care_mark_discussed = bool(care_should_ask)
             if care_block:
                 sections.append(care_block)
         except Exception as exc:
             logger.debug("Care state context unavailable: %s", exc)
+
+        try:
+            cfg_now = load_config()
+            if bool(cfg_now.get("is_developer", False)):
+                from services.creator_bond import get_creator_bond_manager
+                bond_mgr = get_creator_bond_manager()
+                is_game = bool(cfg_now.get("is_game_mode", False))
+                bond_block = bond_mgr.build_prompt_block(
+                    is_developer=True,
+                    care_state=care_state_dict,
+                    now_hour=hour,
+                    is_game_mode=is_game,
+                    cfg=cfg_now,
+                )
+                if bond_block:
+                    sections.append(bond_block)
+                if user_text and 2 <= hour < 6:
+                    bond_mgr.report_late_night_work(
+                        is_developer=True,
+                        is_game_mode=is_game,
+                        now_dt=now,
+                        reason="late_night_chat",
+                        cfg=cfg_now,
+                    )
+        except Exception as exc:
+            logger.debug("Creator bond context unavailable: %s", exc)
 
         with track_stage("memory_search", logger):
             lore_snippet = self.lore_rag.get_relevant_lore(user_text)

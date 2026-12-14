@@ -1,0 +1,364 @@
+import ast
+import datetime
+import json
+import tempfile
+import tokenize
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+
+class TestCreatorBond(unittest.TestCase):
+    def test_01_zero_comments_b006_and_todos_in_creator_bond_files(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        targets = [
+            repo_root / "services" / "creator_bond.py",
+            repo_root / "tests" / "test_creator_bond.py",
+        ]
+        for path in targets:
+            with tokenize.open(path) as fh:
+                comments = [
+                    (tok.start[0], tok.string)
+                    for tok in tokenize.generate_tokens(fh.readline)
+                    if tok.type == tokenize.COMMENT
+                ]
+            self.assertEqual(comments, [], f"Forbidden comments in {path}: {comments}")
+            src = path.read_text(encoding="utf-8")
+            self.assertNotIn("TO" "DO", src)
+            tree = ast.parse(src, filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    defaults = list(node.args.defaults) + [
+                        d for d in node.args.kw_defaults if d is not None
+                    ]
+                    for default_node in defaults:
+                        self.assertNotIsInstance(default_node, (ast.List, ast.Dict, ast.Set))
+
+    def test_02_strict_isolation_for_non_developer_zero_http_and_empty_prompt(self):
+        from services.creator_bond import CreatorBondManager
+        from services.persona_provider import PersonaProvider
+
+        with tempfile.TemporaryDirectory(prefix="akira_bond_iso_") as tmp:
+            cache_file = Path(tmp) / "creator_bond_state.json"
+            mgr = CreatorBondManager(cache_path=cache_file)
+            http_calls = []
+
+            class _FailIfCalledClient:
+                def __init__(self, timeout=2.5):
+                    http_calls.append(("init", timeout))
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, exc_type, exc, tb):
+                    return False
+
+                def get(self, *args, **kwargs):
+                    http_calls.append(("get", args, kwargs))
+                    raise AssertionError("HTTP GET must not be called when is_developer=False")
+
+                def post(self, *args, **kwargs):
+                    http_calls.append(("post", args, kwargs))
+                    raise AssertionError("HTTP POST must not be called when is_developer=False")
+
+            cfg_user = {"is_developer": False, "hub_url": "https://hub.example.test"}
+            with patch("services.creator_bond.httpx.Client", _FailIfCalledClient), \
+                    patch("services.creator_bond.get_hub_base_url", return_value="https://hub.example.test"):
+                self.assertIsNone(mgr.fetch_state_blocking(is_developer=False, cfg=cfg_user))
+                self.assertFalse(mgr.refresh_async(is_developer=False, cfg=cfg_user))
+                self.assertIsNone(mgr.get_cached_state(is_developer=False, cfg=cfg_user))
+                self.assertFalse(mgr.report_eye_fatigue(is_developer=False, cfg=cfg_user, blocking=True))
+                self.assertFalse(
+                    mgr.report_late_night_work(
+                        is_developer=False,
+                        now_dt=datetime.datetime(2026, 12, 14, 3, 15),
+                        cfg=cfg_user,
+                        blocking=True,
+                    )
+                )
+                self.assertEqual(mgr.build_prompt_block(is_developer=False, now_hour=3, cfg=cfg_user), "")
+                self.assertFalse(mgr.is_soft_sabotage_active(is_developer=False, now_hour=3, cfg=cfg_user))
+                self.assertFalse(mgr.should_use_care_whisper(is_developer=False, now_hour=3, cfg=cfg_user))
+                self.assertEqual(http_calls, [])
+                self.assertFalse(cache_file.exists())
+
+            persona_cache = Path(tmp) / "persona.json"
+            persona_cache.write_text(
+                json.dumps({
+                    "version": 7,
+                    "base_system_prompt": "Привет, {user_name}. {creator_section}",
+                    "creator_section_dev": "Создатель",
+                    "creator_section_user": "Пользователь",
+                    "creator_bond_doctrine": "СЕКРЕТНАЯ ДОКТРИНА ПРИВЯЗАННОСТИ",
+                }, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            provider = PersonaProvider(cache_path=persona_cache)
+            user_prompt = provider.build_system_prompt(
+                cfg={"user_name": "Гость", "user_gender": "male", "is_developer": False},
+                git_author_string="Akira <akira@local>",
+                allow_remote=False,
+            )
+            dev_prompt = provider.build_system_prompt(
+                cfg={"user_name": "Свят", "user_gender": "male", "is_developer": True},
+                git_author_string="Akira <akira@local>",
+                allow_remote=False,
+            )
+            self.assertNotIn("СЕКРЕТНАЯ ДОКТРИНА ПРИВЯЗАННОСТИ", user_prompt)
+            self.assertIn("СЕКРЕТНАЯ ДОКТРИНА ПРИВЯЗАННОСТИ", dev_prompt)
+
+    def test_03_get_affect_state_headers_ttl_cache_and_offline_disk_fallback(self):
+        from services.creator_bond import CreatorBondManager
+
+        with tempfile.TemporaryDirectory(prefix="akira_bond_get_") as tmp:
+            cache_file = Path(tmp) / "creator_bond_state.json"
+            mgr = CreatorBondManager(cache_path=cache_file, cache_ttl_sec=60.0)
+            calls = []
+
+            sample_payload = {
+                "is_developer": True,
+                "affect": {
+                    "warmth": 0.91,
+                    "worry": 0.42,
+                    "closeness": 0.88,
+                    "playfulness": 0.61,
+                    "cautious_turns": 2,
+                    "last_reason": "late_night_work",
+                },
+                "intimate_facts": [
+                    {"id": 1, "category": "spark", "insight": "Любит работать под синтвейв"},
+                    {"id": 2, "category": "habit", "insight": "Забывает про чай при дебаге"},
+                    {"id": 3, "category": "extra", "insight": "Третий факт не должен раздувать промпт"},
+                ],
+                "latest_journal": {"week_key": "2026-W51", "entry": "Неделя выдалась насыщенной и тёплой."},
+                "soft_sabotage_recommended": True,
+            }
+
+            class _FakeResp:
+                status_code = 200
+
+                def json(self):
+                    return sample_payload
+
+            class _FakeClient:
+                def __init__(self, timeout=2.5):
+                    self.timeout = timeout
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, exc_type, exc, tb):
+                    return False
+
+                def get(self, url, headers=None):
+                    calls.append((url, headers, self.timeout))
+                    return _FakeResp()
+
+            with patch("services.creator_bond.httpx.Client", _FakeClient), \
+                    patch("services.creator_bond.get_hub_base_url", return_value="https://hub.example.test"), \
+                    patch("services.creator_bond.get_hub_request_headers", return_value={"X-Akira-Client-Token": "tok-secret"}):
+                st1 = mgr.fetch_state_blocking(is_developer=True)
+                st2 = mgr.fetch_state_blocking(is_developer=True)
+
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][0], "https://hub.example.test/api/affect/state")
+            self.assertEqual(calls[0][1].get("X-Akira-Client-Token"), "tok-secret")
+            self.assertLessEqual(calls[0][2], 2.5)
+            self.assertEqual(st1["affect"]["worry"], 0.42)
+            self.assertEqual(st1, st2)
+            self.assertTrue(cache_file.exists())
+            self.assertTrue(mgr.consume_soft_return_greeting_hint(is_developer=True))
+            self.assertFalse(mgr.consume_soft_return_greeting_hint(is_developer=True))
+
+            mgr_offline = CreatorBondManager(cache_path=cache_file, cache_ttl_sec=60.0)
+
+            class _OfflineClient:
+                def __init__(self, timeout=2.5):
+                    self.timeout = timeout
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, exc_type, exc, tb):
+                    return False
+
+                def get(self, url, headers=None):
+                    raise OSError("network offline")
+
+            with patch("services.creator_bond.httpx.Client", _OfflineClient), \
+                    patch("services.creator_bond.get_hub_base_url", return_value="https://hub.example.test"):
+                offline_state = mgr_offline.fetch_state_blocking(is_developer=True)
+
+            self.assertIsNotNone(offline_state)
+            self.assertEqual(offline_state["affect"]["warmth"], 0.91)
+            self.assertEqual(offline_state["latest_journal"]["week_key"], "2026-W51")
+
+    def test_04_post_affect_state_eye_fatigue_late_night_and_cooldowns(self):
+        from services.creator_bond import CreatorBondManager
+
+        with tempfile.TemporaryDirectory(prefix="akira_bond_post_") as tmp:
+            cache_file = Path(tmp) / "creator_bond_state.json"
+            mgr = CreatorBondManager(
+                cache_path=cache_file,
+                eye_fatigue_cooldown_sec=1800.0,
+                late_night_cooldown_sec=2700.0,
+            )
+            posts = []
+
+            class _FakeResp:
+                status_code = 200
+
+                def json(self):
+                    return {
+                        "ok": True,
+                        "affect": {
+                            "warmth": 0.85,
+                            "worry": 0.38,
+                            "closeness": 0.84,
+                            "playfulness": 0.65,
+                            "cautious_turns": 1,
+                            "last_reason": "eye_fatigue_sensor",
+                        },
+                        "soft_sabotage_recommended": True,
+                    }
+
+            class _FakeClient:
+                def __init__(self, timeout=3.0):
+                    self.timeout = timeout
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, exc_type, exc, tb):
+                    return False
+
+                def post(self, url, json=None, headers=None):
+                    posts.append((url, json, headers, self.timeout))
+                    return _FakeResp()
+
+            with patch("services.creator_bond.httpx.Client", _FakeClient), \
+                    patch("services.creator_bond.get_hub_base_url", return_value="https://hub.example.test"), \
+                    patch("services.creator_bond.get_hub_request_headers", return_value={"X-Akira-Client-Token": "tok-post"}):
+                ok1 = mgr.report_eye_fatigue(is_developer=True, blocking=True)
+                ok2 = mgr.report_eye_fatigue(is_developer=True, blocking=True)
+                self.assertTrue(ok1)
+                self.assertFalse(ok2)
+
+                day_ok = mgr.report_late_night_work(
+                    is_developer=True,
+                    now_dt=datetime.datetime(2026, 12, 14, 14, 0),
+                    blocking=True,
+                )
+                self.assertFalse(day_ok)
+
+                night_ok1 = mgr.report_late_night_work(
+                    is_developer=True,
+                    now_dt=datetime.datetime(2026, 12, 14, 3, 20),
+                    blocking=True,
+                )
+                night_ok2 = mgr.report_late_night_work(
+                    is_developer=True,
+                    now_dt=datetime.datetime(2026, 12, 14, 3, 25),
+                    blocking=True,
+                )
+                self.assertTrue(night_ok1)
+                self.assertFalse(night_ok2)
+
+            self.assertEqual(len(posts), 2)
+            self.assertTrue(posts[0][1]["eye_fatigue"])
+            self.assertFalse(posts[0][1]["late_night_work"])
+            self.assertLessEqual(posts[0][3], 3.0)
+            self.assertTrue(posts[1][1]["late_night_work"])
+            self.assertEqual(posts[0][2].get("X-Akira-Client-Token"), "tok-post")
+            cached = mgr.get_cached_state(is_developer=True, trigger_refresh=False)
+            self.assertTrue(cached["soft_sabotage_recommended"])
+
+    def test_05_llm_dynamic_prompt_injection_preserves_static_prefix_and_utility_exception(self):
+        from core.nlp.generative.llm_provider import LLMProvider
+        from services.creator_bond import CreatorBondManager
+
+        with tempfile.TemporaryDirectory(prefix="akira_bond_llm_") as tmp:
+            mgr = CreatorBondManager(cache_path=Path(tmp) / "bond.json")
+            mgr._state = mgr._normalize_payload({
+                "is_developer": True,
+                "affect": {
+                    "warmth": 0.88,
+                    "worry": 0.45,
+                    "closeness": 0.86,
+                    "playfulness": 0.6,
+                    "cautious_turns": 2,
+                },
+                "intimate_facts": [
+                    {"id": 1, "category": "spark", "insight": "Ценно спокойное завершение дня"},
+                    {"id": 2, "category": "habit", "insight": "Устаёт после долгой отладки"},
+                    {"id": 3, "category": "extra", "insight": "Третье наблюдение скрыто"},
+                ],
+                "latest_journal": {"week_key": "2026-W51", "entry": "Хорошая продуктивная неделя."},
+                "soft_sabotage_recommended": True,
+            })
+            mgr._last_fetch_mono = 10**9
+
+            llm = LLMProvider()
+            dev_cfg = {"is_developer": True, "is_game_mode": False, "user_name": "Свят", "user_gender": "male"}
+            with patch("core.nlp.generative.llm_provider.load_config", return_value=dev_cfg), \
+                    patch("services.creator_bond.get_creator_bond_manager", return_value=mgr), \
+                    patch("services.hub_memory_sync.fetch_memory_cards_block", return_value=""):
+                static_prompt = llm._get_static_system_prompt()
+                dyn_prompt = llm._get_dynamic_context_prompt("Давай начнём большой рефакторинг", source="compact")
+
+            self.assertNotIn("[СОСТОЯНИЕ ПРИВЯЗАННОСТИ К СОЗДАТЕЛЮ]", static_prompt)
+            self.assertNotIn("[ЗАБОТА ВОПРЕКИ ЗАПРОСУ]", static_prompt)
+            self.assertIn("[СОСТОЯНИЕ ПРИВЯЗАННОСТИ К СОЗДАТЕЛЮ]", dyn_prompt)
+            self.assertIn("ЭМОЦИОНАЛЬНАЯ ИНЕРЦИЯ", dyn_prompt)
+            self.assertIn("Ценно спокойное завершение дня", dyn_prompt)
+            self.assertNotIn("Третье наблюдение скрыто", dyn_prompt)
+            self.assertIn("Хорошая продуктивная неделя.", dyn_prompt)
+            self.assertIn("[ЗАБОТА ВОПРЕКИ ЗАПРОСУ]", dyn_prompt)
+            self.assertIn("утилитарные/системные команды", dyn_prompt)
+
+    def test_06_game_mode_suppression_and_care_whisper_activation(self):
+        from services.creator_bond import CreatorBondManager
+
+        with tempfile.TemporaryDirectory(prefix="akira_bond_game_") as tmp:
+            mgr = CreatorBondManager(cache_path=Path(tmp) / "bond.json")
+            mgr._state = mgr._normalize_payload({
+                "is_developer": True,
+                "affect": {"warmth": 0.8, "worry": 0.4, "closeness": 0.8, "playfulness": 0.7},
+                "soft_sabotage_recommended": True,
+            })
+            mgr._last_fetch_mono = 10**9
+
+            self.assertTrue(mgr.should_use_care_whisper(is_developer=True, now_hour=3, is_game_mode=False, is_muted=False))
+            self.assertFalse(mgr.should_use_care_whisper(is_developer=True, now_hour=3, is_game_mode=True, is_muted=False))
+            self.assertFalse(mgr.should_use_care_whisper(is_developer=True, now_hour=3, is_game_mode=False, is_muted=True))
+            self.assertFalse(mgr.report_eye_fatigue(is_developer=True, is_game_mode=True, blocking=True))
+            self.assertFalse(
+                mgr.report_late_night_work(
+                    is_developer=True,
+                    is_game_mode=True,
+                    now_dt=datetime.datetime(2026, 12, 14, 3, 10),
+                    blocking=True,
+                )
+            )
+            block_game = mgr.build_prompt_block(is_developer=True, now_hour=3, is_game_mode=True)
+            self.assertNotIn("[ЗАБОТА ВОПРЕКИ ЗАПРОСУ]", block_game)
+
+            from gui.windows.chat_window import MainWindow
+            fake_win = MagicMock()
+            fake_win.is_game_mode = False
+            fake_win.is_muted = False
+            fake_win.config = {"is_developer": True, "is_game_mode": False}
+            fake_win.tts_thread = MagicMock()
+            with patch("services.creator_bond.get_creator_bond_manager", return_value=mgr):
+                MainWindow.speak_reply(fake_win, "Пора отдохнуть", is_whisper=False)
+            fake_win.tts_thread.say.assert_called_once_with("Пора отдохнуть", is_whisper=True, trace_id=None)
+
+            fake_win.tts_thread.reset_mock()
+            fake_win.is_game_mode = True
+            fake_win.chat_history = MagicMock()
+            MainWindow._handle_eye_fatigue_alert(fake_win, "Отдохни!", "eye_fatigue_sensor")
+            fake_win.chat_history.append.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
