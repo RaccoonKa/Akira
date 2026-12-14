@@ -347,7 +347,7 @@ def _copy_asset_tree_filtered(src_assets: str, dst_assets: str, exclude_win_inst
 
 
 def _copy_models_tree_filtered(src_models: str, dst_models: str):
-    excluded_top_dirs = {"corrector", "model_vosk"}
+    excluded_top_dirs = {"corrector"}
 
     def _ignore_models(dir_path: str, names: list[str]) -> set[str]:
         rel_dir = os.path.relpath(dir_path, src_models).replace("\\", "/")
