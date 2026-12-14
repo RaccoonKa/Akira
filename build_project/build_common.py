@@ -331,18 +331,31 @@ def _create_relative_symlink(target_abs: str, link_abs: str):
 
 def _copy_asset_tree_filtered(src_assets: str, dst_assets: str, exclude_win_installers: bool):
     def _ignore_assets(dir_path: str, names: list[str]) -> set[str]:
-        if not exclude_win_installers:
-            return set()
         ignored = set()
         rel_dir = os.path.relpath(dir_path, src_assets).replace("\\", "/")
-        if rel_dir == "." and "installers" in names:
-            ignored.add("installers")
-        for n in names:
-            if n.lower().endswith((".exe", ".msi", ".dll", ".sys", ".bat", ".ps1")):
-                ignored.add(n)
+        if rel_dir == "." and "akira_manifesto.md" in names:
+            ignored.add("akira_manifesto.md")
+        if exclude_win_installers:
+            if rel_dir == "." and "installers" in names:
+                ignored.add("installers")
+            for n in names:
+                if n.lower().endswith((".exe", ".msi", ".dll", ".sys", ".bat", ".ps1")):
+                    ignored.add(n)
         return ignored
 
     shutil.copytree(src_assets, dst_assets, ignore=_ignore_assets, dirs_exist_ok=True)
+
+
+def _copy_models_tree_filtered(src_models: str, dst_models: str):
+    excluded_top_dirs = {"corrector", "model_vosk"}
+
+    def _ignore_models(dir_path: str, names: list[str]) -> set[str]:
+        rel_dir = os.path.relpath(dir_path, src_models).replace("\\", "/")
+        if rel_dir == ".":
+            return {n for n in names if n.lower() in excluded_top_dirs}
+        return set()
+
+    shutil.copytree(src_models, dst_models, ignore=_ignore_models, symlinks=True, dirs_exist_ok=True)
 
 
 def copy_project_resources(
@@ -371,7 +384,7 @@ def copy_project_resources(
         dst_models = os.path.join(loc, "optimized_models")
         if os.path.exists(src_models) and not os.path.exists(dst_models):
             print(f"Копирование optimized_models -> {dst_models}")
-            shutil.copytree(src_models, dst_models, symlinks=True)
+            _copy_models_tree_filtered(src_models, dst_models)
 
         src_vpn = os.path.join(base_dir, "services", "vpn", "templates")
         dst_vpn = os.path.join(loc, "services", "vpn", "templates")
@@ -401,6 +414,12 @@ def copy_project_resources(
             os.makedirs(dst_cfg_dir, exist_ok=True)
             shutil.copy2(src_cfg_tpl, os.path.join(dst_cfg_dir, "config.template.json"))
 
+        src_hub_cfg = os.path.join(base_dir, "personal_data", "private", "hub_config.json")
+        dst_priv_dir = os.path.join(loc, "personal_data", "private")
+        if os.path.isfile(src_hub_cfg):
+            os.makedirs(dst_priv_dir, exist_ok=True)
+            shutil.copy2(src_hub_cfg, os.path.join(dst_priv_dir, "hub_config.json"))
+
     if plat != "win32":
         os.makedirs(internal_dir, exist_ok=True)
         rel_subdirs = [
@@ -410,6 +429,7 @@ def copy_project_resources(
             os.path.join("core", "games"),
             os.path.join("core", "utils"),
             os.path.join("personal_data", "configs"),
+            os.path.join("personal_data", "private"),
         ]
         for sub in rel_subdirs:
             _create_relative_symlink(

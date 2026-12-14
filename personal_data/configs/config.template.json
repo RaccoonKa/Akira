@@ -9,6 +9,9 @@
     "autostart": false,
     "first_run": true,
     "is_configured": false,
+    "activation_token": "",
+    "activated_key": "",
+    "device_uuid": "",
     "music_service": "yandex",
     "use_spotify": false,
     "vpn_service": "none",
@@ -20,10 +23,11 @@
     "is_game_mode": false,
     "is_mini_mode": false,
     "is_whisper_mode": false,
-    "is_ambient_chatter_enabled": true,
+    "is_ambient_chatter_enabled": false,
     "live_vision_enabled": false,
     "live_vision_ambient_enabled": false,
     "telegram_cloud_chat_enabled": true,
+    "chattiness_mode": "balanced",
     "new_year_greeted_year": 0,
     "work_apps": [
         "https://github.com"
