@@ -34,13 +34,13 @@ class TestCreatorBond(unittest.TestCase):
                     for default_node in defaults:
                         self.assertNotIsInstance(default_node, (ast.List, ast.Dict, ast.Set))
 
-    def test_02_strict_isolation_for_non_developer_zero_http_and_empty_prompt(self):
+    def test_02_friendly_contour_for_non_developer_zero_http_clamps_and_boundaries(self):
         from services.creator_bond import CreatorBondManager
         from services.persona_provider import PersonaProvider
 
         with tempfile.TemporaryDirectory(prefix="akira_bond_iso_") as tmp:
             cache_file = Path(tmp) / "creator_bond_state.json"
-            mgr = CreatorBondManager(cache_path=cache_file)
+            mgr = CreatorBondManager(cache_path=cache_file, eye_fatigue_cooldown_sec=1800.0)
             http_calls = []
 
             class _FailIfCalledClient:
@@ -67,7 +67,6 @@ class TestCreatorBond(unittest.TestCase):
                 self.assertIsNone(mgr.fetch_state_blocking(is_developer=False, cfg=cfg_user))
                 self.assertFalse(mgr.refresh_async(is_developer=False, cfg=cfg_user))
                 self.assertIsNone(mgr.get_cached_state(is_developer=False, cfg=cfg_user))
-                self.assertFalse(mgr.report_eye_fatigue(is_developer=False, cfg=cfg_user, blocking=True))
                 self.assertFalse(
                     mgr.report_late_night_work(
                         is_developer=False,
@@ -76,11 +75,46 @@ class TestCreatorBond(unittest.TestCase):
                         blocking=True,
                     )
                 )
-                self.assertEqual(mgr.build_prompt_block(is_developer=False, now_hour=3, cfg=cfg_user), "")
                 self.assertFalse(mgr.is_soft_sabotage_active(is_developer=False, now_hour=3, cfg=cfg_user))
                 self.assertFalse(mgr.should_use_care_whisper(is_developer=False, now_hour=3, cfg=cfg_user))
+                self.assertFalse(mgr.is_journal_mention_window_open(is_developer=False, now_dt=datetime.datetime(2026, 12, 14, 23, 0)))
+
+                init_friendly = mgr.get_friendly_state()
+                self.assertEqual(init_friendly["affect"]["warmth"], 0.50)
+                self.assertEqual(init_friendly["affect"]["worry"], 0.08)
+                self.assertEqual(init_friendly["affect"]["closeness"], 0.42)
+                self.assertEqual(init_friendly["affect"]["playfulness"], 0.60)
+
+                clamped = mgr.update_friendly_affect(
+                    warmth_delta=2.0,
+                    worry_delta=2.0,
+                    closeness_delta=2.0,
+                    playfulness_delta=2.0,
+                    cautious_delta=10,
+                )
+                self.assertLessEqual(clamped["affect"]["warmth"], 0.65)
+                self.assertLessEqual(clamped["affect"]["worry"], 0.50)
+                self.assertLessEqual(clamped["affect"]["closeness"], 0.60)
+                self.assertLessEqual(clamped["affect"]["playfulness"], 0.75)
+                self.assertLessEqual(clamped["affect"]["cautious_turns"], 2)
+
+                self.assertTrue(mgr.report_eye_fatigue(is_developer=False, cfg=cfg_user, blocking=True))
+                self.assertFalse(mgr.report_eye_fatigue(is_developer=False, cfg=cfg_user, blocking=True))
+                after_fatigue = mgr.observe_friendly_user_text("Очень устал сегодня, глаза болят")
+                self.assertLessEqual(after_fatigue["affect"]["worry"], 0.50)
+
+                decayed = mgr.observe_friendly_user_text("Всё супер, спасибо, погнали дальше!")
+                self.assertLess(decayed["affect"]["worry"], after_fatigue["affect"]["worry"])
+
+                friendly_block = mgr.build_prompt_block(is_developer=False, now_hour=3, cfg=cfg_user)
+                self.assertIn("--- ДРУЖЕСКИЙ КОНТУР И ЭМПАТИЯ (РЕЖИМ НАПАРНИКА) ---", friendly_block)
+                self.assertIn("без романтики", friendly_block)
+                self.assertIn("без личного дневника отношений", friendly_block)
+                self.assertNotIn("[ЗАБОТА ВОПРЕКИ ЗАПРОСУ]", friendly_block)
+                self.assertNotIn("[СОСТОЯНИЕ ПРИВЯЗАННОСТИ К СОЗДАТЕЛЮ]", friendly_block)
                 self.assertEqual(http_calls, [])
                 self.assertFalse(cache_file.exists())
+                self.assertTrue(mgr.get_friendly_cache_path().exists())
 
             persona_cache = Path(tmp) / "persona.json"
             persona_cache.write_text(
@@ -130,7 +164,8 @@ class TestCreatorBond(unittest.TestCase):
                     {"id": 2, "category": "habit", "insight": "Забывает про чай при дебаге"},
                     {"id": 3, "category": "extra", "insight": "Третий факт не должен раздувать промпт"},
                 ],
-                "latest_journal": {"week_key": "2026-W51", "entry": "Неделя выдалась насыщенной и тёплой."},
+                "latest_journal": None,
+                "has_private_journal": True,
                 "soft_sabotage_recommended": True,
             }
 
@@ -191,7 +226,10 @@ class TestCreatorBond(unittest.TestCase):
 
             self.assertIsNotNone(offline_state)
             self.assertEqual(offline_state["affect"]["warmth"], 0.91)
-            self.assertEqual(offline_state["latest_journal"]["week_key"], "2026-W51")
+            self.assertTrue(offline_state["has_private_journal"])
+            self.assertNotIn("latest_journal", offline_state)
+            disk_raw = json.loads(cache_file.read_text(encoding="utf-8"))
+            self.assertNotIn("latest_journal", disk_raw)
 
     def test_04_post_affect_state_eye_fatigue_late_night_and_cooldowns(self):
         from services.creator_bond import CreatorBondManager
@@ -312,7 +350,8 @@ class TestCreatorBond(unittest.TestCase):
             self.assertIn("ЭМОЦИОНАЛЬНАЯ ИНЕРЦИЯ", dyn_prompt)
             self.assertIn("Ценно спокойное завершение дня", dyn_prompt)
             self.assertNotIn("Третье наблюдение скрыто", dyn_prompt)
-            self.assertIn("Хорошая продуктивная неделя.", dyn_prompt)
+            self.assertNotIn("Хорошая продуктивная неделя.", dyn_prompt)
+            self.assertIn("ТАЙНЫЙ ЛИЧНЫЙ ДНЕВНИК", dyn_prompt)
             self.assertIn("[ЗАБОТА ВОПРЕКИ ЗАПРОСУ]", dyn_prompt)
             self.assertIn("утилитарные/системные команды", dyn_prompt)
 
@@ -358,6 +397,73 @@ class TestCreatorBond(unittest.TestCase):
             fake_win.chat_history = MagicMock()
             MainWindow._handle_eye_fatigue_alert(fake_win, "Отдохни!", "eye_fatigue_sensor")
             fake_win.chat_history.append.assert_not_called()
+
+    def test_07_private_journal_cleanup_five_day_cooldown_window_and_reply_reset(self):
+        from core.nlp.generative.llm_provider import LLMProvider
+        from services.creator_bond import CreatorBondManager, JOURNAL_MENTION_COOLDOWN_SEC
+
+        with tempfile.TemporaryDirectory(prefix="akira_bond_journal_") as tmp:
+            cache_file = Path(tmp) / "creator_bond_state.json"
+            cache_file.write_text(
+                json.dumps({
+                    "is_developer": True,
+                    "affect": {"warmth": 0.85, "worry": 0.15, "closeness": 0.85, "playfulness": 0.7},
+                    "latest_journal": {"week_key": "2026-W50", "entry": "СЕКРЕТНАЯ СТАРАЯ ЗАПИСЬ"},
+                    "has_private_journal": True,
+                }, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            mgr = CreatorBondManager(cache_path=cache_file)
+            mgr._last_fetch_mono = 10**9
+
+            loaded = mgr.get_cached_state(is_developer=True, trigger_refresh=False)
+            self.assertNotIn("latest_journal", loaded)
+            self.assertNotIn("latest_journal", json.loads(cache_file.read_text(encoding="utf-8")))
+
+            base_wall = 1_765_000_000.0
+            day_dt = datetime.datetime(2026, 12, 15, 14, 0)
+            evening_dt = datetime.datetime(2026, 12, 15, 22, 15)
+            late_dt = datetime.datetime(2026, 12, 16, 1, 45)
+            after_window_dt = datetime.datetime(2026, 12, 16, 2, 31)
+
+            self.assertFalse(mgr.is_journal_mention_window_open(is_developer=True, now_dt=day_dt, now_wall=base_wall))
+            self.assertTrue(mgr.is_journal_mention_window_open(is_developer=True, now_dt=evening_dt, now_wall=base_wall))
+            self.assertTrue(mgr.is_journal_mention_window_open(is_developer=True, now_dt=late_dt, now_wall=base_wall))
+            self.assertFalse(mgr.is_journal_mention_window_open(is_developer=True, now_dt=after_window_dt, now_wall=base_wall))
+
+            open_prompt = mgr.build_prompt_block(is_developer=True, now_dt=evening_dt, now_wall=base_wall)
+            self.assertIn("Окно упоминания открыто", open_prompt)
+            self.assertNotIn("СЕКРЕТНАЯ СТАРАЯ ЗАПИСЬ", open_prompt)
+
+            closed_prompt = mgr.build_prompt_block(is_developer=True, now_dt=day_dt, now_wall=base_wall)
+            self.assertIn("Сейчас НЕ упоминай свой дневник вслух", closed_prompt)
+
+            llm = LLMProvider()
+            dev_cfg = {"is_developer": True, "is_game_mode": False, "user_name": "Свят", "user_gender": "male"}
+            with patch("core.nlp.generative.llm_provider.load_config", return_value=dev_cfg), \
+                    patch("services.creator_bond.get_creator_bond_manager", return_value=mgr), \
+                    patch("services.creator_bond.time.time", return_value=base_wall):
+                llm._finalize_model_answer(
+                    "Спокойной ночи, Свят. Я ещё черкну пару строк для себя перед сном.",
+                    "спокойной ночи",
+                    "kasumi",
+                    usage_source="akira",
+                )
+
+            self.assertFalse(
+                mgr.is_journal_mention_window_open(
+                    is_developer=True,
+                    now_dt=evening_dt,
+                    now_wall=base_wall + JOURNAL_MENTION_COOLDOWN_SEC - 60.0,
+                )
+            )
+            self.assertTrue(
+                mgr.is_journal_mention_window_open(
+                    is_developer=True,
+                    now_dt=evening_dt,
+                    now_wall=base_wall + JOURNAL_MENTION_COOLDOWN_SEC + 1.0,
+                )
+            )
 
 
 if __name__ == "__main__":

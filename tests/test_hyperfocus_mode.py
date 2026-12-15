@@ -176,7 +176,19 @@ class TestHyperfocusMode(unittest.TestCase):
                 kasumi_dyn = llm._get_dynamic_context_prompt("привет", source="studio", slot="kasumi")
                 self.assertIn("[СОСТОЯНИЕ ПРИВЯЗАННОСТИ К СОЗДАТЕЛЮ]", kasumi_dyn)
                 self.assertIn("Любит тишину", kasumi_dyn)
-                self.assertIn("Тёплая неделя", kasumi_dyn)
+                self.assertNotIn("Тёплая неделя", kasumi_dyn)
+
+            user_cfg = {"is_developer": False, "is_game_mode": False, "user_gender": "male", "user_name": "Гость"}
+            with patch("core.nlp.generative.llm_provider.load_config", return_value=user_cfg), \
+                    patch("services.creator_bond.get_creator_bond_manager", return_value=mgr), \
+                    patch("services.hub_memory_sync.fetch_memory_cards_block", return_value=""):
+                ide_user_dyn = llm._get_dynamic_context_prompt("run tests", source="ide_bridge", slot="ginga")
+                self.assertEqual(ide_user_dyn, "")
+                uchuu_user_dyn = llm._get_dynamic_context_prompt("разбери баг", source="studio", slot="uchuu")
+                self.assertNotIn("ДРУЖЕСКИЙ КОНТУР", uchuu_user_dyn)
+                self.assertNotIn("[ЗАБОТА ВОПРЕКИ ЗАПРОСУ]", uchuu_user_dyn)
+                compact_user_dyn = llm._get_dynamic_context_prompt("привет", source="compact", slot="kasumi")
+                self.assertIn("ДРУЖЕСКИЙ КОНТУР И ЭМПАТИЯ", compact_user_dyn)
 
     def test_05_studio_ui_slot_switch_shows_local_phrases_without_polluting_history(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

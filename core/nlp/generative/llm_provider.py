@@ -667,27 +667,30 @@ class LLMProvider:
 
         try:
             cfg_now = load_config()
-            if bool(cfg_now.get("is_developer", False)):
-                from services.creator_bond import get_creator_bond_manager
-                bond_mgr = get_creator_bond_manager()
-                is_game = bool(cfg_now.get("is_game_mode", False))
-                bond_block = bond_mgr.build_prompt_block(
+            is_dev = bool(cfg_now.get("is_developer", False))
+            from services.creator_bond import get_creator_bond_manager
+            bond_mgr = get_creator_bond_manager()
+            is_game = bool(cfg_now.get("is_game_mode", False))
+            if not is_dev and user_text:
+                bond_mgr.observe_friendly_user_text(user_text, is_game_mode=is_game)
+            bond_block = bond_mgr.build_prompt_block(
+                is_developer=is_dev,
+                care_state=care_state_dict,
+                now_hour=hour,
+                is_game_mode=is_game,
+                cfg=cfg_now,
+                now_dt=now,
+            )
+            if bond_block:
+                sections.append(bond_block)
+            if is_dev and user_text and 2 <= hour < 6:
+                bond_mgr.report_late_night_work(
                     is_developer=True,
-                    care_state=care_state_dict,
-                    now_hour=hour,
                     is_game_mode=is_game,
+                    now_dt=now,
+                    reason="late_night_chat",
                     cfg=cfg_now,
                 )
-                if bond_block:
-                    sections.append(bond_block)
-                if user_text and 2 <= hour < 6:
-                    bond_mgr.report_late_night_work(
-                        is_developer=True,
-                        is_game_mode=is_game,
-                        now_dt=now,
-                        reason="late_night_chat",
-                        cfg=cfg_now,
-                    )
         except Exception as exc:
             logger.debug("Creator bond context unavailable: %s", exc)
 
@@ -1047,6 +1050,15 @@ class LLMProvider:
             ans = extract_and_schedule_followup(ans)
         except Exception as exc:
             logger.debug("Followup extraction skipped: %s", exc)
+
+        if str(usage_source or "").strip().lower() != "ide_bridge":
+            try:
+                cfg_ans = load_config()
+                if bool(cfg_ans.get("is_developer", False)):
+                    from services.creator_bond import get_creator_bond_manager
+                    get_creator_bond_manager().record_assistant_reply(ans, is_developer=True, cfg=cfg_ans)
+            except Exception as exc:
+                logger.debug("Creator bond journal mention tracking skipped: %s", exc)
 
         return ans
 

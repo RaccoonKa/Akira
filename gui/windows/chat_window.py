@@ -1989,20 +1989,19 @@ class MainWindow(QWidget):
             use_whisper = use_whisper or is_night_whisper_hours()
         except Exception:
             pass
-        if is_dev:
-            try:
-                from services.creator_bond import get_creator_bond_manager
-                bond_mgr = get_creator_bond_manager()
-                bond_mgr.report_eye_fatigue(is_developer=True, is_game_mode=False, reason=reason, cfg=cfg)
-                if bond_mgr.should_use_care_whisper(
-                    is_developer=True,
-                    is_game_mode=False,
-                    is_muted=bool(getattr(self, "is_muted", False)),
-                    cfg=cfg,
-                ):
-                    use_whisper = True
-            except Exception as exc:
-                logger.debug("Creator bond eye-fatigue report skipped: %s", exc)
+        try:
+            from services.creator_bond import get_creator_bond_manager
+            bond_mgr = get_creator_bond_manager()
+            bond_mgr.report_eye_fatigue(is_developer=is_dev, is_game_mode=False, reason=reason, cfg=cfg)
+            if is_dev and bond_mgr.should_use_care_whisper(
+                is_developer=True,
+                is_game_mode=False,
+                is_muted=bool(getattr(self, "is_muted", False)),
+                cfg=cfg,
+            ):
+                use_whisper = True
+        except Exception as exc:
+            logger.debug("Creator bond eye-fatigue report skipped: %s", exc)
         self.chat_history.append(f"Акира: {msg}\n")
         self.speak_reply(msg, is_whisper=use_whisper)
 
