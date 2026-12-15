@@ -144,7 +144,14 @@ SVG_CHEVRON_RIGHT = SVG_MINIMIZE.replace(
 )
 
 
+_SVG_ICON_CACHE: dict[tuple[str, str, int], QIcon] = {}
+
+
 def render_svg_icon(svg_xml: str, color: str, size: int = 15) -> QIcon:
+    cache_key = (svg_xml, color, int(size))
+    cached = _SVG_ICON_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
     xml = svg_xml.replace("{color}", color)
     renderer = QSvgRenderer(QByteArray(xml.encode("utf-8")))
     scale = 2
@@ -155,7 +162,11 @@ def render_svg_icon(svg_xml: str, color: str, size: int = 15) -> QIcon:
     renderer.render(painter)
     painter.end()
     pixmap.setDevicePixelRatio(scale)
-    return QIcon(pixmap)
+    icon = QIcon(pixmap)
+    if len(_SVG_ICON_CACHE) >= 256:
+        _SVG_ICON_CACHE.clear()
+    _SVG_ICON_CACHE[cache_key] = icon
+    return icon
 
 
 class EmotionHoverButton(QPushButton):
@@ -2149,12 +2160,25 @@ class CollapsibleToolbarGroup(QWidget):
             if idx > 0:
                 total += spacing
         self._extra_width = total
-        self._inner.setFixedWidth(total)
+        if self._inner.width() != total or self._inner.minimumWidth() != total:
+            self._inner.setFixedWidth(total)
         fixed_total = self._toggle_w + (self._gap + total if total > 0 else 0)
-        self.setFixedWidth(fixed_total)
+        if self.width() != fixed_total or self.minimumWidth() != fixed_total:
+            self.setFixedWidth(fixed_total)
         if self._anim.state() != QVariantAnimation.State.Running:
             self._apply_cur_width(0 if self._collapsed else total)
         return total
+
+    def warmup(self):
+        self.ensurePolished()
+        self._clip.ensurePolished()
+        self._inner.ensurePolished()
+        if self._layout is not None:
+            self._layout.activate()
+        for btn in self._buttons:
+            btn.ensurePolished()
+        if self._toggle_btn is not None:
+            self._toggle_btn.ensurePolished()
 
     def _apply_cur_width(self, cur_w: int):
         cur_w = max(0, min(self._extra_width, int(cur_w)))
@@ -2162,7 +2186,9 @@ class CollapsibleToolbarGroup(QWidget):
         right_edge = self._toggle_w + self._gap + self._extra_width
         clip_x = right_edge - cur_w
         self._clip.setGeometry(clip_x, 0, cur_w, 26)
-        self._clip.setVisible(cur_w > 0)
+        self._clip.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, cur_w <= 0)
+        if not self._clip.isVisible():
+            self._clip.show()
         if self._toggle_btn is not None:
             arrow_x = clip_x - self._gap - self._toggle_w if cur_w > 0 else right_edge - self._toggle_w
             self._toggle_btn.setGeometry(arrow_x, 0, self._toggle_w, 26)
@@ -2176,7 +2202,7 @@ class CollapsibleToolbarGroup(QWidget):
     def set_collapsed(self, collapsed: bool, animate: bool = False):
         self._collapsed = bool(collapsed)
         self._anim.stop()
-        full_w = self._recalc_geometry()
+        full_w = self._extra_width if (animate and self._extra_width > 0) else self._recalc_geometry()
         if not animate:
             self._apply_cur_width(0 if self._collapsed else full_w)
             return

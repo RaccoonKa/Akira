@@ -36,7 +36,7 @@ from services.spotify.spotify_manager import SpotifyManager
 from gui.dialogs.mode_config_dialog import ModeConfigDialog
 from gui.dialogs.face_manager_dialog import FaceManagerDialog
 from gui.ui_helpers import MONO_CSS_FAMILY, open_file_dialog, open_files_dialog
-from gui.controllers.focus_animator import FocusSnapshotMixin
+from gui.controllers.focus_animator import FocusSnapshotMixin, is_offscreen_platform
 
 
 def is_valid_wav(path: str) -> bool:
@@ -2621,13 +2621,32 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
 
     def showEvent(self, event):
         super().showEvent(event)
-        if hasattr(self, "timer") and not self.timer.isActive():
-            safe_fps = max(1, int(getattr(self, "target_fps", 144)))
-            self.timer.start(max(1, round(1000.0 / safe_fps)))
+        self._show_refresh_seq = int(getattr(self, "_show_refresh_seq", 0)) + 1
+        seq = self._show_refresh_seq
+        if event is None or is_offscreen_platform():
+            self._deferred_refresh_on_show(seq, force=True)
+        else:
+            QTimer.singleShot(380, lambda s=seq: self._deferred_refresh_on_show(s))
+
+    def _deferred_refresh_on_show(self, seq: int, force: bool = False):
+        if seq != int(getattr(self, "_show_refresh_seq", 0)):
+            return
+        if not force and not self.isVisible():
+            return
         if hasattr(self, "refresh_portrait_ui"):
             self.refresh_portrait_ui(reload_disk=True)
         if hasattr(self, "refresh_finops_ui"):
             self.refresh_finops_ui()
+
+    def warmup_layout(self):
+        if getattr(self, "_layout_warmed_up", False):
+            return
+        self._layout_warmed_up = True
+        self.ensurePolished()
+        if hasattr(self, "cards"):
+            for card in self.cards:
+                card.ensurePolished()
+        self._prepare_focus_layout()
 
     def set_framerate(self, fps: int):
         safe_fps = max(1, int(fps))
@@ -3195,63 +3214,79 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
             mem.reload()
         snapshot = mem.get_portrait_snapshot()
         summary = str(snapshot.get("portrait_summary") or "").strip()
+        categories = snapshot.get("categories") or {}
+        active_loops = mem.get_active_open_loops() if hasattr(mem, "get_active_open_loops") else []
+        chronicle_days = [d for d in (snapshot.get("chronicle") or []) if d.get("entries")][-5:]
+
+        portrait_sig = (
+            self.current_theme,
+            summary,
+            tuple((cat, tuple(categories.get(cat) or ())) for cat in MEMORY_CATEGORIES),
+            tuple((loop.get("id"), loop.get("topic")) for loop in active_loops),
+            tuple((day.get("date"), tuple(day.get("entries") or ())) for day in chronicle_days),
+        )
+        if portrait_sig == getattr(self, "_last_portrait_sig", None):
+            return
+        self._last_portrait_sig = portrait_sig
+
         self.lbl_portrait_summary.setText(summary if summary else "Пока нет сохранённых фактов о пользователе.")
         if hasattr(self, "portrait_summary_editor_box") and not self.portrait_summary_editor_box.isHidden():
             self.portrait_summary_editor_box.hide()
             self.lbl_portrait_summary.show()
 
-        while self.portrait_items_layout.count():
-            child = self.portrait_items_layout.takeAt(0)
-            w = child.widget()
-            if w is not None:
-                w.setParent(None)
-                w.deleteLater()
+        self.portrait_items_container.setUpdatesEnabled(False)
+        try:
+            while self.portrait_items_layout.count():
+                child = self.portrait_items_layout.takeAt(0)
+                w = child.widget()
+                if w is not None:
+                    w.setParent(None)
+                    w.deleteLater()
 
-        categories = snapshot.get("categories") or {}
-        total_facts = 0
-        for cat in MEMORY_CATEGORIES:
-            items = categories.get(cat) or []
-            if not items:
-                continue
-            total_facts += len(items)
-            self._add_portrait_list_card(
-                CATEGORY_TITLES.get(cat, cat).upper(),
-                [
-                    (
-                        item_text,
-                        lambda _chk=False, c=cat, t=item_text: self._on_delete_portrait_item(c, t),
-                        lambda new_val, c=cat, t=item_text: self._on_update_portrait_item(c, t, new_val),
-                    )
-                    for item_text in items
-                ],
-            )
+            total_facts = 0
+            for cat in MEMORY_CATEGORIES:
+                items = categories.get(cat) or []
+                if not items:
+                    continue
+                total_facts += len(items)
+                self._add_portrait_list_card(
+                    CATEGORY_TITLES.get(cat, cat).upper(),
+                    [
+                        (
+                            item_text,
+                            lambda _chk=False, c=cat, t=item_text: self._on_delete_portrait_item(c, t),
+                            lambda new_val, c=cat, t=item_text: self._on_update_portrait_item(c, t, new_val),
+                        )
+                        for item_text in items
+                    ],
+                )
 
-        active_loops = mem.get_active_open_loops() if hasattr(mem, "get_active_open_loops") else []
-        if active_loops:
-            self._add_portrait_list_card(
-                "НЕЗАКРЫТЫЕ ДЕЛА",
-                [
-                    (loop["topic"], lambda _chk=False, lid=loop["id"]: self._on_close_open_loop(lid))
-                    for loop in active_loops
-                ],
-            )
+            if active_loops:
+                self._add_portrait_list_card(
+                    "НЕЗАКРЫТЫЕ ДЕЛА",
+                    [
+                        (loop["topic"], lambda _chk=False, lid=loop["id"]: self._on_close_open_loop(lid))
+                        for loop in active_loops
+                    ],
+                )
 
-        chronicle_days = [d for d in (snapshot.get("chronicle") or []) if d.get("entries")][-5:]
-        if chronicle_days:
-            self._add_portrait_list_card(
-                "ХРОНИКА ПОСЛЕДНИХ ДНЕЙ",
-                [
-                    (f"{day['date']}: {'; '.join(day['entries'])}", None)
-                    for day in reversed(chronicle_days)
-                ],
-                count_override=str(len(chronicle_days)),
-            )
+            if chronicle_days:
+                self._add_portrait_list_card(
+                    "ХРОНИКА ПОСЛЕДНИХ ДНЕЙ",
+                    [
+                        (f"{day['date']}: {'; '.join(day['entries'])}", None)
+                        for day in reversed(chronicle_days)
+                    ],
+                    count_override=str(len(chronicle_days)),
+                )
 
-        if hasattr(self, "lbl_portrait_count"):
-            self.lbl_portrait_count.setText(self._format_facts_count(total_facts))
-        has_any_section = self.portrait_items_layout.count() > 0
-        self.portrait_items_container.setVisible(has_any_section)
-        self._style_portrait_controls()
+            if hasattr(self, "lbl_portrait_count"):
+                self.lbl_portrait_count.setText(self._format_facts_count(total_facts))
+            has_any_section = self.portrait_items_layout.count() > 0
+            self.portrait_items_container.setVisible(has_any_section)
+            self._style_portrait_controls()
+        finally:
+            self.portrait_items_container.setUpdatesEnabled(True)
         for card_attr in ("card_user", "card_portrait"):
             card = getattr(self, card_attr, None)
             if card is not None:
@@ -4138,6 +4173,9 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         self.update()
 
     def fade_in_border(self, duration=350):
+        if hasattr(self, "timer") and not self.timer.isActive():
+            safe_fps = max(1, int(getattr(self, "target_fps", 144)))
+            self.timer.start(max(1, round(1000.0 / safe_fps)))
         self.border_anim.stop()
         self.border_anim.setDuration(duration)
         self.border_anim.setStartValue(self.border_opacity)

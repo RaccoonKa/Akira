@@ -654,6 +654,87 @@ class YandexMusicManager:
             return ""
         return str(tid).split(":")[0]
 
+    def get_currently_playing(self) -> dict | None:
+        raw_track = self.current_track
+        if raw_track is None:
+            return None
+        track = getattr(raw_track, "track", None) or raw_track
+        title = str(getattr(track, "title", "") or "").strip()
+        if not title:
+            return None
+
+        raw_artists = getattr(track, "artists", None) or []
+        artists = ", ".join(
+            str(getattr(a, "name", "") or "").strip()
+            for a in raw_artists
+            if getattr(a, "name", None)
+        )
+
+        album = ""
+        release_year = ""
+        albums = getattr(track, "albums", None) or []
+        if albums:
+            first_album = albums[0]
+            album = str(getattr(first_album, "title", "") or "").strip()
+            year_val = getattr(first_album, "year", None)
+            if year_val is not None:
+                year_str = str(year_val).strip()
+                if len(year_str) >= 4 and year_str[:4].isdigit():
+                    release_year = year_str[:4]
+            if not release_year:
+                rel_date = str(getattr(first_album, "release_date", "") or "").strip()
+                if len(rel_date) >= 4 and rel_date[:4].isdigit():
+                    release_year = rel_date[:4]
+
+        is_playing = False
+        progress_ms = 0
+        duration_ms = int(getattr(track, "duration_ms", 0) or 0)
+        player = self.player
+        if player is not None:
+            try:
+                is_playing = bool(player.is_playing())
+            except Exception as exc:
+                logger.debug("YandexMusic VLC is_playing check skipped: %s", exc)
+            if not is_playing and HAS_VLC and hasattr(player, "get_state"):
+                try:
+                    is_playing = player.get_state() == vlc.State.Playing
+                except Exception as exc:
+                    logger.debug("YandexMusic VLC get_state check skipped: %s", exc)
+            if not is_playing and self.is_fading:
+                standby = self._standby_player
+                if standby is not None:
+                    try:
+                        is_playing = bool(standby.is_playing())
+                    except Exception:
+                        is_playing = True
+                else:
+                    is_playing = True
+            try:
+                cur_ms = player.get_time()
+                if cur_ms is not None and int(cur_ms) >= 0:
+                    progress_ms = int(cur_ms)
+            except Exception:
+                pass
+            try:
+                total_ms = player.get_length()
+                if total_ms is not None and int(total_ms) > 0:
+                    duration_ms = int(total_ms)
+            except Exception:
+                pass
+
+        return {
+            "title": title,
+            "artist": artists,
+            "album": album,
+            "release_year": release_year,
+            "track_id": self._track_id_str(track),
+            "is_playing": is_playing,
+            "progress_ms": progress_ms,
+            "duration_ms": duration_ms,
+            "device": "VLC",
+            "source": "yandex_music",
+        }
+
     def _remember_track(self, track):
         tid = self._track_id_str(track)
         if tid and tid not in self._recent_track_ids:

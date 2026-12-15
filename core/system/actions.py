@@ -1001,13 +1001,24 @@ class SystemActions:
 
     @staticmethod
     def spotify_music_trivia(text="", slots=None):
-        info = spotify_manager.get_currently_playing()
+        low = str(text or "").lower()
+        prefer = ""
+        if any(w in low for w in ("яндекс", "yandex")):
+            prefer = "yandex"
+        elif any(w in low for w in ("споти", "spotify")):
+            prefer = "spotify"
+        from services.music_trivia import get_active_music_track_info, get_music_trivia_service
+        info = get_active_music_track_info(prefer_service=prefer)
         if not info or not info.get("is_playing") or not info.get("title"):
-            return "Сейчас музыка в Spotify не запущена — хочешь, включу твою волну или любимый плейлист?"
-        from services.music_trivia import get_music_trivia_service
+            if prefer == "spotify" or (not prefer and _is_spotify_active()):
+                return "Сейчас музыка в Spotify не запущена — хочешь, включу твою волну или любимый плейлист?"
+            return "Сейчас музыка не играет — хочешь, включу твою волну в Яндекс Музыке или любимый плейлист?"
         reply = get_music_trivia_service().get_trivia_for_track(info, is_direct=True)
         if reply:
             return reply
+        if info.get("source") == "yandex_music":
+            artist = info.get("artist") or ""
+            return f"Сейчас в Яндекс Музыке играет «{info['title']}» — {artist}." if artist else f"Сейчас в Яндекс Музыке играет «{info['title']}»."
         return spotify_manager.get_currently_playing_text()
 
     @staticmethod

@@ -387,7 +387,7 @@ def format_trivia_speech(
         fact_no_dot = fact_clean
     fact_lower_start = fact_clean[0].lower() + fact_clean[1:] if len(fact_clean) > 1 and not fact_clean[:2].isupper() else fact_clean
 
-    if source == "spotify":
+    if source in ("spotify", "yandex_music", "metadata"):
         templates = [
             f"Кстати, {fact_no_dot} ✨",
             f"Люблю этот вайб! Между прочим, {fact_no_dot} 🎧",
@@ -596,7 +596,8 @@ class MusicTriviaService:
             else:
                 meta_facts = build_spotify_metadata_facts(track_info)
                 if meta_facts:
-                    self._store_facts(track_key, primary_artist or artist, title, meta_facts, "spotify", now_ts=now_val)
+                    meta_source = "yandex_music" if track_info.get("source") == "yandex_music" else "spotify"
+                    self._store_facts(track_key, primary_artist or artist, title, meta_facts, meta_source, now_ts=now_val)
                     all_cached = self._get_cached_rows(track_key)
                     unspoken = [r for r in all_cached if r["is_spoken"] == 0]
 
@@ -616,11 +617,12 @@ class MusicTriviaService:
 
         meta_facts = build_spotify_metadata_facts(track_info)
         if meta_facts:
+            meta_source = "yandex_music" if track_info.get("source") == "yandex_music" else "spotify"
             meta_line = format_trivia_speech(
                 meta_facts[0],
                 artist_name=primary_artist or artist,
                 track_name=title,
-                source="spotify",
+                source=meta_source,
                 user_gender=user_gender,
             )
             return f"Все главные байки про {primary_artist or artist} я тебе уже рассказывала! {meta_line}"
@@ -685,6 +687,37 @@ def get_music_trivia_service() -> MusicTriviaService:
     return _trivia_instance
 
 
+def get_active_music_track_info(prefer_service: str = "") -> dict[str, Any] | None:
+    from core.system.actions import _is_spotify_active, spotify_manager, ym_manager
+
+    pref = str(prefer_service or "").strip().lower()
+    if pref == "yandex":
+        order = ("yandex", "spotify")
+    elif pref == "spotify":
+        order = ("spotify", "yandex")
+    elif _is_spotify_active():
+        order = ("spotify", "yandex")
+    else:
+        order = ("yandex", "spotify")
+
+    fallback_info: dict[str, Any] | None = None
+    for src in order:
+        info = None
+        try:
+            if src == "yandex":
+                info = ym_manager.get_currently_playing()
+            else:
+                info = spotify_manager.get_currently_playing()
+        except Exception as exc:
+            logger.debug("Active track probe failed for %s: %s", src, exc)
+        if isinstance(info, dict) and info.get("title"):
+            if info.get("is_playing"):
+                return info
+            if fallback_info is None:
+                fallback_info = info
+    return fallback_info
+
+
 def poll_music_dj_for_main_window(main_window) -> None:
     if getattr(main_window, "_is_shutting_down", False) or getattr(main_window, "_music_dj_inflight", False):
         return
@@ -699,8 +732,7 @@ def poll_music_dj_for_main_window(main_window) -> None:
 
     def _bg():
         try:
-            from core.system.actions import spotify_manager
-            info = spotify_manager.get_currently_playing()
+            info = get_active_music_track_info()
             svc = get_music_trivia_service()
             if svc.evaluate_dj_trigger(info, is_game_mode=is_game, is_muted=is_muted, is_busy=is_busy):
                 reply = svc.get_trivia_for_track(info, is_direct=False, cfg=load_config())

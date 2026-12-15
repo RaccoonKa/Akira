@@ -256,6 +256,67 @@ class TestStage18MusicTriviaAndSpotifyMpris(unittest.TestCase):
         self.assertEqual(len(facts), 1)
         self.assertIn("записана случайно", facts[0])
 
+    def test_08_yandex_music_vlc_currently_playing_and_trivia_routing(self):
+        from types import SimpleNamespace
+        from core.system.actions import SystemActions
+        from services.music_trivia import MusicTriviaService, get_active_music_track_info
+        from services.yandex.yandex_music_manager import YandexMusicManager
+
+        ym = YandexMusicManager.__new__(YandexMusicManager)
+        ym.current_track = SimpleNamespace(
+            id=424242,
+            title="Группа крови",
+            artists=[SimpleNamespace(name="Кино")],
+            albums=[SimpleNamespace(title="Группа крови", year=1988)],
+            duration_ms=285000,
+        )
+        ym.is_fading = False
+        ym._standby_player = None
+        ym.player = SimpleNamespace(
+            is_playing=lambda: True,
+            get_time=lambda: 32000,
+            get_length=lambda: 285000,
+        )
+
+        info = ym.get_currently_playing()
+        self.assertIsNotNone(info)
+        self.assertTrue(info["is_playing"])
+        self.assertEqual(info["title"], "Группа крови")
+        self.assertEqual(info["artist"], "Кино")
+        self.assertEqual(info["album"], "Группа крови")
+        self.assertEqual(info["release_year"], "1988")
+        self.assertEqual(info["device"], "VLC")
+        self.assertEqual(info["source"], "yandex_music")
+        self.assertEqual(info["progress_ms"], 32000)
+
+        fake_spotify = SimpleNamespace(
+            get_currently_playing=lambda: None,
+            get_currently_playing_text=lambda: "Сейчас в Spotify ничего не играет.",
+        )
+
+        with patch("core.system.actions.ym_manager", ym), \
+             patch("core.system.actions.spotify_manager", fake_spotify), \
+             patch("core.system.actions._is_spotify_active", return_value=True):
+            active = get_active_music_track_info()
+            self.assertIsNotNone(active)
+            self.assertEqual(active["source"], "yandex_music")
+            self.assertEqual(active["title"], "Группа крови")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = str(Path(tmp) / "trivia_ym.db")
+            wiki_stub = SimpleNamespace(fetch_article_full=lambda q, timeout=2.5: None)
+            svc = MusicTriviaService(db_path=db_path, wiki_manager=wiki_stub)
+            with patch("core.system.actions.ym_manager", ym), \
+                 patch("core.system.actions.spotify_manager", fake_spotify), \
+                 patch("core.system.actions._is_spotify_active", return_value=False), \
+                 patch("services.music_trivia.get_music_trivia_service", return_value=svc):
+                reply = SystemActions.spotify_music_trivia("расскажи факт о песне")
+                self.assertIn("1988", reply)
+                self.assertIn("Группа крови", reply)
+
+            self.assertFalse(svc.evaluate_dj_trigger(info, now_mono=10.0, rand_val=0.05))
+            self.assertTrue(svc.evaluate_dj_trigger(info, now_mono=35.0, rand_val=0.05))
+
 
 if __name__ == "__main__":
     unittest.main()

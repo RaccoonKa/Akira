@@ -1855,6 +1855,7 @@ class MainWindow(QWidget):
         self.title_btns_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.title_btns_anim.setStartValue(0.0)
         self.title_btns_anim.setEndValue(1.0)
+        self.title_btns_anim.finished.connect(lambda: self.title_btns_widget.setGraphicsEffect(None))
 
         self.title_btns_widget.hide()
         self.set_ui_interactive(False)
@@ -2034,13 +2035,12 @@ class MainWindow(QWidget):
         compact_val = self.is_toolbar_compact
         if hasattr(self, "toolbar_extra_group"):
             self.toolbar_extra_group.set_collapsed(compact_val, animate=True)
-        self.update_title_icons()
+        if hasattr(self, "toolbar_toggle_btn"):
+            self.toolbar_toggle_btn.set_svg(SVG_CHEVRON_LEFT if compact_val else SVG_CHEVRON_RIGHT)
+            self.toolbar_toggle_btn.setToolTip("Развернуть панель" if compact_val else "Свернуть панель")
         if isinstance(self.config, dict):
             self.config["toolbar_compact"] = compact_val
-        threading.Thread(
-            target=lambda: save_config({**load_config(), "toolbar_compact": compact_val}),
-            daemon=True,
-        ).start()
+        QTimer.singleShot(350, lambda v=compact_val: threading.Thread(target=lambda: save_config({**load_config(), "toolbar_compact": v}), daemon=True).start())
 
     def toggle_mute(self):
         self.is_muted = not self.is_muted
@@ -2491,6 +2491,7 @@ class MainWindow(QWidget):
             self.title_btns_anim.start()
             self.left_panel.start_intro_animation(duration=3800)
             self.mini_window.mini_mic.start_intro_animation(duration=3800)
+            QTimer.singleShot(450, lambda: (not getattr(self, "_is_shutting_down", False)) and (self.toolbar_extra_group.warmup(), self.settings_panel.warmup_layout()))
 
     def play_initial_greeting(self):
         if getattr(self, "_is_shutting_down", False):
@@ -3368,7 +3369,8 @@ class MainWindow(QWidget):
             is_opening = False
 
         target_w = (self.NORMAL_WIDTH - 12) - 12
-        self.settings_panel.setFixedWidth(target_w)
+        if self.settings_panel.width() != target_w or self.settings_panel.minimumWidth() != target_w:
+            self.settings_panel.setFixedWidth(target_w)
         animator = self._get_settings_animator()
 
         if is_opening:
