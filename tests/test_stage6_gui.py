@@ -1460,6 +1460,78 @@ class TestStage6GuiCrossplatform(unittest.TestCase):
         finally:
             probe.close()
 
+    def test_no_scroll_combobox_closes_without_reopen_flicker(self):
+        from gui.windows.settings_window import NoScrollComboBox
+        from PyQt6.QtTest import QTest
+
+        host = QWidget()
+        host.resize(300, 160)
+        combo = NoScrollComboBox(host)
+        combo.setGeometry(20, 20, 140, 28)
+        combo.addItem("Сигнал 1", "alarm_1")
+        combo.addItem("Сигнал 2", "alarm_2")
+        host.show()
+        self.app.processEvents()
+        try:
+            # 1. Direct click while open closes popup instead of calling showPopup again.
+            combo.showPopup()
+            self.app.processEvents()
+            self.assertTrue(combo._popup_open)
+            self.assertTrue(combo._popup.isVisible())
+
+            QTest.mouseClick(combo, Qt.MouseButton.LeftButton)
+            self.app.processEvents()
+            self.assertFalse(combo._popup_open)
+            self.assertFalse(combo._popup.isVisible())
+
+            # 2. Windows Popup outside-click over owner suppresses replayed MouseButtonPress.
+            combo.showPopup()
+            self.app.processEvents()
+            self.assertTrue(combo._popup.isVisible())
+
+            owner_global = combo.mapToGlobal(combo.rect().center())
+            popup_local = combo._popup.mapFromGlobal(owner_global)
+            press_on_owner = QMouseEvent(
+                QMouseEvent.Type.MouseButtonPress,
+                QPointF(popup_local),
+                QPointF(owner_global),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            QApplication.sendEvent(combo._popup, press_on_owner)
+            self.assertTrue(combo._popup.testAttribute(Qt.WidgetAttribute.WA_NoMouseReplay))
+            combo._popup.hide()
+            self.app.processEvents()
+
+            QTest.mouseClick(combo, Qt.MouseButton.LeftButton)
+            self.app.processEvents()
+            self.assertFalse(combo._popup_open)
+            self.assertFalse(combo._popup.isVisible())
+
+            # 3. Subsequent intentional click reopens popup and outside click elsewhere does not set WA_NoMouseReplay.
+            QTest.mouseClick(combo, Qt.MouseButton.LeftButton)
+            self.app.processEvents()
+            self.assertTrue(combo._popup_open)
+            self.assertTrue(combo._popup.isVisible())
+            self.assertFalse(combo._popup.testAttribute(Qt.WidgetAttribute.WA_NoMouseReplay))
+
+            outside_global = host.mapToGlobal(QPoint(250, 120))
+            outside_local = combo._popup.mapFromGlobal(outside_global)
+            press_outside = QMouseEvent(
+                QMouseEvent.Type.MouseButtonPress,
+                QPointF(outside_local),
+                QPointF(outside_global),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            QApplication.sendEvent(combo._popup, press_outside)
+            self.assertFalse(combo._popup.testAttribute(Qt.WidgetAttribute.WA_NoMouseReplay))
+        finally:
+            combo.hidePopup()
+            host.close()
+
 
 if __name__ == "__main__":
     unittest.main()

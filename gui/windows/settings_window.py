@@ -1,6 +1,7 @@
 import os
 import sys
 import re
+import time
 import html
 import math
 import shutil
@@ -16,7 +17,7 @@ from PyQt6.QtCore import (
 )
 from PyQt6.QtGui import (
     QPainter, QPen, QColor, QLinearGradient, QBrush, QPainterPath,
-    QFont, QFontMetrics, QFontDatabase, QGuiApplication, QIcon, QPixmap
+    QFont, QFontMetrics, QFontDatabase, QGuiApplication, QIcon, QPixmap, QCursor
 )
 from PyQt6.QtSvg import QSvgRenderer
 from PyQt6.QtMultimedia import QSoundEffect
@@ -1301,7 +1302,24 @@ class _ComboPopup(QWidget):
         target_h = row_block + 14
         return target_w, target_h
 
+    def mousePressEvent(self, event):
+        if not self.rect().contains(event.position().toPoint()):
+            owner_pos = self._owner.mapFromGlobal(event.globalPosition().toPoint())
+            on_owner = self._owner.isVisible() and self._owner.rect().contains(owner_pos)
+            self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay, on_owner)
+            if on_owner and hasattr(self._owner, "_mark_suppress_reopen"):
+                self._owner._mark_suppress_reopen()
+        super().mousePressEvent(event)
+
     def hideEvent(self, event):
+        if (
+            not getattr(self._owner, "_closing_programmatically", False)
+            and self._owner.isVisible()
+            and self._owner.rect().contains(self._owner.mapFromGlobal(QCursor.pos()))
+        ):
+            if hasattr(self._owner, "_mark_suppress_reopen"):
+                self._owner._mark_suppress_reopen()
+            self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay, True)
         super().hideEvent(event)
         self.popup_closed.emit()
 
@@ -1338,6 +1356,8 @@ class NoScrollComboBox(QComboBox):
         self._popup_anim.valueChanged.connect(self._on_popup_anim_step)
         self._popup_anim.finished.connect(self._on_popup_anim_finished)
         self._popup_closing = False
+        self._closing_programmatically = False
+        self._suppress_reopen_until = 0.0
         self._popup_progress = 0.0
         self._popup_target_w = 120
         self._popup_target_h = 40
@@ -1358,12 +1378,19 @@ class NoScrollComboBox(QComboBox):
             self._popup.move(self._popup_anchor_x, self._popup_anchor_y)
         self._popup.setWindowOpacity(0.15 + 0.85 * progress)
 
+    def _mark_suppress_reopen(self, duration: float = 0.35):
+        self._suppress_reopen_until = time.monotonic() + duration
+
     def _on_popup_anim_finished(self):
         if self._popup_closing:
             self._popup_closing = False
             self._popup_open = False
             if hasattr(self, "_popup") and self._popup is not None and self._popup.isVisible():
-                self._popup.hide()
+                self._closing_programmatically = True
+                try:
+                    self._popup.hide()
+                finally:
+                    self._closing_programmatically = False
             self.update()
 
     def _on_popup_item_chosen(self, index: int):
@@ -1386,6 +1413,9 @@ class NoScrollComboBox(QComboBox):
     def showPopup(self):
         if self.count() <= 0:
             return
+        self._suppress_reopen_until = 0.0
+        self._closing_programmatically = False
+        self._popup.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay, False)
         self._popup_anim.stop()
         self._popup_closing = False
         self._popup.current_theme = self.current_theme
@@ -1442,7 +1472,11 @@ class NoScrollComboBox(QComboBox):
             self._popup_anim.stop()
             self._popup_closing = False
             self._popup_open = False
-            self._popup.hide()
+            self._closing_programmatically = True
+            try:
+                self._popup.hide()
+            finally:
+                self._closing_programmatically = False
             self.update()
             return
         if self._popup_closing:
@@ -1456,6 +1490,33 @@ class NoScrollComboBox(QComboBox):
         self._popup_anim.setEndValue(0.0)
         self._popup_anim.start()
         self.update()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            if self._popup_open or (
+                hasattr(self, "_popup")
+                and self._popup is not None
+                and self._popup.isVisible()
+                and not self._popup_closing
+            ):
+                self.hidePopup()
+                event.accept()
+                return
+            if self._popup_closing:
+                event.accept()
+                return
+            if time.monotonic() < self._suppress_reopen_until:
+                self._suppress_reopen_until = 0.0
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self._suppress_reopen_until > 0.0:
+            self._suppress_reopen_until = 0.0
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
     def wheelEvent(self, event):
         event.ignore()
