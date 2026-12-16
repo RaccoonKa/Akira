@@ -390,6 +390,64 @@ class TestStage7BuildAndUpdater(unittest.TestCase):
             self.assertEqual(Path(finished_paths[0]).read_bytes(), payload)
             self.assertEqual(progress_vals[-1], 100)
 
+    def test_09_windows_msi_split_and_auto_assembler_scripts(self):
+        from build_project import build_common, build_win
+        from core.utils import updater
+
+        with tempfile.TemporaryDirectory(prefix="akira_s7_win_split_") as tmp:
+            msi_file = Path(tmp) / "Akira-Setup-v6.0.0.msi"
+            payload = os.urandom(350) + b"MSI_END"
+            msi_file.write_bytes(payload)
+
+            pkg = build_win.package_win_release(
+                msi_path=str(msi_file),
+                dist_dir=tmp,
+                version_str="6.0.0",
+                split_large=True,
+                max_bytes=150,
+            )
+            self.assertEqual(len(pkg["parts"]), 3)
+            cmd_path = Path(pkg["installer_cmd"])
+            self.assertTrue(cmd_path.is_file())
+            self.assertEqual(cmd_path.name, "Install_Akira_v6.0.0_Windows.cmd")
+            cmd_text = cmd_path.read_text(encoding="utf-8")
+            self.assertIn("Akira-Setup-v6.0.0.msi.part01", cmd_text)
+            self.assertIn("Akira-Setup-v6.0.0.msi.part03", cmd_text)
+            self.assertIn(build_common.compute_file_sha256(str(msi_file)), cmd_text)
+            self.assertIn("msiexec.exe", cmd_text)
+            self.assertFalse(cmd_text.startswith("\ufeff"))
+
+            assets = [
+                {"name": "Install_Akira_v6.0.0_Windows.cmd", "browser_download_url": "https://example.com/inst.cmd"},
+                {"name": "Akira-Setup-v6.0.0.msi.part02", "browser_download_url": "https://example.com/msi2"},
+                {"name": "Akira-Setup-v6.0.0.msi.part01", "browser_download_url": "https://example.com/msi1"},
+                {"name": "Akira-Setup-v6.0.0.msi.part03", "browser_download_url": "https://example.com/msi3"},
+            ]
+            joined_url, base_name = updater.select_release_asset(assets, target_platform="win32")
+            self.assertEqual(base_name, "Akira-Setup-v6.0.0.msi")
+            self.assertEqual(
+                joined_url.splitlines(),
+                ["https://example.com/msi1", "https://example.com/msi2", "https://example.com/msi3"],
+            )
+            self.assertEqual(updater.get_update_filename(joined_url, base_name), "Akira_Update.msi")
+
+            deb_file = Path(tmp) / "akira_6.0.0_amd64.deb"
+            deb_file.write_bytes(payload)
+            deb_parts = build_common.split_file_for_github_release(str(deb_file), max_bytes=150)
+            sh_path = Path(
+                build_common.create_linux_multipart_installer(
+                    str(deb_file),
+                    deb_parts,
+                    output_dir=tmp,
+                    version_str="6.0.0",
+                )
+            )
+            self.assertTrue(sh_path.is_file())
+            subprocess.run(["bash", "-n", str(sh_path)], check=True)
+            assembled_deb = Path(tmp) / "assembled.deb"
+            subprocess.run(["bash", str(sh_path), "--assemble-only", str(assembled_deb)], check=True)
+            self.assertEqual(assembled_deb.read_bytes(), payload)
+
 
 if __name__ == "__main__":
     unittest.main()

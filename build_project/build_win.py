@@ -8,6 +8,7 @@ try:
     from build_project.build_common import (
         BASE_DIR,
         DIST_DIR,
+        GITHUB_RELEASE_CHUNK_BYTES,
         MAIN_SCRIPT,
         OUTPUT_APP_DIR,
         apply_runtime_patches,
@@ -15,11 +16,13 @@ try:
         copy_project_resources,
         copy_site_packages,
         copy_unittest_stdlib,
+        create_windows_multipart_installer,
         get_app_version,
         get_common_nuitka_flags,
         prepare_dist_folder,
         resolve_python,
         run_cmd,
+        split_file_for_github_release,
         step,
         sync_nuitka_dist_to_output,
     )
@@ -27,6 +30,7 @@ except ImportError:
     from build_common import (
         BASE_DIR,
         DIST_DIR,
+        GITHUB_RELEASE_CHUNK_BYTES,
         MAIN_SCRIPT,
         OUTPUT_APP_DIR,
         apply_runtime_patches,
@@ -34,11 +38,13 @@ except ImportError:
         copy_project_resources,
         copy_site_packages,
         copy_unittest_stdlib,
+        create_windows_multipart_installer,
         get_app_version,
         get_common_nuitka_flags,
         prepare_dist_folder,
         resolve_python,
         run_cmd,
+        split_file_for_github_release,
         step,
         sync_nuitka_dist_to_output,
     )
@@ -113,6 +119,38 @@ def build_msi(version_str: str | None = None):
     return output_msi
 
 
+def package_win_release(
+    msi_path: str | None = None,
+    dist_dir: str = DIST_DIR,
+    version_str: str | None = None,
+    split_large: bool = True,
+    max_bytes: int = GITHUB_RELEASE_CHUNK_BYTES,
+) -> dict[str, str | list[str] | None]:
+    ver = version_str or get_app_version()
+    out_msi = msi_path or build_msi(version_str=ver)
+    result: dict[str, str | list[str] | None] = {
+        "msi": out_msi,
+        "parts": [out_msi] if out_msi else [],
+        "installer_cmd": None,
+    }
+    if split_large and out_msi and os.path.isfile(out_msi) and os.path.getsize(out_msi) > max_bytes:
+        parts = split_file_for_github_release(out_msi, max_bytes=max_bytes)
+        result["parts"] = parts
+        print(f"[GitHub Release Split] {os.path.basename(out_msi)} -> {len(parts)} частей (.part01..):")
+        for p in parts:
+            print(f"  - {p}")
+        if len(parts) > 1:
+            cmd_path = create_windows_multipart_installer(
+                out_msi,
+                parts,
+                output_dir=dist_dir,
+                version_str=ver,
+            )
+            result["installer_cmd"] = cmd_path
+            print(f"[Auto-Installer] {cmd_path}")
+    return result
+
+
 def run_build_win(skip_package: bool = False, dry_run: bool = False, version_str: str | None = None):
     ver = version_str or get_app_version()
     python_exe = resolve_python("win32")
@@ -132,4 +170,4 @@ def run_build_win(skip_package: bool = False, dry_run: bool = False, version_str
     clean_distribution(target_platform="win32", output_app_dir=OUTPUT_APP_DIR)
     apply_runtime_patches(output_app_dir=OUTPUT_APP_DIR)
     if not skip_package:
-        build_msi(version_str=ver)
+        package_win_release(version_str=ver)

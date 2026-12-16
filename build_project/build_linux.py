@@ -13,6 +13,7 @@ try:
     from build_project.build_common import (
         BASE_DIR,
         DIST_DIR,
+        GITHUB_RELEASE_CHUNK_BYTES,
         LINUX_IGNORED_SITE_ITEMS,
         MAIN_SCRIPT,
         OUTPUT_APP_DIR,
@@ -21,11 +22,13 @@ try:
         copy_project_resources,
         copy_site_packages,
         copy_unittest_stdlib,
+        create_linux_multipart_installer,
         get_app_version,
         get_common_nuitka_flags,
         prepare_dist_folder,
         resolve_python,
         run_cmd,
+        split_file_for_github_release,
         step,
         sync_nuitka_dist_to_output,
     )
@@ -33,6 +36,7 @@ except ImportError:
     from build_common import (
         BASE_DIR,
         DIST_DIR,
+        GITHUB_RELEASE_CHUNK_BYTES,
         LINUX_IGNORED_SITE_ITEMS,
         MAIN_SCRIPT,
         OUTPUT_APP_DIR,
@@ -41,11 +45,13 @@ except ImportError:
         copy_project_resources,
         copy_site_packages,
         copy_unittest_stdlib,
+        create_linux_multipart_installer,
         get_app_version,
         get_common_nuitka_flags,
         prepare_dist_folder,
         resolve_python,
         run_cmd,
+        split_file_for_github_release,
         step,
         sync_nuitka_dist_to_output,
     )
@@ -471,68 +477,43 @@ def build_appimage(
     return output_appimage
 
 
-GITHUB_RELEASE_CHUNK_BYTES = 1850 * 1024 * 1024  # ~1.81 GiB (< 2 GiB GitHub Releases limit)
-
-
-def split_file_for_github_release(
-    file_path: str,
-    max_bytes: int = GITHUB_RELEASE_CHUNK_BYTES,
-) -> list[str]:
-    """Разбивает файл > max_bytes на части .part01, .part02... для лимита GitHub Releases (2 ГБ)."""
-    if not file_path or not os.path.isfile(file_path):
-        return []
-    if os.path.getsize(file_path) <= max_bytes:
-        return [file_path]
-
-    parts: list[str] = []
-    chunk_buf = 8 * 1024 * 1024
-    with open(file_path, "rb") as src:
-        idx = 1
-        while True:
-            part_path = f"{file_path}.part{idx:02d}"
-            written = 0
-            with open(part_path, "wb") as dst:
-                while written < max_bytes:
-                    to_read = min(chunk_buf, max_bytes - written)
-                    data = src.read(to_read)
-                    if not data:
-                        break
-                    dst.write(data)
-                    written += len(data)
-            if written == 0:
-                if os.path.exists(part_path):
-                    os.remove(part_path)
-                break
-            parts.append(part_path)
-            idx += 1
-            if written < max_bytes:
-                break
-    return parts
-
-
 def package_linux_release(
     pkg_format: str = "all",
     app_dir: str = OUTPUT_APP_DIR,
     dist_dir: str = DIST_DIR,
     version_str: str | None = None,
     split_large: bool = True,
+    max_bytes: int = GITHUB_RELEASE_CHUNK_BYTES,
 ) -> dict[str, str | None]:
+    ver = version_str or get_app_version()
     results: dict[str, str | None] = {}
     fmt = (pkg_format or "all").lower()
     if fmt in ("all", "deb"):
-        results["deb"] = build_deb(app_dir, dist_dir, version_str)
+        results["deb"] = build_deb(app_dir, dist_dir, ver)
     if fmt in ("all", "tar"):
-        results["tar"] = build_tarball(app_dir, dist_dir, version_str)
+        results["tar"] = build_tarball(app_dir, dist_dir, ver)
     if fmt in ("all", "appimage"):
-        results["appimage"] = build_appimage(app_dir, dist_dir, version_str)
+        results["appimage"] = build_appimage(app_dir, dist_dir, ver)
 
     if split_large:
-        for key, path in list(results.items()):
-            if path and os.path.isfile(path) and os.path.getsize(path) > GITHUB_RELEASE_CHUNK_BYTES:
-                parts = split_file_for_github_release(path)
+        installer_created = False
+        for key in ("deb", "appimage", "tar"):
+            path = results.get(key)
+            if path and os.path.isfile(path) and os.path.getsize(path) > max_bytes:
+                parts = split_file_for_github_release(path, max_bytes=max_bytes)
                 print(f"[GitHub Release Split] {os.path.basename(path)} -> {len(parts)} частей (.part01..):")
                 for p in parts:
                     print(f"  - {p}")
+                if not installer_created and len(parts) > 1:
+                    sh_path = create_linux_multipart_installer(
+                        path,
+                        parts,
+                        output_dir=dist_dir,
+                        version_str=ver,
+                    )
+                    results["linux_installer"] = sh_path
+                    installer_created = True
+                    print(f"[Auto-Installer] {sh_path}")
     return results
 
 

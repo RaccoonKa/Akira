@@ -1,5 +1,6 @@
 """Shared build helpers for Akira (Windows and Linux profiles)."""
 
+import hashlib
 import os
 import re
 import shutil
@@ -622,3 +623,368 @@ def apply_runtime_patches(output_app_dir: str = OUTPUT_APP_DIR):
                 print("[Patch]: unittest.__init__ уже пропатчен или не требует изменений.")
         except Exception as e:
             print(f"[Patch Warning]: Не удалось пропатчить unittest.__init__: {e}")
+
+
+GITHUB_RELEASE_CHUNK_BYTES = 1850 * 1024 * 1024
+GITHUB_RELEASE_REPO = "RaccoonKa/Akira"
+
+
+def compute_file_sha256(file_path: str) -> str:
+    h = hashlib.sha256()
+    with open(file_path, "rb") as fh:
+        while True:
+            buf = fh.read(8 * 1024 * 1024)
+            if not buf:
+                break
+            h.update(buf)
+    return h.hexdigest().lower()
+
+
+def split_file_for_github_release(
+    file_path: str,
+    max_bytes: int = GITHUB_RELEASE_CHUNK_BYTES,
+) -> list[str]:
+    if not file_path or not os.path.isfile(file_path):
+        return []
+    if os.path.getsize(file_path) <= max_bytes:
+        return [file_path]
+
+    parts: list[str] = []
+    chunk_buf = 8 * 1024 * 1024
+    with open(file_path, "rb") as src:
+        idx = 1
+        while True:
+            part_path = f"{file_path}.part{idx:02d}"
+            written = 0
+            with open(part_path, "wb") as dst:
+                while written < max_bytes:
+                    to_read = min(chunk_buf, max_bytes - written)
+                    data = src.read(to_read)
+                    if not data:
+                        break
+                    dst.write(data)
+                    written += len(data)
+            if written == 0:
+                if os.path.exists(part_path):
+                    os.remove(part_path)
+                break
+            parts.append(part_path)
+            idx += 1
+            if written < max_bytes:
+                break
+    return parts
+
+
+def create_windows_multipart_installer(
+    base_file_path: str,
+    part_paths: list[str],
+    output_dir: str | None = None,
+    version_str: str | None = None,
+    github_repo: str = GITHUB_RELEASE_REPO,
+) -> str:
+    ver = version_str or get_app_version()
+    out_dir = output_dir or os.path.dirname(os.path.abspath(base_file_path))
+    os.makedirs(out_dir, exist_ok=True)
+    base_name = os.path.basename(base_file_path)
+    full_sha256 = compute_file_sha256(base_file_path)
+    tag = f"v{ver.lstrip('v')}"
+    release_base_url = f"https://github.com/{github_repo}/releases/download/{tag}"
+
+    part_entries: list[str] = []
+    for p in part_paths:
+        p_name = os.path.basename(p)
+        p_sha = compute_file_sha256(p)
+        p_size = os.path.getsize(p)
+        part_entries.append(
+            f"    @{{ Name = '{p_name}'; Sha256 = '{p_sha}'; Size = {p_size} }}"
+        )
+    parts_ps = ",\n".join(part_entries)
+
+    cmd_path = os.path.join(out_dir, f"Install_Akira_v{ver.lstrip('v')}_Windows.cmd")
+    script_body = f"""@echo off
+setlocal
+chcp 65001 >nul
+set "SCRIPT_PATH=%~f0"
+set "SCRIPT_DIR=%~dp0"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$raw = [System.IO.File]::ReadAllText($env:SCRIPT_PATH, [System.Text.Encoding]::UTF8); $chunks = $raw -split '(?m)^:::POWERSHELL_PAYLOAD:::\\r?\\n', 2; if ($chunks.Count -lt 2) {{ Write-Host '[ERROR] Installer payload missing.'; exit 1 }}; $sb = [ScriptBlock]::Create($chunks[1]); & $sb -WorkDir $env:SCRIPT_DIR"
+set "EXIT_CODE=%errorlevel%"
+if not "%EXIT_CODE%"=="0" pause
+exit /b %EXIT_CODE%
+:::POWERSHELL_PAYLOAD:::
+param([string]$WorkDir)
+$ErrorActionPreference = 'Stop'
+
+$BaseName = '{base_name}'
+$FullSha256 = '{full_sha256}'
+$ReleaseBaseUrl = '{release_base_url}'
+$Parts = @(
+{parts_ps}
+)
+
+function Get-FileSha256Lower([string]$Path) {{
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $fs = [System.IO.File]::OpenRead($Path)
+    try {{
+        $hashBytes = $sha.ComputeHash($fs)
+        return ([System.BitConverter]::ToString($hashBytes) -replace '-', '').ToLowerInvariant()
+    }} finally {{
+        $fs.Dispose()
+        $sha.Dispose()
+    }}
+}}
+
+function Find-LocalPart([string]$Name, [int64]$ExpectedSize, [string]$ExpectedSha) {{
+    $candidates = @()
+    if ($WorkDir) {{ $candidates += (Join-Path $WorkDir $Name) }}
+    $dlDir = Join-Path $env:USERPROFILE 'Downloads'
+    if (Test-Path $dlDir) {{ $candidates += (Join-Path $dlDir $Name) }}
+    foreach ($cand in $candidates) {{
+        if (Test-Path -LiteralPath $cand) {{
+            $len = (Get-Item -LiteralPath $cand).Length
+            if ($len -eq $ExpectedSize) {{
+                Write-Host "  Verifying local $Name..."
+                if ((Get-FileSha256Lower $cand) -eq $ExpectedSha) {{
+                    return $cand
+                }}
+            }}
+        }}
+    }}
+    return $null
+}}
+
+function Download-ReleasePart([string]$Name, [string]$DestPath) {{
+    $url = "$ReleaseBaseUrl/$Name"
+    Write-Host "  Downloading $Name from GitHub Releases..."
+    $curlExe = Get-Command curl.exe -ErrorAction SilentlyContinue
+    if ($curlExe) {{
+        & curl.exe -fL --retry 3 --retry-delay 2 -# -o $DestPath $url
+        if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $DestPath)) {{
+            return
+        }}
+    }}
+    $wc = New-Object System.Net.WebClient
+    try {{
+        $wc.Headers.Add('User-Agent', 'Akira-Installer')
+        $wc.DownloadFile($url, $DestPath)
+    }} finally {{
+        $wc.Dispose()
+    }}
+}}
+
+Write-Host '=== Akira Installer (Auto-Assembler) ==='
+$TempRoot = Join-Path $env:TEMP ('akira_install_' + $PID)
+New-Item -ItemType Directory -Path $TempRoot -Force | Out-Null
+$ResolvedParts = @()
+
+try {{
+    $idx = 0
+    foreach ($part in $Parts) {{
+        $idx++
+        Write-Host ("[$idx/" + $Parts.Count + "] Checking " + $part.Name)
+        $localPath = Find-LocalPart $part.Name $part.Size $part.Sha256
+        if ($null -eq $localPath) {{
+            $dlDest = Join-Path $TempRoot $part.Name
+            Download-ReleasePart $part.Name $dlDest
+            if (-not (Test-Path -LiteralPath $dlDest)) {{
+                throw ("Failed to download " + $part.Name)
+            }}
+            $actualSha = Get-FileSha256Lower $dlDest
+            if ($actualSha -ne $part.Sha256) {{
+                throw ("SHA-256 mismatch for " + $part.Name)
+            }}
+            $ResolvedParts += $dlDest
+        }} else {{
+            $ResolvedParts += $localPath
+        }}
+    }}
+
+    $OutInstaller = Join-Path $TempRoot $BaseName
+    Write-Host "Assembling $BaseName..."
+    $outStream = [System.IO.File]::Open($OutInstaller, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write)
+    $buf = New-Object byte[] (8 * 1024 * 1024)
+    try {{
+        foreach ($p in $ResolvedParts) {{
+            $inStream = [System.IO.File]::OpenRead($p)
+            try {{
+                while (($read = $inStream.Read($buf, 0, $buf.Length)) -gt 0) {{
+                    $outStream.Write($buf, 0, $read)
+                }}
+            }} finally {{
+                $inStream.Dispose()
+            }}
+        }}
+    }} finally {{
+        $outStream.Dispose()
+    }}
+
+    Write-Host 'Verifying assembled installer SHA-256...'
+    $assembledSha = Get-FileSha256Lower $OutInstaller
+    if ($assembledSha -ne $FullSha256) {{
+        throw "Final SHA-256 mismatch: expected $FullSha256, got $assembledSha"
+    }}
+
+    Write-Host "Launching $BaseName..."
+    if ($BaseName.ToLowerInvariant().EndsWith('.msi')) {{
+        $proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList ('/i "' + $OutInstaller + '"') -Wait -PassThru
+    }} else {{
+        $proc = Start-Process -FilePath $OutInstaller -Wait -PassThru
+    }}
+    exit $proc.ExitCode
+}} finally {{
+    if (Test-Path -LiteralPath $TempRoot) {{
+        Remove-Item -LiteralPath $TempRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }}
+}}
+"""
+    with open(cmd_path, "w", encoding="utf-8", newline="\r\n") as fh:
+        fh.write(script_body)
+    return cmd_path
+
+
+def create_linux_multipart_installer(
+    base_file_path: str,
+    part_paths: list[str],
+    output_dir: str | None = None,
+    version_str: str | None = None,
+    github_repo: str = GITHUB_RELEASE_REPO,
+) -> str:
+    ver = version_str or get_app_version()
+    out_dir = output_dir or os.path.dirname(os.path.abspath(base_file_path))
+    os.makedirs(out_dir, exist_ok=True)
+    base_name = os.path.basename(base_file_path)
+    full_sha256 = compute_file_sha256(base_file_path)
+    tag = f"v{ver.lstrip('v')}"
+    release_base_url = f"https://github.com/{github_repo}/releases/download/{tag}"
+
+    part_rows = []
+    for p in part_paths:
+        p_name = os.path.basename(p)
+        p_sha = compute_file_sha256(p)
+        p_size = os.path.getsize(p)
+        part_rows.append(f'  "{p_name}|{p_size}|{p_sha}"')
+    parts_block = "\n".join(part_rows)
+
+    sh_path = os.path.join(out_dir, f"install_akira_v{ver.lstrip('v')}_linux.sh")
+    sh_body = f"""#!/usr/bin/env bash
+set -euo pipefail
+
+BASE_NAME="{base_name}"
+FULL_SHA256="{full_sha256}"
+RELEASE_BASE_URL="{release_base_url}"
+SCRIPT_DIR="$(cd "$(dirname "${{BASH_SOURCE[0]}}")" && pwd)"
+ASSEMBLE_ONLY_PATH=""
+if [ "${{1:-}}" = "--assemble-only" ] && [ -n "${{2:-}}" ]; then
+  ASSEMBLE_ONLY_PATH="$2"
+fi
+
+PARTS=(
+{parts_block}
+)
+
+file_size() {{
+  stat -c%s "$1" 2>/dev/null || wc -c < "$1"
+}}
+
+file_sha256() {{
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{{print tolower($1)}}'
+  else
+    shasum -a 256 "$1" | awk '{{print tolower($1)}}'
+  fi
+}}
+
+download_part() {{
+  local name="$1"
+  local dest="$2"
+  local url="${{RELEASE_BASE_URL}}/${{name}}"
+  echo "Downloading ${{name}}..."
+  if command -v curl >/dev/null 2>&1; then
+    curl -fL --retry 3 --progress-bar -o "$dest" "$url"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q --show-progress -O "$dest" "$url"
+  else
+    echo "[ERROR] Neither curl nor wget is available."
+    exit 1
+  fi
+}}
+
+TMP_DIR="$(mktemp -d "${{TMPDIR:-/tmp}}/akira_install.XXXXXX")"
+cleanup() {{
+  rm -rf "$TMP_DIR"
+}}
+trap cleanup EXIT
+
+RESOLVED_PARTS=()
+TOTAL="${{#PARTS[@]}}"
+IDX=0
+
+for entry in "${{PARTS[@]}}"; do
+  IDX=$((IDX + 1))
+  IFS='|' read -r P_NAME P_SIZE P_SHA <<< "$entry"
+  echo "[$IDX/$TOTAL] Checking $P_NAME"
+  FOUND=""
+  for dir in "$SCRIPT_DIR" "${{HOME}}/Downloads"; do
+    cand="${{dir}}/${{P_NAME}}"
+    if [ -f "$cand" ] && [ "$(file_size "$cand")" = "$P_SIZE" ]; then
+      if [ "$(file_sha256 "$cand")" = "$P_SHA" ]; then
+        FOUND="$cand"
+        break
+      fi
+    fi
+  done
+  if [ -z "$FOUND" ]; then
+    dl_dest="${{TMP_DIR}}/${{P_NAME}}"
+    download_part "$P_NAME" "$dl_dest"
+    if [ "$(file_sha256 "$dl_dest")" != "$P_SHA" ]; then
+      echo "[ERROR] SHA-256 mismatch for $P_NAME"
+      exit 1
+    fi
+    FOUND="$dl_dest"
+  fi
+  RESOLVED_PARTS+=("$FOUND")
+done
+
+if [ -n "$ASSEMBLE_ONLY_PATH" ]; then
+  OUT_FILE="$ASSEMBLE_ONLY_PATH"
+else
+  OUT_FILE="${{TMP_DIR}}/${{BASE_NAME}}"
+fi
+
+echo "Assembling $BASE_NAME..."
+cat "${{RESOLVED_PARTS[@]}}" > "$OUT_FILE"
+
+ACTUAL_SHA="$(file_sha256 "$OUT_FILE")"
+if [ "$ACTUAL_SHA" != "$FULL_SHA256" ]; then
+  echo "[ERROR] Final SHA-256 mismatch: expected $FULL_SHA256, got $ACTUAL_SHA"
+  exit 1
+fi
+
+if [ -n "$ASSEMBLE_ONLY_PATH" ]; then
+  echo "[OK] Assembled: $OUT_FILE"
+  exit 0
+fi
+
+case "$BASE_NAME" in
+  *.deb)
+    if command -v pkexec >/dev/null 2>&1 && command -v apt >/dev/null 2>&1; then
+      pkexec apt install -y "$OUT_FILE"
+    elif command -v sudo >/dev/null 2>&1; then
+      sudo apt install -y "$OUT_FILE" || (sudo dpkg -i "$OUT_FILE" && sudo apt-get install -f -y)
+    else
+      echo "[ERROR] Install $OUT_FILE manually: sudo apt install -y $OUT_FILE"
+      exit 1
+    fi
+    ;;
+  *.AppImage|*.appimage)
+    chmod +x "$OUT_FILE"
+    "$OUT_FILE" &
+    ;;
+  *)
+    echo "[OK] Ready: $OUT_FILE"
+    ;;
+esac
+"""
+    with open(sh_path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(sh_body)
+    os.chmod(sh_path, 0o755)
+    return sh_path
