@@ -251,6 +251,7 @@ class LLMProvider:
         self.active_model = self.MODEL_ALIASES.get(raw_selected, "hikari")
 
         self.base_system_prompt = ""
+        self._init_system_prompt()
 
     @staticmethod
     def get_key_status() -> tuple[bool, bool]:

@@ -465,6 +465,103 @@ class TestCreatorBond(unittest.TestCase):
                 )
             )
 
+    def test_08_one_way_zvezdochka_nickname_rule_and_persona_v8_sync(self):
+        from core.nlp.generative.llm_provider import LLMProvider
+        from services.creator_bond import CreatorBondManager
+        from services.persona_provider import PersonaProvider
+
+        with tempfile.TemporaryDirectory(prefix="akira_bond_nick_") as tmp:
+            mgr = CreatorBondManager(cache_path=Path(tmp) / "bond.json")
+            mgr._state = mgr._normalize_payload({
+                "is_developer": True,
+                "affect": {"warmth": 0.85, "worry": 0.15, "closeness": 0.86, "playfulness": 0.7},
+            })
+            mgr._last_fetch_mono = 10**9
+
+            dev_block = mgr.build_prompt_block(is_developer=True)
+            lines = dev_block.splitlines()
+            head_chunk = "\n".join(lines[:7])
+            tail_chunk = "\n".join(lines[-4:])
+            self.assertIn("Звёздочка", head_chunk)
+            self.assertIn("КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО называть Свята", head_chunk)
+            self.assertIn("Звёздочка", tail_chunk)
+            self.assertIn("КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО называть Свята", tail_chunk)
+
+            friendly_block = mgr.build_prompt_block(is_developer=False)
+            self.assertNotIn("Звёздочка", friendly_block)
+
+            llm = LLMProvider.__new__(LLMProvider)
+            llm.max_history = 60
+            llm.history = []
+            llm.compact_history = []
+            llm.max_compact_history = 60
+            llm.max_history_chars = 28000
+            llm._history_lock = mgr._lock
+            llm.active_model = "kasumi"
+            llm.base_system_prompt = ""
+            llm.memory = MagicMock()
+            llm.memory.get_memory_context.return_value = ""
+            llm.memory.get_memory_summary.return_value = ""
+            llm.lore_rag = MagicMock()
+            llm.lore_rag.get_relevant_lore.return_value = ""
+
+            dev_cfg = {"is_developer": True, "is_game_mode": False, "user_name": "Свят", "user_gender": "male"}
+            with patch("core.nlp.generative.llm_provider.load_config", return_value=dev_cfg), \
+                    patch("services.creator_bond.get_creator_bond_manager", return_value=mgr), \
+                    patch("services.hub_memory_sync.fetch_memory_cards_block", return_value=""):
+                for slot in ("kasumi", "ginga"):
+                    dyn = llm._get_dynamic_context_prompt("привет, звёздочка", source="studio", slot=slot)
+                    self.assertIn("ПРАВИЛО ОДНОСТОРОННЕГО ПРОЗВИЩА «ЗВЁЗДОЧКА»", dyn)
+                    self.assertIn("НАПОМИНАНИЕ О ПРОЗВИЩЕ «ЗВЁЗДОЧКА»", dyn)
+
+            cache_file = Path(tmp) / "persona_prompts.json"
+            cache_file.write_text(
+                json.dumps({
+                    "version": 7,
+                    "creator_section_dev": "СТАРЫЙ_DEV_V7:{user_name}",
+                    "base_system_prompt": "{creator_section}",
+                }, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            provider = PersonaProvider(cache_path=cache_file)
+
+            class _FakeResp:
+                status_code = 200
+
+                def json(self):
+                    return {
+                        "version": 8,
+                        "creator_section_dev": "НОВЫЙ_DEV_V8_ЗВЁЗДОЧКА:{user_name}",
+                        "base_system_prompt": "{creator_section}",
+                    }
+
+            class _FakeClient:
+                def __init__(self, timeout=2.5):
+                    self.timeout = timeout
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, exc_type, exc, tb):
+                    return False
+
+                def get(self, url, headers=None):
+                    return _FakeResp()
+
+            with patch("services.persona_provider.get_hub_base_url", return_value="https://hub.example.test"), \
+                    patch("services.persona_provider.get_hub_client_token", return_value="tok-v8"), \
+                    patch("services.persona_provider.httpx.Client", _FakeClient):
+                rendered = provider.build_system_prompt(
+                    cfg=dev_cfg,
+                    git_author_string="Akira <akira@local>",
+                    allow_remote=True,
+                )
+
+            self.assertIn("НОВЫЙ_DEV_V8_ЗВЁЗДОЧКА:Свят", rendered)
+            self.assertNotIn("СТАРЫЙ_DEV_V7", rendered)
+            saved_disk = json.loads(cache_file.read_text(encoding="utf-8"))
+            self.assertEqual(saved_disk.get("version"), 8)
+
 
 if __name__ == "__main__":
     unittest.main()

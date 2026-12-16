@@ -193,7 +193,7 @@ class PersonaProvider:
             return None
         now = time.monotonic()
         with self._lock:
-            if not force and (now - self._last_remote_fetch_ts) < PERSONA_CACHE_TTL_SECONDS:
+            if not force and self._last_remote_fetch_ts > 0.0 and (now - self._last_remote_fetch_ts) < PERSONA_CACHE_TTL_SECONDS:
                 return None
             self._last_remote_fetch_ts = now
 
@@ -219,20 +219,20 @@ class PersonaProvider:
         return dict(merged)
 
     def get_persona_config(self, cfg: dict | None = None, allow_remote: bool = True) -> dict[str, Any]:
+        if allow_remote:
+            remote_data = self.refresh_from_hub(cfg=cfg, force=False)
+            if remote_data is not None:
+                return remote_data
+
         with self._lock:
+            if self._cached_persona is not None:
+                return dict(self._cached_persona)
             local_data = self._read_local_cache_locked()
             if local_data is not None:
                 merged = dict(DEFAULT_PUBLIC_PERSONA)
                 merged.update(local_data)
                 self._cached_persona = merged
                 return dict(merged)
-            if self._cached_persona is not None:
-                return dict(self._cached_persona)
-
-        if allow_remote:
-            remote_data = self.refresh_from_hub(cfg=cfg, force=False)
-            if remote_data is not None:
-                return remote_data
 
         return dict(DEFAULT_PUBLIC_PERSONA)
 
