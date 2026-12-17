@@ -1,8 +1,34 @@
 import datetime
 import random
 import re
+import threading
+import time
 
+from core.logger import get_logger, sanitize_log_text
 from core.utils.config import load_config
+
+logger = get_logger("ambient_chatter")
+
+ROUTERAI_AMBIENT_COOLDOWN_SEC = 1800.0
+_cooldown_lock = threading.Lock()
+_routerai_cooldown_until = 0.0
+_routerai_cooldown_key = ""
+
+_BILLING_ERROR_MARKERS = (
+    "402",
+    "payment required",
+    "insufficient",
+    "credit",
+    "credits",
+    "balance",
+    "out of money",
+    "not enough",
+    "quota exceeded",
+    "exceeded your current quota",
+    "баланс",
+    "средств",
+    "недостаточно",
+)
 
 AMBIENT_TOPICS = (
     (
@@ -31,6 +57,54 @@ AMBIENT_TOPICS = (
         "С заботой и лёгким юмором напомни пользователю размять плечи, попить воды или сделать короткую паузу от экрана.",
     ),
 )
+
+
+def is_billing_or_quota_error(exc: Exception) -> bool:
+    """Return True when an API exception indicates exhausted credits, 402, or quota limits."""
+    status_code = getattr(exc, "status_code", None)
+    if status_code == 402:
+        return True
+    response = getattr(exc, "response", None)
+    if getattr(response, "status_code", None) == 402:
+        return True
+    msg = str(exc or "").lower()
+    return any(marker in msg for marker in _BILLING_ERROR_MARKERS)
+
+
+def reset_routerai_ambient_cooldown() -> None:
+    """Clear the temporary RouterAI ambient cooldown."""
+    global _routerai_cooldown_until, _routerai_cooldown_key
+    with _cooldown_lock:
+        _routerai_cooldown_until = 0.0
+        _routerai_cooldown_key = ""
+
+
+def is_routerai_in_ambient_cooldown(api_key: str = "", now: float | None = None) -> bool:
+    """Check whether background RouterAI ambient requests are temporarily paused for this key."""
+    global _routerai_cooldown_until, _routerai_cooldown_key
+    current = time.monotonic() if now is None else float(now)
+    key_norm = str(api_key or "")
+    with _cooldown_lock:
+        if _routerai_cooldown_until <= 0.0:
+            return False
+        if key_norm != _routerai_cooldown_key or current >= _routerai_cooldown_until:
+            _routerai_cooldown_until = 0.0
+            _routerai_cooldown_key = ""
+            return False
+        return True
+
+
+def mark_routerai_ambient_cooldown(
+    api_key: str = "",
+    duration_sec: float = ROUTERAI_AMBIENT_COOLDOWN_SEC,
+    now: float | None = None,
+) -> None:
+    """Pause background RouterAI ambient requests for duration_sec after billing/quota errors."""
+    global _routerai_cooldown_until, _routerai_cooldown_key
+    current = time.monotonic() if now is None else float(now)
+    with _cooldown_lock:
+        _routerai_cooldown_key = str(api_key or "")
+        _routerai_cooldown_until = current + max(0.0, float(duration_sec))
 
 
 def select_ambient_model_slot(has_giga: bool, has_routerai: bool) -> str | None:
@@ -126,6 +200,13 @@ class AmbientChatterGenerator:
         if slot is None:
             return None
 
+        api_key = str(getattr(llm, "_routerai_api_key", "") or "")
+        if slot == "kasumi" and is_routerai_in_ambient_cooldown(api_key):
+            if has_giga:
+                slot = "hikari"
+            else:
+                return None
+
         cfg = load_config()
         topic_key, emotion, topic_instruction = random.choice(AMBIENT_TOPICS)
         messages = build_ambient_messages(
@@ -140,9 +221,31 @@ class AmbientChatterGenerator:
         if slot == "kasumi":
             ok, _err = llm._init_routerai()
             if ok:
-                raw_answer, _ = llm._ask_routerai_slot("kasumi", messages)
+                try:
+                    raw_answer, _ = llm._ask_routerai_slot("kasumi", messages)
+                    reset_routerai_ambient_cooldown()
+                except Exception as exc:
+                    if is_billing_or_quota_error(exc):
+                        mark_routerai_ambient_cooldown(api_key)
+                        logger.warning(
+                            "AmbientChatter RouterAI billing/quota error, cooling down for %ss: %s",
+                            int(ROUTERAI_AMBIENT_COOLDOWN_SEC),
+                            sanitize_log_text(exc),
+                        )
+                    else:
+                        logger.warning(
+                            "AmbientChatter RouterAI error, trying GigaChat fallback if available: %s",
+                            sanitize_log_text(exc),
+                        )
+                    raw_answer = ""
+                    if has_giga:
+                        slot = "hikari"
+                    else:
+                        return None
             elif has_giga:
                 slot = "hikari"
+            else:
+                return None
 
         if slot == "hikari" and not raw_answer:
             ok, _err = llm._init_gigachat()

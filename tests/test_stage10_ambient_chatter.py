@@ -75,7 +75,91 @@ class TestStage10AmbientChatter(unittest.TestCase):
             self.assertEqual(res2[0], "Как проходит твой день?")
             self.assertEqual(llm_only_giga.used[0][0], "gigachat")
 
-    def test_04_main_window_chatter_button_persistence_and_silence_gates(self):
+    def test_04_routerai_billing_fallback_to_hikari_and_cooldown(self):
+        from services.ambient_chatter import (
+            AmbientChatterGenerator,
+            is_routerai_in_ambient_cooldown,
+            reset_routerai_ambient_cooldown,
+        )
+
+        class _BillingErr(RuntimeError):
+            def __init__(self, msg: str, status_code: int = 402):
+                super().__init__(msg)
+                self.status_code = status_code
+
+        class _FallbackLLM:
+            def __init__(self, has_giga: bool, exc_factory):
+                self._giga = has_giga
+                self._routerai = True
+                self._routerai_api_key = "rk-test-1"
+                self._exc_factory = exc_factory
+                self.router_calls = 0
+                self.giga_calls = 0
+
+            def get_key_status(self):
+                return self._giga, self._routerai
+
+            def _init_routerai(self):
+                return True, ""
+
+            def _init_gigachat(self):
+                return self._giga, ""
+
+            def _ask_routerai_slot(self, slot, messages):
+                self.router_calls += 1
+                if self._exc_factory is not None:
+                    raise self._exc_factory()
+                return "Свежая мысль от RouterAI!", "deepseek/deepseek-v4.1-flash"
+
+            def _ask_gigachat(self, messages):
+                self.giga_calls += 1
+                return "Запасная реплика от Хикари!"
+
+            @staticmethod
+            def _is_system_prompt_leak(_txt):
+                return False
+
+            @staticmethod
+            def _is_unexpected_english_reply(_txt, _u):
+                return False
+
+        reset_routerai_ambient_cooldown()
+        try:
+            with patch("services.ambient_chatter.load_config", return_value={"user_name": "Свят", "is_developer": True}):
+                llm_transient = _FallbackLLM(has_giga=True, exc_factory=lambda: TimeoutError("timed out"))
+                res_t = AmbientChatterGenerator.generate_phrase(llm_transient)
+                self.assertEqual(res_t[0], "Запасная реплика от Хикари!")
+                self.assertEqual(llm_transient.router_calls, 1)
+                self.assertEqual(llm_transient.giga_calls, 1)
+                self.assertFalse(is_routerai_in_ambient_cooldown("rk-test-1"))
+
+                llm_402 = _FallbackLLM(has_giga=True, exc_factory=lambda: _BillingErr("Insufficient balance", 402))
+                res_1 = AmbientChatterGenerator.generate_phrase(llm_402)
+                self.assertEqual(res_1[0], "Запасная реплика от Хикари!")
+                self.assertEqual(llm_402.router_calls, 1)
+                self.assertEqual(llm_402.giga_calls, 1)
+                self.assertTrue(is_routerai_in_ambient_cooldown("rk-test-1"))
+
+                res_2 = AmbientChatterGenerator.generate_phrase(llm_402)
+                self.assertEqual(res_2[0], "Запасная реплика от Хикари!")
+                self.assertEqual(llm_402.router_calls, 1)
+                self.assertEqual(llm_402.giga_calls, 2)
+
+                llm_402._routerai_api_key = "rk-test-2"
+                llm_402._exc_factory = None
+                res_new_key = AmbientChatterGenerator.generate_phrase(llm_402)
+                self.assertEqual(res_new_key[0], "Свежая мысль от RouterAI!")
+                self.assertEqual(llm_402.router_calls, 2)
+
+                reset_routerai_ambient_cooldown()
+                llm_no_giga = _FallbackLLM(has_giga=False, exc_factory=lambda: _BillingErr("Payment Required", 402))
+                self.assertIsNone(AmbientChatterGenerator.generate_phrase(llm_no_giga))
+                self.assertIsNone(AmbientChatterGenerator.generate_phrase(llm_no_giga))
+                self.assertEqual(llm_no_giga.router_calls, 1)
+        finally:
+            reset_routerai_ambient_cooldown()
+
+    def test_05_main_window_chatter_button_persistence_and_silence_gates(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PyQt6.QtWidgets import QApplication
         from gui.windows.chat_window import MainWindow
@@ -111,6 +195,15 @@ class TestStage10AmbientChatter(unittest.TestCase):
                 self.assertFalse(w.is_ambient_chatter_enabled)
                 self.assertFalse(saved["is_ambient_chatter_enabled"])
                 self.assertFalse(w._can_trigger_ambient_chatter())
+
+            w.is_ambient_chatter_enabled = True
+            with patch.object(w, "_can_trigger_ambient_chatter", return_value=True), \
+                    patch.object(w, "speak_reply") as mock_speak, \
+                    patch.object(w.chat_history, "stream_message") as mock_stream:
+                w._on_ambient_phrase_ready("Смотри, как звёзды горят!", "happy")
+                mock_stream.assert_called_once_with("Смотри, как звёзды горят!", emotion="happy")
+                mock_speak.assert_called_once()
+                self.assertEqual(w.right_panel.target_emotion, "happy")
         finally:
             w.shutdown()
             w.deleteLater()

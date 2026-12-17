@@ -2153,6 +2153,8 @@ class MainWindow(QWidget):
             self.left_panel.set_emotion(emo)
         if hasattr(self, 'mini_window'):
             self.mini_window.mini_mic.set_emotion(emo)
+        if hasattr(self, 'right_panel'):
+            self.right_panel.set_emotion(emo)
         self.stream_text_to_chat(phrase, emotion=emo)
         self.speak_reply(phrase, is_whisper=bool(self.config.get("is_whisper_mode", False)))
 
@@ -3120,13 +3122,13 @@ class MainWindow(QWidget):
                 self.studio_panel.set_emotion(emotion)
             self.right_panel.set_emotion(emotion)
 
-    def stream_text_to_chat(self, text: str, prefix: str = "Акира: "):
+    def stream_text_to_chat(self, text: str, prefix: str = "Акира: ", emotion: str = None):
         text = clean_chat_display_text(text)
         if not text:
             return
-        emotion = getattr(self.right_panel, "target_emotion", "neutral") if hasattr(self, "right_panel") else "neutral"
+        resolved_emotion = emotion or (getattr(self.right_panel, "target_emotion", "neutral") if hasattr(self, "right_panel") else "neutral")
         if hasattr(self, "chat_history") and hasattr(self.chat_history, "stream_message"):
-            self.chat_history.stream_message(text, emotion=emotion)
+            self.chat_history.stream_message(text, emotion=resolved_emotion)
         elif hasattr(self, "chat_history"):
             self.chat_history.append(f"{prefix}{text}")
 
