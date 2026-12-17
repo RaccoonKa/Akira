@@ -813,8 +813,8 @@ class TestStage14StudioMediaScrollProactiveSync(unittest.TestCase):
                     patch("services.usage_tracker.load_config", return_value=cfg_allow):
                 worker_ok.run()
 
-            expected_kasumi = get_model_resolver().get_model("kasumi")
-            self.assertEqual(seen_title_models, [expected_kasumi])
+            expected_background = get_model_resolver().get_model("background")
+            self.assertEqual(seen_title_models, [expected_background])
             self.assertEqual(emitted_ok, [(1, "Настройка логов бюджета")])
             self.assertAlmostEqual(tracker.get_stats()["today"]["cost_rub"], 0.02, places=5)
 
