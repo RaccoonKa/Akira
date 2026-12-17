@@ -26,7 +26,7 @@ from core.utils.config import (
 from core.nlp.generative.memory import MemoryManager
 from core.nlp.generative.lore_rag import LoreRAG
 from services.model_resolver import DEFAULT_SLOT_MODELS, get_model_resolver
-from services.usage_tracker import get_usage_tracker
+from services.usage_tracker import get_usage_tracker, log_if_reasoning_truncated
 
 logger = get_logger("llm")
 
@@ -833,6 +833,7 @@ class LLMProvider:
             )
         except Exception as exc:
             logger.debug("Usage tracking skipped in _ask_routerai: %s", exc)
+        log_if_reasoning_truncated(response, model_slug=model_slug, source=usage_source, slot=slot)
 
         choice = response.choices[0] if response.choices else None
         if not choice:
@@ -1130,7 +1131,7 @@ class LLMProvider:
         if has_routerai:
             ok, _ = self._init_routerai()
             if ok and self.routerai_client is not None:
-                return self.routerai_client, get_model_resolver().get_model("kasumi")
+                return self.routerai_client, get_model_resolver().get_model("background")
         if has_giga:
             ok, _ = self._init_gigachat()
             if ok and self.giga_client is not None:
@@ -1357,6 +1358,7 @@ class LLMProvider:
                 )
             except Exception as exc:
                 logger.debug("Usage tracking skipped in call_vision_raw: %s", exc)
+            log_if_reasoning_truncated(response, model_slug=model_slug, source=usage_source, slot="vision")
             choice = response.choices[0] if response.choices else None
             if not choice:
                 return ""
@@ -1454,6 +1456,7 @@ class LLMProvider:
                 )
             except Exception as exc:
                 logger.debug("Usage tracking skipped in ask_vision: %s", exc)
+            log_if_reasoning_truncated(response, model_slug=model_slug, source="vision", slot="vision")
             choice = response.choices[0] if response.choices else None
             if not choice:
                 raise ValueError("RouterAI vision returned empty response")

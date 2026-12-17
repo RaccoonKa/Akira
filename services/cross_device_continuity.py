@@ -314,6 +314,12 @@ def generate_continuity_greeting(
         return None
 
     try:
+        from services.usage_tracker import log_if_reasoning_truncated
+        log_if_reasoning_truncated(resp, model_slug=str(used_model or ""), source="chat", slot="kasumi")
+    except Exception as exc:
+        logger.debug("Reasoning truncation check skipped in continuity service: %s", exc)
+
+    try:
         raw_text = str(resp.choices[0].message.content or "").strip()
     except Exception:
         return None

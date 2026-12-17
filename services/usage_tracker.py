@@ -29,6 +29,7 @@ MODEL_FALLBACK_RATES_RUB_PER_1M: tuple[tuple[str, tuple[float, float, float, flo
     ("qwen2.5-vl", (15.0, 3.75, 60.0, 60.0)),
     ("qwen", (20.0, 5.0, 80.0, 80.0)),
     ("gemini", (90.0, 22.5, 360.0, 360.0)),
+    ("gpt-5.4-mini", (15.0, 7.5, 60.0, 60.0)),
     ("gpt-4o-mini", (15.0, 7.5, 60.0, 60.0)),
     ("gpt", (180.0, 90.0, 720.0, 720.0)),
     ("claude", (270.0, 27.0, 1350.0, 1350.0)),
@@ -205,6 +206,50 @@ def extract_usage_metrics(
         "cost_rub": cost_rub,
         "cost_source": cost_source,
     }
+
+
+def log_if_reasoning_truncated(
+    payload: Any,
+    model_slug: str = "",
+    source: str = "chat",
+    slot: str = "",
+) -> bool:
+    """Log an explicit WARNING if completion was truncated on reasoning tokens with empty content."""
+    if payload is None:
+        return False
+    choices = _extract_field(payload, "choices", None)
+    choice = choices[0] if isinstance(choices, (list, tuple)) and choices else None
+    finish_reason = str(_extract_field(choice, "finish_reason", "") or "").strip().lower()
+    message = _extract_field(choice, "message", None)
+    raw_content = _extract_field(message, "content", None)
+    clean_content = str(raw_content or "").strip()
+
+    usage_obj = _extract_field(payload, "usage", None)
+    metrics = extract_usage_metrics(usage_obj, model_slug=model_slug, payload_obj=payload)
+    comp_tok = metrics["completion_tokens"]
+    reason_tok = metrics["reasoning_tokens"]
+
+    is_length_empty = finish_reason == "length" and not clean_content
+    is_reasoning_exhausted = (
+        reason_tok > 0
+        and comp_tok > 0
+        and reason_tok >= comp_tok
+        and (not clean_content or finish_reason == "length")
+    )
+    if not (is_length_empty or is_reasoning_exhausted):
+        return False
+
+    logger.warning(
+        "LLM response truncated on reasoning (model=%s, source=%s, slot=%s, finish_reason=%s, completion_tokens=%d, reasoning_tokens=%d, empty_content=%s)",
+        str(model_slug or "unknown"),
+        str(source or "chat"),
+        str(slot or "-"),
+        finish_reason or "-",
+        comp_tok,
+        reason_tok,
+        str(not clean_content),
+    )
+    return True
 
 
 def _empty_bucket() -> dict[str, Any]:

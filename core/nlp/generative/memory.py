@@ -1,4 +1,6 @@
+from collections import deque
 from datetime import datetime
+import hashlib
 import json
 import os
 import re
@@ -36,6 +38,29 @@ DEFAULT_OPEN_LOOP_TTL_HOURS = 72.0
 OPEN_LOOP_REMIND_COOLDOWN_SECONDS = 6 * 3600.0
 MAX_CHRONICLE_DAYS = 21
 MAX_CHRONICLE_ENTRIES_PER_DAY = 6
+
+BACKGROUND_PRIMARY_MODEL = "google/gemini-2.5-flash-lite"
+BACKGROUND_FALLBACK_MODEL = "openai/gpt-5.4-mini"
+BACKGROUND_EXTRACTION_MAX_TOKENS = 900
+DEFAULT_QUEUE_CONCURRENCY = 1
+DEFAULT_QUEUE_ITEM_DELAY_SEC = 0.2
+MAX_EXTRACTION_ATTEMPTS = 2
+RETRY_BASE_DELAY_SEC = 1.5
+PROCESSED_FINGERPRINT_TTL_SEC = 3600.0
+MAX_PROCESSED_FINGERPRINTS = 512
+
+_NON_RETRYABLE_AUTH_MARKERS = (
+    "401",
+    "402",
+    "unauthorized",
+    "invalid api key",
+    "incorrect api key",
+    "payment required",
+    "insufficient",
+    "balance",
+    "credit",
+    "quota",
+)
 
 
 def _empty_categories() -> dict[str, list[str]]:
@@ -184,8 +209,34 @@ class MemoryManager:
         self._categories: dict[str, list[str]] = _empty_categories()
         self._open_loops: list[dict] = []
         self._chronicle: list[dict] = []
+        self._ensure_queue_state()
         self._migrate_old_files()
         self._load_portrait()
+
+    def _ensure_queue_state(self) -> None:
+        if not hasattr(self, "lock") or self.lock is None:
+            self.lock = threading.RLock()
+        if not hasattr(self, "_queue_lock") or self._queue_lock is None:
+            self._queue_lock = threading.Lock()
+        if not hasattr(self, "_extraction_queue"):
+            self._extraction_queue = deque()
+        if not hasattr(self, "_in_flight_fingerprints"):
+            self._in_flight_fingerprints: set[str] = set()
+        if not hasattr(self, "_processed_fingerprints"):
+            self._processed_fingerprints: dict[str, float] = {}
+        if not hasattr(self, "_queue_worker_thread"):
+            self._queue_worker_thread: threading.Thread | None = None
+        if not hasattr(self, "_queue_idle_event"):
+            self._queue_idle_event = threading.Event()
+            self._queue_idle_event.set()
+        if not hasattr(self, "_queue_delay_sec"):
+            self._queue_delay_sec = DEFAULT_QUEUE_ITEM_DELAY_SEC
+        if not hasattr(self, "_max_extraction_attempts"):
+            self._max_extraction_attempts = MAX_EXTRACTION_ATTEMPTS
+        if not hasattr(self, "_retry_base_delay_sec"):
+            self._retry_base_delay_sec = RETRY_BASE_DELAY_SEC
+        if not hasattr(self, "_concurrency_semaphore"):
+            self._concurrency_semaphore = threading.Semaphore(DEFAULT_QUEUE_CONCURRENCY)
 
     def _migrate_old_files(self):
         old_candidates = [
@@ -984,48 +1035,10 @@ class MemoryManager:
                 result = candidate
             return result
 
-    def extract_facts_async(
-        self,
-        client,
-        model_name: str,
-        user_text: str,
-        assistant_reply: str,
-        recent_context: list[dict] | None = None,
-    ):
-        parent_trace_id = get_trace_id()
-        threading.Thread(
-            target=self._extract_worker,
-            args=(client, model_name, user_text, assistant_reply, recent_context, parent_trace_id),
-            daemon=True,
-        ).start()
-
-    def _extract_worker(
-        self,
-        client,
-        model_name: str,
-        user_text: str,
-        assistant_reply: str,
-        recent_context: list[dict] | None = None,
-        parent_trace_id: str = "-",
-    ):
-        if parent_trace_id and parent_trace_id != "-":
-            with trace_context(parent_trace_id):
-                self._extract_worker_traced(client, model_name, user_text, assistant_reply, recent_context)
-        else:
-            self._extract_worker_traced(client, model_name, user_text, assistant_reply, recent_context)
-
-    def _extract_worker_traced(
-        self,
-        client,
-        model_name: str,
-        user_text: str,
-        assistant_reply: str,
-        recent_context: list[dict] | None = None,
-    ):
-        clean_user = str(user_text or "").strip()
-        if not client or len(clean_user) < 4:
-            return
-
+    @staticmethod
+    def _is_non_worth_extracting(clean_user: str) -> bool:
+        if len(clean_user) < 4:
+            return True
         ignore_prefixes = (
             "включи", "выключи", "поставь", "пауза", "громкость",
             "погода", "запусти", "открой", "найди", "сколько время", "покажи",
@@ -1036,12 +1049,301 @@ class MemoryManager:
             "сменил", "купил", "переехал", "зовут", "акир", "аки",
         )
         low_text = clean_user.lower()
-        if (
+        return (
             len(low_text) < 48
             and low_text.startswith(ignore_prefixes)
             and not any(marker in low_text for marker in personal_markers)
+        )
+
+    @staticmethod
+    def _build_extraction_fingerprint(user_text: str, assistant_reply: str) -> str:
+        norm_u = " ".join(str(user_text or "").strip().lower().split())[:1000]
+        norm_a = " ".join(str(assistant_reply or "").strip().lower().split())[:1000]
+        raw = f"{norm_u}\n---\n{norm_a}".encode("utf-8", errors="ignore")
+        return hashlib.sha256(raw).hexdigest()
+
+    def _is_duplicate_or_processed_unlocked(self, fingerprint: str, now_mono: float) -> bool:
+        if fingerprint in self._in_flight_fingerprints:
+            return True
+        prev_ts = self._processed_fingerprints.get(fingerprint)
+        if prev_ts is not None:
+            if (now_mono - prev_ts) < PROCESSED_FINGERPRINT_TTL_SEC:
+                return True
+            self._processed_fingerprints.pop(fingerprint, None)
+        return False
+
+    def _mark_fingerprint_done(self, fingerprint: str) -> None:
+        self._ensure_queue_state()
+        now_mono = time.monotonic()
+        with self._queue_lock:
+            self._in_flight_fingerprints.discard(fingerprint)
+            self._processed_fingerprints[fingerprint] = now_mono
+            if len(self._processed_fingerprints) > MAX_PROCESSED_FINGERPRINTS:
+                oldest_key = min(self._processed_fingerprints, key=self._processed_fingerprints.get)
+                self._processed_fingerprints.pop(oldest_key, None)
+
+    def _discard_in_flight(self, fingerprint: str) -> None:
+        self._ensure_queue_state()
+        with self._queue_lock:
+            self._in_flight_fingerprints.discard(fingerprint)
+
+    def flush_extraction_queue(self, timeout: float = 10.0) -> bool:
+        """Wait until all currently queued background memory extraction items finish."""
+        self._ensure_queue_state()
+        return self._queue_idle_event.wait(timeout=max(0.0, float(timeout)))
+
+    def extract_facts_async(
+        self,
+        client,
+        model_name: str,
+        user_text: str,
+        assistant_reply: str,
+        recent_context: list[dict] | None = None,
+    ):
+        clean_user = str(user_text or "").strip()
+        if not client or self._is_non_worth_extracting(clean_user):
+            return False
+
+        self._ensure_queue_state()
+        fingerprint = self._build_extraction_fingerprint(clean_user, str(assistant_reply or ""))
+        parent_trace_id = get_trace_id()
+        now_mono = time.monotonic()
+
+        with self._queue_lock:
+            if self._is_duplicate_or_processed_unlocked(fingerprint, now_mono):
+                return False
+            self._in_flight_fingerprints.add(fingerprint)
+            self._extraction_queue.append({
+                "client": client,
+                "model_name": model_name,
+                "user_text": clean_user,
+                "assistant_reply": str(assistant_reply or ""),
+                "recent_context": list(recent_context) if recent_context else None,
+                "parent_trace_id": parent_trace_id,
+                "fingerprint": fingerprint,
+                "attempt": 1,
+                "ready_at": now_mono,
+            })
+            self._queue_idle_event.clear()
+            if self._queue_worker_thread is None or not self._queue_worker_thread.is_alive():
+                self._queue_worker_thread = threading.Thread(
+                    target=self._run_extraction_queue_loop,
+                    name="MemoryExtractionQueue",
+                    daemon=True,
+                )
+                self._queue_worker_thread.start()
+        return True
+
+    def _run_extraction_queue_loop(self) -> None:
+        self._ensure_queue_state()
+        while True:
+            wait_sec = 0.0
+            item = None
+            with self._queue_lock:
+                if not self._extraction_queue:
+                    self._queue_idle_event.set()
+                    return
+                now_mono = time.monotonic()
+                head = self._extraction_queue[0]
+                ready_at = float(head.get("ready_at", 0.0) or 0.0)
+                if ready_at > now_mono:
+                    wait_sec = ready_at - now_mono
+                else:
+                    item = self._extraction_queue.popleft()
+
+            if item is None:
+                if wait_sec > 0.0:
+                    time.sleep(min(wait_sec, 0.5))
+                continue
+
+            fp = str(item.get("fingerprint") or "")
+            succeeded = True
+            with self._concurrency_semaphore:
+                try:
+                    succeeded = bool(
+                        self._extract_worker(
+                            item["client"],
+                            item["model_name"],
+                            item["user_text"],
+                            item["assistant_reply"],
+                            item["recent_context"],
+                            item["parent_trace_id"],
+                        )
+                    )
+                except Exception as exc:
+                    logger.warning("Queued memory extraction unexpected error: %s", sanitize_log_text(exc))
+                    succeeded = False
+
+            max_attempts = max(1, int(getattr(self, "_max_extraction_attempts", MAX_EXTRACTION_ATTEMPTS)))
+            cur_attempt = int(item.get("attempt", 1) or 1)
+            if not succeeded and cur_attempt < max_attempts:
+                backoff = float(getattr(self, "_retry_base_delay_sec", RETRY_BASE_DELAY_SEC)) * cur_attempt
+                item["attempt"] = cur_attempt + 1
+                item["ready_at"] = time.monotonic() + max(0.0, backoff)
+                with self._queue_lock:
+                    self._extraction_queue.append(item)
+            else:
+                if not succeeded:
+                    logger.warning(
+                        "Memory extraction dropped item after %d attempt(s)",
+                        cur_attempt,
+                    )
+                if fp:
+                    self._mark_fingerprint_done(fp)
+
+            with self._queue_lock:
+                has_more = bool(self._extraction_queue)
+            delay_sec = float(getattr(self, "_queue_delay_sec", DEFAULT_QUEUE_ITEM_DELAY_SEC) or 0.0)
+            if has_more and delay_sec > 0.0:
+                time.sleep(delay_sec)
+
+    def _extract_worker(
+        self,
+        client,
+        model_name: str,
+        user_text: str,
+        assistant_reply: str,
+        recent_context: list[dict] | None = None,
+        parent_trace_id: str = "-",
+    ) -> bool:
+        if parent_trace_id and parent_trace_id != "-":
+            with trace_context(parent_trace_id):
+                return self._extract_worker_traced(client, model_name, user_text, assistant_reply, recent_context)
+        return self._extract_worker_traced(client, model_name, user_text, assistant_reply, recent_context)
+
+    @staticmethod
+    def _is_auth_or_billing_error(exc: Exception) -> bool:
+        code = getattr(exc, "status_code", None)
+        if code in (401, 402, 403):
+            return True
+        msg = str(exc or "").lower()
+        return any(marker in msg for marker in _NON_RETRYABLE_AUTH_MARKERS)
+
+    @staticmethod
+    def _is_unsupported_extra_body_error(exc: Exception) -> bool:
+        code = getattr(exc, "status_code", None)
+        msg = str(exc or "").lower()
+        if code == 400 and any(
+            kw in msg for kw in ("extra_body", "reasoning", "unrecognized", "unexpected", "additional")
         ):
-            return
+            return True
+        return False
+
+    @staticmethod
+    def _create_background_completion(client, model_slug: str, messages: list[dict]):
+        kwargs = {
+            "model": model_slug,
+            "messages": messages,
+            "temperature": 0.2,
+            "max_tokens": BACKGROUND_EXTRACTION_MAX_TOKENS,
+            "extra_body": {"reasoning": {"enabled": False}},
+        }
+        try:
+            return client.chat.completions.create(**kwargs)
+        except TypeError:
+            kwargs.pop("extra_body", None)
+            return client.chat.completions.create(**kwargs)
+        except Exception as exc:
+            if not MemoryManager._is_unsupported_extra_body_error(exc):
+                raise
+            kwargs.pop("extra_body", None)
+            return client.chat.completions.create(**kwargs)
+
+    @staticmethod
+    def _extract_response_content(response) -> tuple[str, str]:
+        if not response or not getattr(response, "choices", None):
+            return "", ""
+        choice = response.choices[0]
+        msg = getattr(choice, "message", None)
+        content = str(getattr(msg, "content", None) or "").strip()
+        reasoning = str(getattr(msg, "reasoning", None) or "").strip()
+        return content, reasoning
+
+    def _call_background_routerai(self, client, tracker, extraction_prompt: str) -> tuple[str, bool]:
+        from services.model_resolver import get_model_resolver
+        from services.usage_tracker import log_if_reasoning_truncated
+
+        messages = [{"role": "user", "content": extraction_prompt}]
+        resolver = get_model_resolver()
+
+        def _invoke(model_slug: str):
+            return self._create_background_completion(client, model_slug, messages)
+
+        used_model = ""
+        response = None
+        fallback_used = False
+
+        try:
+            response, used_model = resolver.execute_sync_with_recovery("background", "", _invoke)
+        except Exception as exc:
+            if self._is_auth_or_billing_error(exc):
+                raise
+            logger.warning(
+                "Memory background primary model failed (%s), falling back to %s",
+                sanitize_log_text(exc),
+                BACKGROUND_FALLBACK_MODEL,
+            )
+            response = self._create_background_completion(client, BACKGROUND_FALLBACK_MODEL, messages)
+            used_model = BACKGROUND_FALLBACK_MODEL
+            fallback_used = True
+
+        def _record_and_inspect(resp_obj, model_id: str) -> tuple[str, str, bool]:
+            try:
+                tracker.record_from_response_payload(
+                    resp_obj,
+                    source="memory",
+                    slot="background",
+                    model_slug=model_id,
+                    trace_id=get_trace_id(),
+                )
+            except Exception as rec_exc:
+                logger.debug("Memory extraction usage recording skipped: %s", rec_exc)
+            truncated = log_if_reasoning_truncated(
+                resp_obj,
+                model_slug=model_id,
+                source="memory",
+                slot="background",
+            )
+            c_text, r_text = self._extract_response_content(resp_obj)
+            return c_text, r_text, truncated
+
+        content_text, reasoning_text, was_truncated = _record_and_inspect(response, used_model)
+        parsed = _extract_json_object(content_text)
+
+        if parsed is None and not fallback_used and used_model != BACKGROUND_FALLBACK_MODEL:
+            if was_truncated or not content_text:
+                logger.warning(
+                    "Memory extraction retrying once with %s after empty/truncated response from %s",
+                    BACKGROUND_FALLBACK_MODEL,
+                    used_model,
+                )
+                try:
+                    fb_resp = self._create_background_completion(client, BACKGROUND_FALLBACK_MODEL, messages)
+                    fb_c, fb_r, fb_trunc = _record_and_inspect(fb_resp, BACKGROUND_FALLBACK_MODEL)
+                    fb_parsed = _extract_json_object(fb_c)
+                    if fb_parsed is not None or fb_c:
+                        return fb_c or fb_r, True
+                    return fb_c or fb_r, not fb_trunc
+                except Exception as fb_exc:
+                    logger.warning("Memory extraction fallback model %s failed: %s", BACKGROUND_FALLBACK_MODEL, sanitize_log_text(fb_exc))
+                    return "", False
+
+        candidate = content_text if content_text else reasoning_text
+        if was_truncated and not content_text and _extract_json_object(candidate) is None:
+            return "", False
+        return candidate, True
+
+    def _extract_worker_traced(
+        self,
+        client,
+        model_name: str,
+        user_text: str,
+        assistant_reply: str,
+        recent_context: list[dict] | None = None,
+    ) -> bool:
+        clean_user = str(user_text or "").strip()
+        if not client or self._is_non_worth_extracting(clean_user):
+            return True
 
         snapshot = self.get_portrait_snapshot()
         active_loops_preview = [
@@ -1108,40 +1410,22 @@ class MemoryManager:
                     raw_content = getattr(res.choices[0].message, "content", "")
 
             elif hasattr(client, "chat") and hasattr(client.chat, "completions"):
-                from services.model_resolver import get_model_resolver
                 from services.usage_tracker import get_usage_tracker
 
                 tracker = get_usage_tracker()
                 budget_ok, budget_reason = tracker.check_budget(source="memory")
                 if not budget_ok:
                     logger.info("Memory extraction skipped due to budget limit: %s", budget_reason)
-                    return
+                    return True
 
-                target_model = get_model_resolver().get_model("kasumi")
-                response = client.chat.completions.create(
-                    model=target_model,
-                    messages=[{"role": "user", "content": extraction_prompt}],
-                    temperature=0.2,
-                    max_tokens=560,
-                )
-                try:
-                    tracker.record_from_response_payload(
-                        response,
-                        source="memory",
-                        slot="kasumi",
-                        model_slug=target_model,
-                        trace_id=get_trace_id(),
-                    )
-                except Exception as exc:
-                    logger.debug("Memory extraction usage recording skipped: %s", exc)
-                if response and getattr(response, "choices", None):
-                    choice = response.choices[0]
-                    raw_content = getattr(choice.message, "content", None)
-                    if not raw_content:
-                        raw_content = getattr(choice.message, "reasoning", "")
+                raw_content, completed = self._call_background_routerai(client, tracker, extraction_prompt)
+                if not completed:
+                    return False
 
             parsed = _extract_json_object(str(raw_content or ""))
             if parsed:
                 self._apply_extraction_result(parsed, context_hint=str(user_text or "")[:200])
+            return True
         except Exception as e:
             logger.warning("Memory extract error: %s", sanitize_log_text(e))
+            return self._is_auth_or_billing_error(e)

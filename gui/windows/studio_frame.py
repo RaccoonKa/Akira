@@ -513,23 +513,32 @@ class StudioTitleWorker(QThread):
                         if hasattr(llm, "_init_routerai") and llm._init_routerai()[0] and getattr(llm, "routerai_client", None):
                             from services.model_resolver import get_model_resolver
 
-                            def _invoke_kasumi_title(model_id: str) -> str:
-                                response = llm.routerai_client.chat.completions.create(
-                                    model=model_id,
-                                    messages=[{"role": "user", "content": prompt}],
-                                    temperature=0.3,
-                                    max_tokens=30,
-                                )
+                            from services.usage_tracker import log_if_reasoning_truncated
+
+                            def _invoke_background_title(model_id: str) -> str:
+                                req_kwargs = {
+                                    "model": model_id,
+                                    "messages": [{"role": "user", "content": prompt}],
+                                    "temperature": 0.3,
+                                    "max_tokens": 60,
+                                    "extra_body": {"reasoning": {"enabled": False}},
+                                }
+                                try:
+                                    response = llm.routerai_client.chat.completions.create(**req_kwargs)
+                                except TypeError:
+                                    req_kwargs.pop("extra_body", None)
+                                    response = llm.routerai_client.chat.completions.create(**req_kwargs)
                                 try:
                                     tracker.record_from_response_payload(
                                         response,
                                         source="studio",
-                                        slot="kasumi",
+                                        slot="background",
                                         model_slug=model_id,
                                         trace_id=get_trace_id(),
                                     )
                                 except Exception as e:
                                     logger.debug("Studio title usage tracking skipped: %s", e)
+                                log_if_reasoning_truncated(response, model_slug=model_id, source="studio", slot="background")
                                 if response and getattr(response, "choices", None):
                                     txt = getattr(response.choices[0].message, "content", "") or ""
                                     if txt.strip():
@@ -539,13 +548,13 @@ class StudioTitleWorker(QThread):
                             try:
                                 if not self._is_cancelled():
                                     generated, _ = get_model_resolver().execute_sync_with_recovery(
-                                        "kasumi",
+                                        "background",
                                         getattr(llm, "_routerai_api_key", ""),
-                                        _invoke_kasumi_title,
+                                        _invoke_background_title,
                                     )
                                     title = str(generated or "").strip()
                             except Exception as e:
-                                logger.debug("Studio title kasumi generation failed: %s", e)
+                                logger.debug("Studio title background generation failed: %s", e)
 
                         if not title and hasattr(llm, "_init_gigachat") and llm._init_gigachat()[0]:
                             try:

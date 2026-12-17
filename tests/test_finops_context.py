@@ -610,20 +610,23 @@ class TestFinOpsAndContextEngineering(unittest.TestCase):
 
         resolver = get_model_resolver()
         expected_kasumi = resolver.get_model("kasumi")
+        expected_background = resolver.get_model("background")
 
         seen_models = []
+        seen_max_tokens = []
 
         class _Completions:
             def create(self, **kwargs):
                 seen_models.append(kwargs.get("model"))
+                seen_max_tokens.append(kwargs.get("max_tokens"))
                 msg = SimpleNamespace(content='{"action": "NONE"}', reasoning="")
                 return SimpleNamespace(
-                    choices=[SimpleNamespace(message=msg)],
+                    choices=[SimpleNamespace(message=msg, finish_reason="stop")],
                     usage={"prompt_tokens": 250, "completion_tokens": 20, "cost": 0.03},
                 )
 
         fake_client = SimpleNamespace(chat=SimpleNamespace(completions=_Completions()))
-        mem_dir = os.path.join(self.tmp_dir.name, "mem_kasumi")
+        mem_dir = os.path.join(self.tmp_dir.name, "mem_background")
         os.makedirs(mem_dir, exist_ok=True)
         with patch("core.nlp.generative.memory.get_user_data_path", side_effect=lambda *p: os.path.join(mem_dir, *p)), \
                 patch("services.usage_tracker.get_usage_tracker", return_value=self.tracker), \
@@ -636,7 +639,8 @@ class TestFinOpsAndContextEngineering(unittest.TestCase):
                 "Отлично!",
             )
 
-        self.assertEqual(seen_models, [expected_kasumi])
+        self.assertEqual(seen_models, [expected_background])
+        self.assertGreaterEqual(seen_max_tokens[0], 700)
         stats = self.tracker.get_stats()
         self.assertAlmostEqual(stats["today"]["cost_rub"], 0.03, places=5)
 
@@ -730,6 +734,185 @@ class TestFinOpsAndContextEngineering(unittest.TestCase):
             self.tracker._stats_cache_expires_at = time.monotonic() - 1.0
             expired_stats = self.tracker.get_stats()
             self.assertAlmostEqual(expired_stats["today"]["cost_rub"], 2.00, places=5)
+
+    def test_12_main_chat_stays_deepseek_while_background_uses_gemini_then_gpt_mini(self):
+        from core.nlp.generative.memory import BACKGROUND_EXTRACTION_MAX_TOKENS, MemoryManager
+        from services.model_resolver import ModelResolver
+
+        resolver = ModelResolver(cache_path=os.path.join(self.tmp_dir.name, "models_bg.json"), auto_sync=False)
+        self.assertEqual(resolver.get_model("kasumi"), "deepseek/deepseek-v4.1-flash")
+        self.assertEqual(resolver.get_model("background"), "google/gemini-2.5-flash-lite")
+
+        chat_models = []
+        llm = LLMProvider.__new__(LLMProvider)
+        llm.routerai_client = object()
+        llm._routerai_api_key = "sk-test"
+        llm.ROUTERAI_MODELS = dict(LLMProvider.ROUTERAI_MODELS)
+        llm._ask_routerai = lambda slug, _msgs, **_kw: chat_models.append(slug) or "Привет!"
+
+        with patch("core.nlp.generative.llm_provider.get_model_resolver", return_value=resolver):
+            ans, used_chat = llm._ask_routerai_slot("kasumi", [{"role": "user", "content": "Привет"}])
+            llm.get_key_status = lambda: (False, True)
+            llm._init_routerai = lambda: (True, "")
+            ext_client, ext_model = llm._get_memory_extraction_target()
+        self.assertIs(ext_client, llm.routerai_client)
+        self.assertEqual(ext_model, "google/gemini-2.5-flash-lite")
+        self.assertEqual(ans, "Привет!")
+        self.assertEqual(used_chat, "deepseek/deepseek-v4.1-flash")
+        self.assertEqual(chat_models, ["deepseek/deepseek-v4.1-flash"])
+        self.assertEqual(resolver.get_model("background"), "google/gemini-2.5-flash-lite")
+
+        seen_calls = []
+
+        class _CompletionsFallback:
+            def create(self, **kwargs):
+                seen_calls.append({
+                    "model": kwargs.get("model"),
+                    "max_tokens": kwargs.get("max_tokens"),
+                    "extra_body": kwargs.get("extra_body"),
+                })
+                if kwargs.get("model") == "google/gemini-2.5-flash-lite":
+                    raise RuntimeError("503 temporary backend error")
+                msg = SimpleNamespace(content='{"action": "NONE"}', reasoning="")
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(message=msg, finish_reason="stop")],
+                    usage={"prompt_tokens": 200, "completion_tokens": 12, "cost": 0.01},
+                )
+
+        fake_client = SimpleNamespace(chat=SimpleNamespace(completions=_CompletionsFallback()))
+        mem_dir = os.path.join(self.tmp_dir.name, "mem_fb")
+        os.makedirs(mem_dir, exist_ok=True)
+        with patch("core.nlp.generative.memory.get_user_data_path", side_effect=lambda *p: os.path.join(mem_dir, *p)), \
+                patch("services.model_resolver.get_model_resolver", return_value=resolver), \
+                patch("services.usage_tracker.get_usage_tracker", return_value=self.tracker), \
+                patch("services.usage_tracker.load_config", return_value={"daily_budget_limit_rub": 50.0, "ide_session_limit_rub": 25.0}):
+            mm = MemoryManager()
+            ok = mm._extract_worker_traced(
+                fake_client,
+                "deepseek/deepseek-v4.1-flash",
+                "Я сегодня тестирую фоновый экстрактор памяти",
+                "Отлично!",
+            )
+
+        self.assertTrue(ok)
+        self.assertEqual([c["model"] for c in seen_calls], ["google/gemini-2.5-flash-lite", "openai/gpt-5.4-mini"])
+        self.assertTrue(all(c["max_tokens"] == BACKGROUND_EXTRACTION_MAX_TOKENS for c in seen_calls))
+        self.assertTrue(all(c["extra_body"] == {"reasoning": {"enabled": False}} for c in seen_calls))
+
+    def test_13_memory_queue_throttling_dedup_and_bounded_retries(self):
+        import threading
+        from core.nlp.generative.memory import MemoryManager
+        from services.model_resolver import ModelResolver
+
+        resolver = ModelResolver(cache_path=os.path.join(self.tmp_dir.name, "models_q.json"), auto_sync=False)
+        mem_dir = os.path.join(self.tmp_dir.name, "mem_queue")
+        os.makedirs(mem_dir, exist_ok=True)
+
+        state_lock = threading.Lock()
+        active = {"cur": 0, "max": 0, "calls": 0}
+
+        class _ThrottledCompletions:
+            def create(self, **kwargs):
+                with state_lock:
+                    active["cur"] += 1
+                    active["calls"] += 1
+                    if active["cur"] > active["max"]:
+                        active["max"] = active["cur"]
+                try:
+                    time.sleep(0.01)
+                    msg = SimpleNamespace(content='{"action": "NONE"}', reasoning="")
+                    return SimpleNamespace(
+                        choices=[SimpleNamespace(message=msg, finish_reason="stop")],
+                        usage={"prompt_tokens": 100, "completion_tokens": 10, "cost": 0.005},
+                    )
+                finally:
+                    with state_lock:
+                        active["cur"] -= 1
+
+        fake_client = SimpleNamespace(chat=SimpleNamespace(completions=_ThrottledCompletions()))
+        with patch("core.nlp.generative.memory.get_user_data_path", side_effect=lambda *p: os.path.join(mem_dir, *p)), \
+                patch("services.model_resolver.get_model_resolver", return_value=resolver), \
+                patch("services.usage_tracker.get_usage_tracker", return_value=self.tracker), \
+                patch("services.usage_tracker.load_config", return_value={"daily_budget_limit_rub": 50.0, "ide_session_limit_rub": 25.0}):
+            mm = MemoryManager()
+            mm._queue_delay_sec = 0.0
+            mm._retry_base_delay_sec = 0.01
+
+            pairs = [
+                ("Я переехал в Новосибирск недавно", "Здорово!"),
+                ("  я  переехал в новосибирск недавно ", "Здорово!"),
+                ("Моё любимое блюдо теперь рамен", "Записала!"),
+                ("Я купил новую видеокарту вчера", "Поздравляю!"),
+                ("Моё любимое блюдо теперь рамен", "Записала!"),
+            ]
+            for u, a in pairs:
+                mm.extract_facts_async(fake_client, "deepseek/deepseek-v4.1-flash", u, a)
+
+            self.assertTrue(mm.flush_extraction_queue(timeout=5.0))
+            self.assertEqual(active["max"], 1)
+            self.assertEqual(active["calls"], 3)
+
+            retry_calls = {"n": 0}
+
+            class _AlwaysTruncatedOrFailing:
+                def create(self, **kwargs):
+                    retry_calls["n"] += 1
+                    raise RuntimeError("503 service unavailable")
+
+            failing_client = SimpleNamespace(chat=SimpleNamespace(completions=_AlwaysTruncatedOrFailing()))
+            mm._max_extraction_attempts = 2
+            mm.extract_facts_async(failing_client, "deepseek/deepseek-v4.1-flash", "Уникальная фраза про работу в пятницу", "Ок!")
+            self.assertTrue(mm.flush_extraction_queue(timeout=5.0))
+            self.assertEqual(retry_calls["n"], 4)
+
+            enqueued_after_exhaustion = mm.extract_facts_async(
+                failing_client,
+                "deepseek/deepseek-v4.1-flash",
+                "Уникальная фраза про работу в пятницу",
+                "Ок!",
+            )
+            self.assertFalse(enqueued_after_exhaustion)
+
+    def test_14_reasoning_truncation_emits_explicit_warning(self):
+        from services.usage_tracker import log_if_reasoning_truncated
+
+        truncated_resp = SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    finish_reason="length",
+                    message=SimpleNamespace(content="", reasoning="thinking steps..."),
+                )
+            ],
+            usage={
+                "prompt_tokens": 900,
+                "completion_tokens": 560,
+                "completion_tokens_details": {"reasoning_tokens": 560},
+            },
+        )
+        with self.assertLogs("akira.usage_tracker", level="WARNING") as cm:
+            flagged = log_if_reasoning_truncated(
+                truncated_resp,
+                model_slug="deepseek/deepseek-v4.1-flash",
+                source="memory",
+                slot="kasumi",
+            )
+        self.assertTrue(flagged)
+        joined_logs = "\n".join(cm.output)
+        self.assertIn("finish_reason=length", joined_logs)
+        self.assertIn("completion_tokens=560", joined_logs)
+        self.assertIn("reasoning_tokens=560", joined_logs)
+        self.assertIn("empty_content=True", joined_logs)
+
+        normal_resp = SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    finish_reason="stop",
+                    message=SimpleNamespace(content='{"action": "NONE"}', reasoning=""),
+                )
+            ],
+            usage={"prompt_tokens": 200, "completion_tokens": 12},
+        )
+        self.assertFalse(log_if_reasoning_truncated(normal_resp, model_slug="google/gemini-2.5-flash-lite"))
 
 
 if __name__ == "__main__":

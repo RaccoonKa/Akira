@@ -23,12 +23,16 @@ DEFAULT_SLOT_MODELS = {
     "ginga": "deepseek/deepseek-v4-pro-0813",
     "uchuu": "google/gemini-4-neon",
     "vision": "qwen/qwen3-vl-30b-a3b-instruct",
+    "background": "google/gemini-2.5-flash-lite",
 }
 
 SLOT_STATIC_FALLBACKS = {
     "vision": [
         "qwen/qwen3-vl-8b-instruct",
         "qwen/qwen2.5-vl-7b-instruct",
+    ],
+    "background": [
+        "openai/gpt-5.4-mini",
     ],
 }
 
@@ -37,6 +41,7 @@ SLOT_RECOVERY_KEYWORDS = {
     "ginga": ["pro", "deepseek", "neon"],
     "uchuu": ["neon", "gemini", "pro", "carbon"],
     "vision": ["qwen3-vl", "qwen2.5-vl", "qwen", "vl"],
+    "background": ["gemini-2.5-flash-lite", "gpt-5.4-mini", "flash-lite", "gpt-4o-mini"],
 }
 
 MODEL_UNAVAILABLE_MARKERS = (
