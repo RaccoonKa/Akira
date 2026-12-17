@@ -83,7 +83,7 @@
         <li><b>Direct Torrent Streaming:</b> Stream movies and TV series on demand via TorrServer without waiting for full downloads.</li>
         <li><b>Full VLC Voice Automation:</b> Switch episodes, audio tracks/dubs, subtitles, playback speed, and seek by exact timestamps.</li>
         <li><b>Yandex Music Integration:</b> <i>My Wave</i> without repeats, <i>Favorites</i>, named playlists, automatic continuation with <i>My Wave</i> after single-track requests, and dual-deck equal-power crossfade without startup volume spikes.</li>
-        <li><b>Spotify, YouTube, Music Trivia DJ &amp; Media Keys:</b> Auto-fullscreen YouTube playback, Spotify Connect + local MPRIS controls, offline Wikipedia Music Trivia DJ facts (0 LLM tokens), smart volume ducking, and global media keys.</li>
+        <li><b>Spotify, YouTube, Music Trivia DJ &amp; Media Keys:</b> Auto-fullscreen YouTube playback, Spotify Connect + local MPRIS controls, offline Wikipedia Music Trivia DJ facts for Spotify &amp; Yandex Music (VLC, 0 LLM tokens), smart volume ducking, and global media keys.</li>
       </ul>
     </td>
     <td width="50%" valign="top">
@@ -189,27 +189,32 @@
 <details open>
 <summary><b>🪟 Windows Installation (<code>.msi</code>)</b></summary>
 
-1. Download `Akira-Setup-v6.0.0.msi` from [**GitHub Releases**](https://github.com/RaccoonKa/Akira/releases).
-   - *If the release uses split parts (`.msi.part01`, `.msi.part02`, ...), download all parts into one folder, open `cmd` there, and combine them:*
-     ```bat
-     copy /b Akira-Setup-v6.0.0.msi.part* Akira-Setup-v6.0.0.msi
-     ```
-2. Open the `.msi` file and follow the installer wizard.
+- **Recommended (1-click auto-assembler for split releases):**
+  1. Download `Install_Akira_v6.0.0_Windows.cmd` from [**GitHub Releases**](https://github.com/RaccoonKa/Akira/releases) and run it (it automatically downloads all `.msi.part*` files, verifies SHA-256 checksums, merges `Akira-Setup-v6.0.0.msi`, and launches the installer; if you already downloaded the `.part*` files into the same folder, it merges them offline).
+- **Manual / Single-file `.msi`:**
+  1. Download `Akira-Setup-v6.0.0.msi` (or all `.msi.part*` files into one folder and run `copy /b Akira-Setup-v6.0.0.msi.part* Akira-Setup-v6.0.0.msi` in `cmd`).
+  2. Open the `.msi` file and follow the installer wizard.
 
 </details>
 
 <details open>
 <summary><b>🐧 Linux Mint / Ubuntu / Debian Installation (<code>.deb</code>)</b></summary>
 
-1. Download all `.deb.part*` files (`akira_6.0.0_amd64.deb.part01`, `akira_6.0.0_amd64.deb.part02`, ...) from [**GitHub Releases**](https://github.com/RaccoonKa/Akira/releases) into the same folder.
-2. Open a terminal in that folder, merge the parts, and install:
-   ```bash
-   cat akira_6.0.0_amd64.deb.part* > akira_6.0.0_amd64.deb && sudo apt install -y ./akira_6.0.0_amd64.deb
-   ```
-3. To uninstall later (your personal configs and chats in `~/.local/share/Akira` stay intact):
-   ```bash
-   sudo apt remove -y akira
-   ```
+- **Recommended (1-click auto-assembler for split releases):**
+  1. Download `install_akira_v6.0.0_linux.sh` from [**GitHub Releases**](https://github.com/RaccoonKa/Akira/releases).
+  2. Run it in a terminal (auto-downloads all `.deb.part*` files or merges local ones, verifies SHA-256, and installs via `apt`):
+     ```bash
+     chmod +x install_akira_v6.0.0_linux.sh && ./install_akira_v6.0.0_linux.sh
+     ```
+- **Manual merge:**
+  1. Download all `akira_6.0.0_amd64.deb.part*` files into the same folder, merge, and install:
+     ```bash
+     cat akira_6.0.0_amd64.deb.part* > akira_6.0.0_amd64.deb && sudo apt install -y ./akira_6.0.0_amd64.deb
+     ```
+- To uninstall later (your personal configs and chats in `~/.local/share/Akira` stay intact):
+  ```bash
+  sudo apt remove -y akira
+  ```
 
 </details>
 
@@ -217,10 +222,10 @@
 <summary><b>🛠️ Build from Source (Nuitka)</b></summary>
 
 ```bash
-# Windows (Nuitka + WiX .msi)
+# Windows (Nuitka + WiX .msi, auto-splits >1.81 GiB assets + generates Install_Akira_v<ver>_Windows.cmd)
 .venv\Scripts\python.exe build_project\build_nuitka.py
 
-# Linux Mint / Ubuntu (Nuitka + .deb, auto-splits >1.81 GiB assets for GitHub Releases)
+# Linux Mint / Ubuntu (Nuitka + .deb, auto-splits >1.81 GiB assets + generates install_akira_v<ver>_linux.sh)
 .venv/bin/python build_project/build_nuitka.py --platform linux --format deb
 ```
 
