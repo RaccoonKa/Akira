@@ -462,6 +462,85 @@ def build_context_snapshot_payload(parser=None, device_offline_transition: bool 
     }
 
 
+def _extract_playlist_name(query: str) -> str | None:
+    low = query.strip().lower()
+    for prefix in ("плейлист ", "playlist "):
+        if low.startswith(prefix):
+            return query.strip()[len(prefix):].strip()
+    return None
+
+
+def _format_spotify_play_result(raw_result: object, fallback_label: str = "музыку") -> dict:
+    msg = str(raw_result or "").strip()
+    if msg.startswith(("Включаю ", "Включила ")):
+        if msg.startswith("Включаю "):
+            msg = "Включила " + msg[len("Включаю "):]
+        if "spotify" not in msg.lower():
+            msg = f"{msg} в Spotify"
+        return {"text": f"🎵 {msg}"}
+    if raw_result is True:
+        return {"text": f"🎵 Включила {fallback_label} в Spotify"}
+    return {"error": msg or "Не удалось запустить воспроизведение в Spotify."}
+
+
+def _handle_play_music_command(payload: dict | None = None) -> dict:
+    safe_payload = payload if isinstance(payload, dict) else {}
+    mode = str(safe_payload.get("mode") or "").strip().lower()
+    query = str(safe_payload.get("query") or "").strip()
+    play_default = (not query) or (mode == "default")
+
+    cfg = load_config()
+    use_spotify = (
+        str(cfg.get("music_service", "") or "").strip().lower() == "spotify"
+        or bool(cfg.get("use_spotify", False))
+    )
+
+    try:
+        from core.system import actions as sys_actions
+
+        if use_spotify:
+            sp_mgr = sys_actions.spotify_manager
+            if play_default:
+                res = sp_mgr.play_my_wave()
+                return _format_spotify_play_result(res, fallback_label="твою волну")
+            playlist_name = _extract_playlist_name(query)
+            if playlist_name:
+                res = sp_mgr.play_playlist(playlist_name)
+                formatted = _format_spotify_play_result(res, fallback_label=f"плейлист «{playlist_name}»")
+                if "text" in formatted:
+                    return formatted
+            res = sp_mgr.play_query(query)
+            return _format_spotify_play_result(res, fallback_label=f"«{query}»")
+
+        ym_mgr = sys_actions.ym_manager
+        if play_default:
+            res = ym_mgr.play_my_wave()
+            if res is True:
+                return {"text": "🎵 Включила «Мою волну» в Яндекс Музыке"}
+            return {"error": str(res or "Не удалось запустить «Мою волну» в Яндекс Музыке.")}
+
+        playlist_name = _extract_playlist_name(query)
+        if playlist_name:
+            res = ym_mgr.play_playlist(playlist_name)
+            if res is True:
+                title = getattr(ym_mgr, "_last_playlist_title", None) or playlist_name
+                return {"text": f"🎵 Включила плейлист «{title}» в Яндекс Музыке"}
+            if res == "EMPTY":
+                title = getattr(ym_mgr, "_last_playlist_title", None) or playlist_name
+                return {"error": f"В плейлисте «{title}» пока нет треков."}
+            if isinstance(res, str) and res.strip():
+                return {"error": res.strip()}
+            return {"error": f"Не удалось найти плейлист «{playlist_name}» в Яндекс Музыке."}
+
+        res = ym_mgr.play_query(query)
+        if res is True or (isinstance(res, str) and res.strip().startswith(("Ищу ", "Включаю ", "Включила "))):
+            return {"text": f"🎵 Включила «{query}» в Яндекс Музыке"}
+        return {"error": str(res or f"Не удалось включить «{query}» в Яндекс Музыке.")}
+    except Exception as exc:
+        logger.warning("Remote play_music command failed: %s", exc)
+        return {"error": f"Не удалось запустить музыку: {exc}"}
+
+
 def _dispatch_ws_payload_immediate(payload: dict) -> bool:
     global active_ws_client, outgoing_queue
     if active_ws_client is None or not active_ws_client.loop or not active_ws_client.loop.is_running():
@@ -1084,6 +1163,8 @@ class TelegramBotThread(QThread):
         elif action == "cancel_shutdown":
             self.download_watcher.cancel_shutdown()
             resp_payload = {"text": "Выключение отменено"}
+        elif action == "play_music":
+            resp_payload = await asyncio.to_thread(_handle_play_music_command, payload)
         elif action == "chat":
             text = payload.get("text", "")
             parser = get_command_parser()

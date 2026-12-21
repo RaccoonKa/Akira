@@ -356,6 +356,80 @@ class TestStage10TelegramCloudSync(unittest.TestCase):
                 self.assertEqual(https_ws, "wss://akira-hub.duckdns.org/ws/dev-https-2")
                 self.assertNotIn(":8000", https_ws)
 
+    def test_07_play_music_ws_command_yandex_spotify_query_and_errors(self):
+        from unittest.mock import MagicMock
+        from services.telegram import telegram_bot as tg_mod
+
+        queued_answers = []
+        bot = tg_mod.TelegramBotThread.__new__(tg_mod.TelegramBotThread)
+        bot.ws = None
+
+        fake_ym = MagicMock()
+        fake_ym.play_my_wave.return_value = True
+        fake_ym.play_query.return_value = "Ищу Кино Группа крови"
+
+        fake_sp = MagicMock()
+        fake_sp.play_my_wave.return_value = "Включаю твою волну в Spotify"
+        fake_sp.play_query.return_value = "Включаю «Группа крови» — Кино в Spotify"
+
+        with patch.object(tg_mod, "_enqueue_message", side_effect=queued_answers.append), \
+                patch("core.system.actions.ym_manager", fake_ym), \
+                patch("core.system.actions.spotify_manager", fake_sp):
+            with patch.object(tg_mod, "load_config", return_value={"music_service": "yandex", "use_spotify": False}):
+                asyncio.run(bot._handle_server_message({
+                    "action": "play_music",
+                    "req_id": "req-ym-default",
+                    "payload": {"mode": "default", "query": ""},
+                }))
+                asyncio.run(bot._handle_server_message({
+                    "action": "play_music",
+                    "req_id": "req-ym-query",
+                    "payload": {"mode": "search", "query": "Кино Группа крови"},
+                }))
+
+            with patch.object(tg_mod, "load_config", return_value={"music_service": "spotify", "use_spotify": True}):
+                asyncio.run(bot._handle_server_message({
+                    "action": "play_music",
+                    "req_id": "req-sp-default",
+                    "payload": {"mode": "default"},
+                }))
+                asyncio.run(bot._handle_server_message({
+                    "action": "play_music",
+                    "req_id": "req-sp-query",
+                    "payload": {"query": "Кино"},
+                }))
+
+                fake_sp.play_my_wave.return_value = "Авторизуй Spotify в настройках Акиры (кнопка «Войти»)."
+                asyncio.run(bot._handle_server_message({
+                    "action": "play_music",
+                    "req_id": "req-sp-err",
+                    "payload": {"mode": "default"},
+                }))
+
+            with patch.object(tg_mod, "load_config", return_value={"music_service": "yandex", "use_spotify": False}):
+                fake_ym.play_my_wave.return_value = "Чтобы я могла запустить Мою волну, пожалуйста, укажи токен Яндекс Музыки в настройках Акиры!"
+                asyncio.run(bot._handle_server_message({
+                    "action": "play_music",
+                    "req_id": "req-ym-err",
+                    "payload": {"mode": "default"},
+                }))
+
+        by_req = {item["req_id"]: item["payload"] for item in queued_answers}
+
+        fake_ym.play_my_wave.assert_called()
+        fake_ym.play_query.assert_called_once_with("Кино Группа крови")
+        fake_sp.play_my_wave.assert_called()
+        fake_sp.play_query.assert_called_once_with("Кино")
+
+        self.assertEqual(by_req["req-ym-default"], {"text": "🎵 Включила «Мою волну» в Яндекс Музыке"})
+        self.assertEqual(by_req["req-ym-query"], {"text": "🎵 Включила «Кино Группа крови» в Яндекс Музыке"})
+        self.assertEqual(by_req["req-sp-default"], {"text": "🎵 Включила твою волну в Spotify"})
+        self.assertEqual(by_req["req-sp-query"], {"text": "🎵 Включила «Группа крови» — Кино в Spotify"})
+        self.assertIn("error", by_req["req-sp-err"])
+        self.assertIn("Авторизуй Spotify", by_req["req-sp-err"]["error"])
+        self.assertIn("error", by_req["req-ym-err"])
+        self.assertIn("токен Яндекс Музыки", by_req["req-ym-err"]["error"])
+
 
 if __name__ == "__main__":
     unittest.main()
