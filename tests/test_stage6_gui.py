@@ -1538,8 +1538,13 @@ class TestStage6GuiCrossplatform(unittest.TestCase):
             CollapsibleToolbarGroup,
             EmotionHoverButton,
             SVG_CHAT,
+            SVG_CHEVRON_RIGHT,
+            SVG_GAMEPAD,
+            SVG_MINI,
+            SVG_MINIMIZE,
             SVG_POWER,
             SVG_SETTINGS,
+            SVG_STUDIO,
             SVG_VOLUME,
             TitleBarFadeContainer,
             render_svg_icon,
@@ -1551,21 +1556,32 @@ class TestStage6GuiCrossplatform(unittest.TestCase):
         lay.setContentsMargins(4, 2, 4, 2)
         lay.setSpacing(3)
         grp = CollapsibleToolbarGroup(tb)
-        btn_vol = EmotionHoverButton(SVG_VOLUME)
-        grp.add_button(btn_vol)
+        btn_toggle = EmotionHoverButton(SVG_CHEVRON_RIGHT)
+        grp.set_toggle_button(btn_toggle)
+        grp_btns = [EmotionHoverButton(s) for s in (SVG_GAMEPAD, SVG_VOLUME, SVG_STUDIO, SVG_MINI)]
+        for b in grp_btns:
+            grp.add_button(b)
+        grp.set_collapsed(False, animate=False)
+        btn_chat = EmotionHoverButton(SVG_CHAT)
         btn_set = EmotionHoverButton(SVG_SETTINGS)
+        btn_min = EmotionHoverButton(SVG_MINIMIZE)
         btn_pow = EmotionHoverButton(SVG_POWER)
         lay.addWidget(grp)
-        lay.addWidget(btn_set)
-        lay.addWidget(btn_pow)
+        for b in (btn_chat, btn_set, btn_min, btn_pow):
+            lay.addWidget(b)
         tb.show()
         self.app.processEvents()
         try:
             self.assertGreaterEqual(tb.height(), 34)
             self.assertEqual(grp.height(), 28)
-            self.assertLess(btn_vol.geometry().bottom(), grp.height())
+            self.assertLess(grp_btns[0].geometry().bottom(), grp.height())
             self.assertLess(btn_set.geometry().bottom(), tb.height() - 1)
             self.assertLess(btn_pow.geometry().bottom(), tb.height() - 1)
+
+            all_btns = [btn_toggle] + grp_btns + [btn_chat, btn_set, btn_min, btn_pow]
+            centers = [b.mapTo(tb, b.rect().center()).x() for b in all_btns]
+            diffs = [centers[i] - centers[i - 1] for i in range(1, len(centers))]
+            self.assertEqual(diffs, [31] * (len(all_btns) - 1))
 
             for svg in (SVG_SETTINGS, SVG_POWER, SVG_CHAT, SVG_VOLUME):
                 img = render_svg_icon(svg, "#ded7c4", 16).pixmap(16, 16).toImage()

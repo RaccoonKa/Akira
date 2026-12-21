@@ -435,19 +435,15 @@ QPushButton#UpdateButton:hover {
 }
 
 QPushButton#UpdateNotificationBadge {
-    background-color: rgba(222, 215, 196, 0.12);
+    background-color: rgba(222, 215, 196, 0.14);
     color: #ded7c4;
-    border: 1px solid rgba(222, 215, 196, 0.35);
-    border-radius: 6px;
-    padding: 2px 7px;
-    font-size: 10px;
-    
-    height: 20px;
+    border: 1px solid rgba(222, 215, 196, 0.42);
+    border-radius: 5px;
+    padding: 0px;
 }
 QPushButton#UpdateNotificationBadge:hover {
-    background-color: #ded7c4;
-    color: #0d0a05;
-    border: 1px solid #ffffff;
+    background-color: rgba(222, 215, 196, 0.26);
+    border: 1px solid rgba(255, 255, 255, 0.65);
 }
 QLabel#AuthorLabel {
     color: rgba(255, 255, 255, 0.30);
@@ -1310,19 +1306,15 @@ QPushButton#UpdateButton:hover {
 }
 
 QPushButton#UpdateNotificationBadge {
-    background-color: #111318;
-    color: #ffffff;
-    border: 1px solid #111318;
-    border-radius: 6px;
-    padding: 2px 7px;
-    font-size: 10px;
-    
-    height: 20px;
+    background-color: rgba(17, 19, 24, 0.08);
+    color: #111318;
+    border: 1px solid rgba(17, 19, 24, 0.32);
+    border-radius: 5px;
+    padding: 0px;
 }
 QPushButton#UpdateNotificationBadge:hover {
-    background-color: #2b313d;
-    border-color: #2b313d;
-    color: #ffffff;
+    background-color: rgba(17, 19, 24, 0.16);
+    border: 1px solid rgba(17, 19, 24, 0.55);
 }
 QLabel#AuthorLabel {
     color: #111318;

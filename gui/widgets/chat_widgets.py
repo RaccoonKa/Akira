@@ -2157,11 +2157,19 @@ class CollapsibleToolbarGroup(QWidget):
         self._anim.valueChanged.connect(self._on_anim_step)
         self._anim.finished.connect(self._on_anim_finished)
 
+    @staticmethod
+    def _resolve_btn_width(btn) -> int:
+        min_w = btn.minimumWidth()
+        max_w = btn.maximumWidth()
+        if min_w > 0 and min_w == max_w:
+            return min_w
+        w = btn.width()
+        return max(28, w if w > 0 else 28)
+
     def set_toggle_button(self, btn):
         btn.setParent(self)
         self._toggle_btn = btn
-        w = btn.sizeHint().width()
-        self._toggle_w = max(28, w if w > 0 else btn.width())
+        self._toggle_w = self._resolve_btn_width(btn)
         self._recalc_geometry()
 
     def add_button(self, btn):
@@ -2172,12 +2180,11 @@ class CollapsibleToolbarGroup(QWidget):
 
     def _recalc_geometry(self) -> int:
         spacing = self._layout.spacing()
+        if self._toggle_btn is not None:
+            self._toggle_w = self._resolve_btn_width(self._toggle_btn)
         total = 0
         for idx, btn in enumerate(self._buttons):
-            w = btn.sizeHint().width()
-            if w <= 0:
-                w = btn.width()
-            total += max(28, w)
+            total += self._resolve_btn_width(btn)
             if idx > 0:
                 total += spacing
         self._extra_width = total

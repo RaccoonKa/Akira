@@ -1042,6 +1042,7 @@ class MainWindow(QWidget):
 
     def on_update_found(self, new_ver: str, changelog: str, download_url: str):
         self.settings_panel.set_update_available(new_ver, changelog, download_url)
+        self.update_badge_btn.setToolTip(f"Доступно обновление Akira v{new_ver}")
         self.update_badge_btn.update_icon()
         self.update_badge_btn.show()
 
