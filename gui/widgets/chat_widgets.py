@@ -1029,6 +1029,7 @@ class ChatHistoryFeed(SmoothScrollArea):
     """Лента основного чата с плавным инерционным скроллом и оформлением в стиле Студии."""
 
     _append_signal = pyqtSignal(str)
+    _batch_append_signal = pyqtSignal(list)
 
     def __init__(
         self,
@@ -1078,7 +1079,15 @@ class ChatHistoryFeed(SmoothScrollArea):
         self._scroll_bottom_timer.setInterval(35)
         self._scroll_bottom_timer.timeout.connect(lambda: self.smooth_scroll_to_bottom(force=True))
 
+        self._pending_batch_items: list[str] = []
+        self._cached_batch_user_name: str | None = None
+        self._suppress_batch_scroll = False
+        self._batch_timer = QTimer(self)
+        self._batch_timer.setInterval(16)
+        self._batch_timer.timeout.connect(self._drain_batch_chunk)
+
         self._append_signal.connect(self._append_on_gui_thread)
+        self._batch_append_signal.connect(self._enqueue_batch_on_gui_thread)
         self.verticalScrollBar().rangeChanged.connect(self._on_range_changed)
 
     def _on_range_changed(self, _min_v: int, max_v: int):
@@ -1103,6 +1112,9 @@ class ChatHistoryFeed(SmoothScrollArea):
             self._schedule_scroll_bottom()
 
     def _get_user_name(self) -> str:
+        cached = getattr(self, "_cached_batch_user_name", None)
+        if cached:
+            return cached
         try:
             cfg = load_config()
             return sanitize_user_name(cfg.get("user_name", ""), default="Вы")
@@ -1146,6 +1158,8 @@ class ChatHistoryFeed(SmoothScrollArea):
             self._active_stream = None
 
     def _schedule_scroll_bottom(self):
+        if getattr(self, "_suppress_batch_scroll", False):
+            return
         self._auto_stick_bottom = True
         self.user_scrolled_up = False
         self._scroll_bottom_timer.start()
@@ -1198,6 +1212,48 @@ class ChatHistoryFeed(SmoothScrollArea):
     def stream_message(self, text: str, emotion: str = None):
         self.add_akira_message(text, emotion=emotion, animate=True)
 
+    def append_batch(self, raw_items: list[str]):
+        cleaned = [str(item) for item in (raw_items or []) if item and str(item).strip()]
+        if not cleaned:
+            return
+        if QThread.currentThread() != self.thread():
+            self._batch_append_signal.emit(cleaned)
+            return
+        self._enqueue_batch_on_gui_thread(cleaned)
+
+    def _enqueue_batch_on_gui_thread(self, raw_items: list):
+        if not raw_items:
+            return
+        self._pending_batch_items.extend(str(x) for x in raw_items if x and str(x).strip())
+        if not self._pending_batch_items:
+            return
+        if self._cached_batch_user_name is None:
+            self._cached_batch_user_name = self._get_user_name()
+        if not self._batch_timer.isActive():
+            self._drain_batch_chunk()
+            if self._pending_batch_items:
+                self._batch_timer.start()
+
+    def _drain_batch_chunk(self):
+        if not self._pending_batch_items:
+            self._batch_timer.stop()
+            self._cached_batch_user_name = None
+            return
+        chunk = self._pending_batch_items[:2]
+        del self._pending_batch_items[:2]
+        self._suppress_batch_scroll = True
+        self.feed_widget.setUpdatesEnabled(False)
+        try:
+            for item in chunk:
+                self._append_on_gui_thread(item)
+        finally:
+            self.feed_widget.setUpdatesEnabled(True)
+            self._suppress_batch_scroll = False
+        if not self._pending_batch_items:
+            self._batch_timer.stop()
+            self._cached_batch_user_name = None
+            self._schedule_scroll_bottom()
+
     def append(self, raw_text: str):
         if not raw_text:
             return
@@ -1231,6 +1287,9 @@ class ChatHistoryFeed(SmoothScrollArea):
         return "\n\n".join(self._entries)
 
     def clear(self):
+        self._pending_batch_items.clear()
+        self._batch_timer.stop()
+        self._cached_batch_user_name = None
         self.finish_active_stream()
         self._entries.clear()
         while self.feed_layout.count():

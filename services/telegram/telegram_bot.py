@@ -416,12 +416,20 @@ def _render_pulled_messages_to_ui(messages: list[dict]):
     ordered.sort(key=lambda item: (item[0], item[1]))
     if len(ordered) > 20:
         ordered = ordered[-20:]
+    formatted_lines = []
     for _, _, role, content in ordered:
         if role == "user":
             prefix = "" if content.startswith("[Telegram]") else "[Telegram] "
-            chat_feed.append(f"Вы: {prefix}{content}")
+            formatted_lines.append(f"Вы: {prefix}{content}")
         else:
-            chat_feed.append(f"Акира: {content}")
+            formatted_lines.append(f"Акира: {content}")
+    if not formatted_lines:
+        return
+    if hasattr(chat_feed, "append_batch"):
+        chat_feed.append_batch(formatted_lines)
+    else:
+        for line in formatted_lines:
+            chat_feed.append(line)
 
 
 def _get_existing_parser():

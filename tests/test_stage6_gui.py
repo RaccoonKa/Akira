@@ -1365,7 +1365,7 @@ class TestStage6GuiCrossplatform(unittest.TestCase):
                 self.app.processEvents()
                 self.assertIn("main_hide", seq_events)
                 self.assertIn("mini_show", seq_events)
-                self.assertLess(seq_events.index("main_hide"), seq_events.index("mini_show"))
+                self.assertLess(seq_events.index("mini_show"), seq_events.index("main_hide"))
                 self.assertFalse(seq_host._is_mode_animating)
                 self.assertEqual(seq_host.bg_pause_calls, [True, False])
                 self.assertEqual(save_calls[-1].get("is_mini_mode"), True)

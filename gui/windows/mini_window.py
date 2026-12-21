@@ -420,6 +420,7 @@ class MiniWindow(QWidget):
         super().__init__(None, Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setFixedSize(460, 56)
+        self.setWindowTitle("Акира")
         self.setObjectName("AkiraMiniWindow")
 
         self.current_theme = theme

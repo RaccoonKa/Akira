@@ -464,7 +464,7 @@ def _check_linux_qt_x11_prereqs():
 
 def main():
     if sys.platform == "win32":
-        myappid = 'svetozar.akira.voiceassistant.6.0.0'
+        myappid = 'svetozar.akira.voiceassistant.6.0.1'
         try:
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(myappid)
         except Exception as exc:

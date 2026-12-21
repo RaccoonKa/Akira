@@ -1019,8 +1019,13 @@ class MainWindow(QWidget):
             self.settings_panel.update_ide_bridge_status_ui()
 
     def _on_remote_portrait_synced(self):
-        if hasattr(self, "settings_panel") and hasattr(self.settings_panel, "refresh_portrait_ui"):
+        if not (hasattr(self, "settings_panel") and hasattr(self.settings_panel, "refresh_portrait_ui")):
+            return
+        if self._is_settings_open():
+            self._portrait_refresh_pending = False
             self.settings_panel.refresh_portrait_ui(reload_disk=False)
+        else:
+            self._portrait_refresh_pending = True
 
     def _start_telegram_delayed(self):
         if getattr(self, "_is_shutting_down", False):
@@ -1420,7 +1425,6 @@ class MainWindow(QWidget):
         self.update_title_icons()
 
         self._set_main_effects_paused(True)
-        gap_ms = 0 if is_offscreen_platform() else 45
 
         def _spawn_mini():
             self.mini_window.mini_mic.set_emotion(self.left_panel.target_emotion)
@@ -1448,14 +1452,11 @@ class MainWindow(QWidget):
             self._mini_transition_refs = [mini_anim]
 
         def _on_main_faded():
+            _spawn_mini()
             self.hide()
             self.move(cur_pos)
             self.setWindowOpacity(1.0)
             self._set_main_effects_paused(False)
-            if gap_ms > 0:
-                QTimer.singleShot(gap_ms, _spawn_mini)
-            else:
-                _spawn_mini()
 
         main_anim = self._get_mini_main_animator().animate_close(
             include_pos=False,
@@ -1488,7 +1489,6 @@ class MainWindow(QWidget):
 
         if hasattr(self.mini_window.mini_mic, "set_transition_paused"):
             self.mini_window.mini_mic.set_transition_paused(True)
-        gap_ms = 0 if is_offscreen_platform() else 45
 
         def _spawn_main():
             self._apply_collapsed_geometry()
@@ -1521,14 +1521,11 @@ class MainWindow(QWidget):
             self._mini_transition_refs = [main_anim]
 
         def _on_mini_hidden():
+            _spawn_main()
             self.mini_window.hide()
             self.mini_window.setWindowOpacity(1.0)
             if hasattr(self.mini_window.mini_mic, "set_transition_paused"):
                 self.mini_window.mini_mic.set_transition_paused(False)
-            if gap_ms > 0:
-                QTimer.singleShot(gap_ms, _spawn_main)
-            else:
-                _spawn_main()
 
         mini_anim = self._get_mini_focus_animator().animate_close(
             include_pos=False,
@@ -1874,6 +1871,8 @@ class MainWindow(QWidget):
         self.bg_frame.set_mic_widget(self.left_panel)
 
         self.mini_window = MiniWindow(theme=self.current_theme, font_family=self.font_family)
+        if not self.windowIcon().isNull():
+            self.mini_window.setWindowIcon(self.windowIcon())
         self.mini_window.input_field.setFont(QFont(self.chat_font_family, 12))
         self.mini_window.input_field.setTextMargins(
             0, max(2, self.mini_window.input_field.fontMetrics().descent()), 0, 0
@@ -3403,6 +3402,10 @@ class MainWindow(QWidget):
             self.settings_panel.hide()
             self.settings_panel.reset_border()
         else:
+            if getattr(self, "_portrait_refresh_pending", False):
+                self._portrait_refresh_pending = False
+                if hasattr(self.settings_panel, "refresh_portrait_ui"):
+                    self.settings_panel.refresh_portrait_ui(reload_disk=False)
             self.settings_panel.fade_in_border()
 
         if self._pending_action == "chat":

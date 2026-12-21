@@ -59,7 +59,7 @@ def get_app_version() -> str:
             return match.group(1).strip()
     except Exception:
         pass
-    return "6.0.0"
+    return "6.0.1"
 
 
 def step(title: str):

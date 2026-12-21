@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/RaccoonKa/Akira/releases"><img src="https://img.shields.io/badge/RELEASE-v6.0.0-facc15?style=for-the-badge&logo=github&logoColor=090b12&labelColor=181c29" alt="Release v6.0.0"/></a>
+  <a href="https://github.com/RaccoonKa/Akira/releases"><img src="https://img.shields.io/badge/RELEASE-v6.0.1-facc15?style=for-the-badge&logo=github&logoColor=090b12&labelColor=181c29" alt="Release v6.0.1"/></a>
   <img src="https://img.shields.io/badge/PYTHON-3.11%20%7C%203.12-fb923c?style=for-the-badge&logo=python&logoColor=white&labelColor=181c29" alt="Python"/>
   <img src="https://img.shields.io/badge/GUI-PyQt6%20Studio-facc15?style=for-the-badge&logo=qt&logoColor=white&labelColor=181c29" alt="PyQt6"/>
   <img src="https://img.shields.io/badge/ONNX-CUDA%20%2B%20DirectML-67e8f9?style=for-the-badge&logo=onnx&logoColor=white&labelColor=181c29" alt="ONNX Runtime"/>
@@ -52,7 +52,7 @@
         <li><b>Modern PyQt6 Workspace:</b> Smooth inertial scrolling in both main chat and Studio, unified jitter-free expansion, SQLite history drawer with auto ID compaction, and real-time title generation.</li>
         <li><b>Multi-File Attachments (Up to 10 Files):</b> Attach up to <b>10 files simultaneously</b> via paperclip or Drag &amp; Drop (code, PDF, DOCX, logs, images) in a chip strip, while compact chat supports quick 1-file analysis.</li>
         <li><b>AI Art &amp; 48 kHz Neural Music Studio:</b> Text-to-Image / multi-reference Image-to-Image (with digital ether shimmer &amp; scan-line reveal) plus stereo 48 kHz song synthesis with waveform seek bar and MP3 export.</li>
-        <li><b>Multi-LLM Core, Hyperfocus &amp; <code>ModelResolver</code>:</b> Fluid switching between <code>Hikari</code> (GigaChat), <code>Kasumi</code> (DeepSeek Flash), <code>Ginga</code> (DeepSeek Pro), and <code>Uchū</code> (Gemini Neon) via RouterAI — with lightweight <b>Hyperfocus Mode</b> for <code>ide_bridge</code> &amp; Studio <code>Uchū</code>, lazy VPS config + live <code>/v1/models</code> auto-healing, language guards, and prompt-leak protection.</li>
+        <li><b>Multi-LLM Core, Hyperfocus, Kaiho &amp; <code>ModelResolver</code>:</b> Fluid switching between <code>Hikari</code> (GigaChat), <code>Kasumi</code> (DeepSeek Flash), <code>Ginga</code> (DeepSeek Pro), <code>Uchū</code> (Gemini Neon), and Studio-only <code>Kaiho</code> (compact direct mode) via RouterAI — with lightweight <b>Hyperfocus Mode</b> for <code>ide_bridge</code> &amp; Studio <code>Uchū</code>, lazy VPS config + live <code>/v1/models</code> auto-healing, language guards, and prompt-leak protection.</li>
       </ul>
     </td>
   </tr>
@@ -92,7 +92,7 @@
         <li><b>Live Vision (Opt-In Privacy Toggle):</b> Multimodal scene/object/OCR understanding via webcam (<code>qwen3-vl</code>) with zero-cost idle ring buffer and strict opt-in privacy toggle in Settings.</li>
         <li><b>Owner Face ID &amp; Security Patrol:</b> Recognizes the owner via webcam with adaptive greetings, captures snapshots of unrecognized users, and sends an instant Telegram alert with a one-tap PC lock button.</li>
         <li><b>Touchless MediaPipe Gestures &amp; Whoosh Navigation:</b> Hand gestures for playback/lock/mute, eye-fatigue break reminders, and local voice window navigation (<i>"move to top-right corner"</i>, <i>"dodge"</i>, <i>"next monitor"</i>).</li>
-        <li><b>Telegram Remote Hub &amp; Offline Cloud Mode:</b> WebSocket bridge (no static IP needed) with QR pairing approval flow, hardware stats, download auto-shutdown watcher, file drop to <code>Downloads/AkiraFiles</code>, and <b>offline Cloud Chat</b> via RouterAI even when your PC is turned off.</li>
+        <li><b>Telegram Remote Hub &amp; Offline Cloud Mode:</b> WebSocket bridge (no static IP needed) with QR pairing approval flow, hardware stats, remote music launch (<code>play_music</code>), download auto-shutdown watcher, file drop to <code>Downloads/AkiraFiles</code>, and <b>offline Cloud Chat</b> via RouterAI even when your PC is turned off.</li>
       </ul>
     </td>
   </tr>
@@ -190,9 +190,9 @@
 <summary><b>🪟 Windows Installation (<code>.msi</code>)</b></summary>
 
 - **Recommended (1-click auto-assembler for split releases):**
-  1. Download `Install_Akira_v6.0.0_Windows.cmd` from [**GitHub Releases**](https://github.com/RaccoonKa/Akira/releases) and run it (it automatically downloads all `.msi.part*` files, verifies SHA-256 checksums, merges `Akira-Setup-v6.0.0.msi`, and launches the installer; if you already downloaded the `.part*` files into the same folder, it merges them offline).
+  1. Download `Install_Akira_v6.0.1_Windows.cmd` from [**GitHub Releases**](https://github.com/RaccoonKa/Akira/releases) and run it (it automatically downloads all `.msi.part*` files, verifies SHA-256 checksums, merges `Akira-Setup-v6.0.1.msi`, and launches the installer; if you already downloaded the `.part*` files into the same folder, it merges them offline).
 - **Manual / Single-file `.msi`:**
-  1. Download `Akira-Setup-v6.0.0.msi` (or all `.msi.part*` files into one folder and run `copy /b Akira-Setup-v6.0.0.msi.part* Akira-Setup-v6.0.0.msi` in `cmd`).
+  1. Download `Akira-Setup-v6.0.1.msi` (or all `.msi.part*` files into one folder and run `copy /b Akira-Setup-v6.0.1.msi.part* Akira-Setup-v6.0.1.msi` in `cmd`).
   2. Open the `.msi` file and follow the installer wizard.
 
 </details>
@@ -201,15 +201,15 @@
 <summary><b>🐧 Linux Mint / Ubuntu / Debian Installation (<code>.deb</code>)</b></summary>
 
 - **Recommended (1-click auto-assembler for split releases):**
-  1. Download `install_akira_v6.0.0_linux.sh` from [**GitHub Releases**](https://github.com/RaccoonKa/Akira/releases).
+  1. Download `install_akira_v6.0.1_linux.sh` from [**GitHub Releases**](https://github.com/RaccoonKa/Akira/releases).
   2. Run it in a terminal (auto-downloads all `.deb.part*` files or merges local ones, verifies SHA-256, and installs via `apt`):
      ```bash
-     chmod +x install_akira_v6.0.0_linux.sh && ./install_akira_v6.0.0_linux.sh
+     chmod +x install_akira_v6.0.1_linux.sh && ./install_akira_v6.0.1_linux.sh
      ```
 - **Manual merge:**
-  1. Download all `akira_6.0.0_amd64.deb.part*` files into the same folder, merge, and install:
+  1. Download all `akira_6.0.1_amd64.deb.part*` files into the same folder, merge, and install:
      ```bash
-     cat akira_6.0.0_amd64.deb.part* > akira_6.0.0_amd64.deb && sudo apt install -y ./akira_6.0.0_amd64.deb
+     cat akira_6.0.1_amd64.deb.part* > akira_6.0.1_amd64.deb && sudo apt install -y ./akira_6.0.1_amd64.deb
      ```
 - To uninstall later (your personal configs and chats in `~/.local/share/Akira` stay intact):
   ```bash
