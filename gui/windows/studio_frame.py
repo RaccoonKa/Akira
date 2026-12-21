@@ -21,7 +21,7 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtSvg import QSvgRenderer
 from core.logger import generate_trace_id, get_logger, get_trace_id, trace_context
-from core.utils.config import get_api_key, get_resource_path, load_config
+from core.utils.config import get_api_key, get_resource_path, load_config, sanitize_user_name
 
 logger = get_logger("studio_frame")
 from gui.styles import get_main_style
@@ -243,6 +243,21 @@ class SmoothScrollArea(QScrollArea):
         v_bar.sliderPressed.connect(self._on_slider_pressed)
         v_bar.sliderReleased.connect(self._on_slider_released)
         v_bar.valueChanged.connect(self._on_scrollbar_value_changed)
+
+    def _sync_content_max_width(self):
+        content = self.widget()
+        if content is not None and self.widgetResizable():
+            vp_w = self.viewport().width()
+            if vp_w > 0:
+                content.setMaximumWidth(vp_w)
+
+    def setWidget(self, widget):
+        super().setWidget(widget)
+        self._sync_content_max_width()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._sync_content_max_width()
 
     def is_near_bottom(self, threshold: int | None = None) -> bool:
         v_bar = self.verticalScrollBar()
@@ -1507,6 +1522,7 @@ class StudioUserMessage(QWidget):
         self.chat_font_family = chat_font_family or font_family
         self.current_theme = theme
         self.attached_files = parse_attached_files(attached_file)
+        self.setMinimumWidth(0)
 
         main_layout = QHBoxLayout(self)
         main_layout.setContentsMargins(0, 4, 0, 4)
@@ -1516,14 +1532,16 @@ class StudioUserMessage(QWidget):
         content_col.setContentsMargins(0, 0, 0, 0)
         content_col.setSpacing(4)
 
-        display_name = user_name.strip() if user_name else "друг"
+        display_name = sanitize_user_name(user_name, default="друг")
         if header_suffix:
             display_name = f"{display_name} · {header_suffix}"
         self.header = ShadowLabel(display_name, theme=self.current_theme)
         self.header.setObjectName("StudioUserHeader")
         self.header.setFont(QFont(self.font_family, 8))
+        self.header.setWordWrap(True)
         self.header.setAlignment(Qt.AlignmentFlag.AlignRight)
-        self.header.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.header.setMinimumWidth(0)
+        self.header.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         content_col.addWidget(self.header)
 
         self.body = ShadowLabel(text, theme=self.current_theme)
@@ -1531,7 +1549,8 @@ class StudioUserMessage(QWidget):
         self.body.setWordWrap(True)
         self.body.setFont(QFont(self.chat_font_family, 11))
         self.body.setAlignment(Qt.AlignmentFlag.AlignRight)
-        self.body.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.body.setMinimumWidth(0)
+        self.body.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         content_col.addWidget(self.body)
 
@@ -1624,6 +1643,7 @@ class StudioAkiraStream(QWidget):
         self.media_cards = []
         self._rendered_widgets = []
         self._on_stream_tick = on_stream_tick
+        self.setMinimumWidth(0)
 
         main_layout = QHBoxLayout(self)
         main_layout.setContentsMargins(0, 4, 0, 4)
@@ -1638,6 +1658,7 @@ class StudioAkiraStream(QWidget):
 
         self.header_lbl = ShadowLabel("Аки", theme=self.current_theme)
         self.header_lbl.setFont(QFont(self.font_family, 8))
+        self.header_lbl.setMinimumWidth(0)
         self.header_lbl.setStyleSheet(f"color: {emotion_color.name()}; letter-spacing: 1.2px;")
         self.content_col.addWidget(self.header_lbl)
 
@@ -1688,7 +1709,8 @@ class StudioAkiraStream(QWidget):
         lbl.setOpenExternalLinks(True)
         lbl.setText(markdown_to_rich_html(b_val, theme=self.current_theme))
         lbl.setWordWrap(True)
-        lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        lbl.setMinimumWidth(0)
+        lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         lbl.setFont(QFont(self.chat_font_family, 11))
         lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         return lbl
@@ -3402,11 +3424,21 @@ class StudioFrame(QFrame):
         self.scroll.setStyleSheet("background: transparent; border: none;")
 
         self.feed_widget = QWidget()
+        self.feed_widget.setMinimumWidth(0)
         self.feed_widget.setStyleSheet("background: transparent;")
-        self.feed_layout = QVBoxLayout(self.feed_widget)
+        self._feed_outer_layout = QVBoxLayout(self.feed_widget)
+        self._feed_outer_layout.setContentsMargins(0, 0, 0, 0)
+        self._feed_outer_layout.setSpacing(0)
+
+        self._messages_container = QWidget(self.feed_widget)
+        self._messages_container.setMinimumWidth(0)
+        self._messages_container.setStyleSheet("background: transparent;")
+        self.feed_layout = QVBoxLayout(self._messages_container)
         self.feed_layout.setContentsMargins(0, 4, 4, 8)
         self.feed_layout.setSpacing(12)
-        self.feed_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+
+        self._feed_outer_layout.addWidget(self._messages_container)
+        self._feed_outer_layout.addStretch(1)
 
         self.scroll.setWidget(self.feed_widget)
         layout.addWidget(self.scroll, 1)
@@ -3595,7 +3627,7 @@ class StudioFrame(QFrame):
     def _get_user_name(self) -> str:
         try:
             cfg = load_config()
-            return cfg.get("user_name", "СВЯТ")
+            return sanitize_user_name(cfg.get("user_name", "СВЯТ"), default="СВЯТ")
         except Exception as e:
             logger.debug("User name config lookup failed: %s", e)
             return "СВЯТ"

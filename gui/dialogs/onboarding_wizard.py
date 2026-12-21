@@ -24,8 +24,10 @@ from PyQt6.QtGui import (
 
 from core.logger import get_logger
 from core.utils.config import (
+    MAX_USER_NAME_LENGTH,
     save_config,
     load_config,
+    sanitize_user_name,
     get_user_data_path,
     get_resource_path,
     get_hub_base_url,
@@ -1150,7 +1152,9 @@ class OnboardingWizard(QDialog):
         self.name_input = QLineEdit()
         self.name_input.setObjectName("WizardInput")
         self.name_input.setFont(QFont(self.font_family, 10))
-        self.name_input.setText(self.config.get("user_name", "") if isinstance(self.config, dict) else "")
+        self.name_input.setMaxLength(MAX_USER_NAME_LENGTH)
+        raw_name = str(self.config.get("user_name", "") or "").strip() if isinstance(self.config, dict) else ""
+        self.name_input.setText(raw_name[:MAX_USER_NAME_LENGTH])
         self.name_input.setPlaceholderText("Например: Алекс...")
         self.name_input.setFixedSize(185, 32)
         row_name.addWidget(self.name_input)
@@ -1536,7 +1540,7 @@ class OnboardingWizard(QDialog):
             cfg["modules"] = {}
 
         cfg["theme"] = self.theme_combo.currentData()
-        cfg["user_name"] = self.name_input.text().strip() or "друг"
+        cfg["user_name"] = sanitize_user_name(self.name_input.text())
         cfg["user_gender"] = self.gender_combo.currentData()
 
         giga_key = self.giga_input.text().strip()

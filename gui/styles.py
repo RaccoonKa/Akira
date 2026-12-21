@@ -694,12 +694,12 @@ QWidget#TitleBtnsWidget {
     background-color: rgba(14, 12, 7, 0.55);
     border: 1px solid rgba(120, 115, 95, 0.25);
     border-radius: 9px;
-    padding: 1px 4px;
+    padding: 0px 4px;
 }
 QPushButton#TitleBtn {
     background-color: transparent;
     border: none;
-    padding: 3px;
+    padding: 0px;
     border-radius: 5px;
 }
 QPushButton#TitleBtn:hover {
@@ -708,7 +708,7 @@ QPushButton#TitleBtn:hover {
 QPushButton#ExitBtn {
     background-color: transparent;
     border: none;
-    padding: 3px;
+    padding: 0px;
     border-radius: 5px;
 }
 QPushButton#ExitBtn:hover {
@@ -1402,12 +1402,12 @@ QWidget#TitleBtnsWidget {
     background-color: rgba(255, 255, 255, 0.82);
     border: 1px solid rgba(15, 23, 42, 0.10);
     border-radius: 9px;
-    padding: 1px 4px;
+    padding: 0px 4px;
 }
 QPushButton#TitleBtn {
     background-color: transparent;
     border: none;
-    padding: 3px;
+    padding: 0px;
     border-radius: 5px;
 }
 QPushButton#TitleBtn:hover {
@@ -1416,7 +1416,7 @@ QPushButton#TitleBtn:hover {
 QPushButton#ExitBtn {
     background-color: transparent;
     border: none;
-    padding: 3px;
+    padding: 0px;
     border-radius: 5px;
 }
 QPushButton#ExitBtn:hover {

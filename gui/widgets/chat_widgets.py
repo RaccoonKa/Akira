@@ -43,7 +43,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 from core.logger import get_logger
-from core.utils.config import get_api_key, load_config, save_config
+from core.utils.config import get_api_key, load_config, sanitize_user_name, save_config
 from core.utils.text_cleaner import clean_chat_display_text
 from gui.ui_helpers import open_file_dialog
 from gui.windows.studio_frame import (
@@ -152,14 +152,14 @@ def render_svg_icon(svg_xml: str, color: str, size: int = 15) -> QIcon:
     cached = _SVG_ICON_CACHE.get(cache_key)
     if cached is not None:
         return cached
-    xml = svg_xml.replace("{color}", color)
+    xml = svg_xml.replace("{color}", color).replace('viewBox="0 0 24 24"', 'viewBox="-1.5 -1.5 27 27"')
     renderer = QSvgRenderer(QByteArray(xml.encode("utf-8")))
     scale = 2
     pixmap = QPixmap(size * scale, size * scale)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    renderer.render(painter)
+    renderer.render(painter, QRectF(0.0, 0.0, float(size * scale), float(size * scale)))
     painter.end()
     pixmap.setDevicePixelRatio(scale)
     icon = QIcon(pixmap)
@@ -176,7 +176,7 @@ class EmotionHoverButton(QPushButton):
         super().__init__(parent)
         self.main_window = main_window
         self.svg_xml = svg_xml
-        self.icon_size = 15
+        self.icon_size = 16
         self._is_denied_animating = False
         self.setFixedSize(28, 28)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1056,12 +1056,27 @@ class ChatHistoryFeed(SmoothScrollArea):
         self.viewport().setAutoFillBackground(False)
 
         self.feed_widget = QWidget()
+        self.feed_widget.setMinimumWidth(0)
         self.feed_widget.setStyleSheet("background: transparent;")
-        self.feed_layout = QVBoxLayout(self.feed_widget)
+        self._feed_outer_layout = QVBoxLayout(self.feed_widget)
+        self._feed_outer_layout.setContentsMargins(0, 0, 0, 0)
+        self._feed_outer_layout.setSpacing(0)
+
+        self._messages_container = QWidget(self.feed_widget)
+        self._messages_container.setMinimumWidth(0)
+        self._messages_container.setStyleSheet("background: transparent;")
+        self.feed_layout = QVBoxLayout(self._messages_container)
         self.feed_layout.setContentsMargins(2, 4, 6, 8)
         self.feed_layout.setSpacing(10)
-        self.feed_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+
+        self._feed_outer_layout.addWidget(self._messages_container)
+        self._feed_outer_layout.addStretch(1)
         self.setWidget(self.feed_widget)
+
+        self._scroll_bottom_timer = QTimer(self)
+        self._scroll_bottom_timer.setSingleShot(True)
+        self._scroll_bottom_timer.setInterval(35)
+        self._scroll_bottom_timer.timeout.connect(lambda: self.smooth_scroll_to_bottom(force=True))
 
         self._append_signal.connect(self._append_on_gui_thread)
         self.verticalScrollBar().rangeChanged.connect(self._on_range_changed)
@@ -1079,6 +1094,9 @@ class ChatHistoryFeed(SmoothScrollArea):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self.feed_layout.invalidate()
+        self._messages_container.updateGeometry()
+        self.feed_widget.updateGeometry()
         if self._entries:
             self._auto_stick_bottom = True
             self.user_scrolled_up = False
@@ -1087,8 +1105,7 @@ class ChatHistoryFeed(SmoothScrollArea):
     def _get_user_name(self) -> str:
         try:
             cfg = load_config()
-            name = str(cfg.get("user_name", "")).strip()
-            return name or "Вы"
+            return sanitize_user_name(cfg.get("user_name", ""), default="Вы")
         except Exception as e:
             logger.debug("Chat user_name lookup fallback: %s", e)
             return "Вы"
@@ -1131,7 +1148,7 @@ class ChatHistoryFeed(SmoothScrollArea):
     def _schedule_scroll_bottom(self):
         self._auto_stick_bottom = True
         self.user_scrolled_up = False
-        QTimer.singleShot(35, lambda: self.smooth_scroll_to_bottom(force=True))
+        self._scroll_bottom_timer.start()
 
     def add_user_message(self, text: str, attached_file: str = None, is_voice: bool = False):
         clean = (text or "").strip()
@@ -1147,7 +1164,7 @@ class ChatHistoryFeed(SmoothScrollArea):
             theme=self.current_theme,
             attached_file=attached_file,
             header_suffix="голос" if is_voice else "",
-            parent=self.feed_widget,
+            parent=self._messages_container,
         )
         self.feed_layout.addWidget(msg_w)
         self._entries.append(display_body)
@@ -1171,7 +1188,7 @@ class ChatHistoryFeed(SmoothScrollArea):
             animate=animate,
             on_stream_tick=self.smooth_scroll_to_bottom,
             max_media_width=300,
-            parent=self.feed_widget,
+            parent=self._messages_container,
         )
         self._active_stream = stream_w if animate else None
         self.feed_layout.addWidget(stream_w)
@@ -1295,6 +1312,7 @@ class ChatFrame(QFrame):
 
         self.content_opacity_effect = QGraphicsOpacityEffect(self.content_widget)
         self.content_opacity_effect.setOpacity(1.0)
+        self.content_opacity_effect.setEnabled(False)
         self.content_widget.setGraphicsEffect(self.content_opacity_effect)
 
         layout = QVBoxLayout(self.content_widget)
@@ -1383,8 +1401,10 @@ class ChatFrame(QFrame):
         self.refresh_model_selector()
 
     def set_content_opacity(self, opacity: float):
-        self.content_opacity_effect.setOpacity(max(0.0, min(1.0, opacity)))
-        self.content_widget.setVisible(opacity > 0.01)
+        clamped = max(0.0, min(1.0, float(opacity)))
+        self.content_opacity_effect.setOpacity(clamped)
+        self.content_opacity_effect.setEnabled(clamped < 0.999)
+        self.content_widget.setVisible(clamped > 0.01)
 
     def set_border_opacity(self, opacity: float):
         self.border_opacity = max(0.0, min(1.0, opacity))
@@ -2118,15 +2138,16 @@ class CollapsibleToolbarGroup(QWidget):
         self._collapsed = False
         self._buttons = []
         self._toggle_btn = None
-        self._toggle_w = 26
+        self._toggle_w = 28
         self._gap = 3
         self._extra_width = 0
         self._cur_w = 0
-        self.setFixedHeight(26)
+        self._bar_h = 28
+        self.setFixedHeight(self._bar_h)
         self._clip = QWidget(self)
-        self._clip.setFixedHeight(26)
+        self._clip.setFixedHeight(self._bar_h)
         self._inner = QWidget(self._clip)
-        self._inner.setFixedHeight(26)
+        self._inner.setFixedHeight(self._bar_h)
         self._layout = QHBoxLayout(self._inner)
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(3)
@@ -2140,7 +2161,7 @@ class CollapsibleToolbarGroup(QWidget):
         btn.setParent(self)
         self._toggle_btn = btn
         w = btn.sizeHint().width()
-        self._toggle_w = max(26, w if w > 0 else btn.width())
+        self._toggle_w = max(28, w if w > 0 else btn.width())
         self._recalc_geometry()
 
     def add_button(self, btn):
@@ -2156,7 +2177,7 @@ class CollapsibleToolbarGroup(QWidget):
             w = btn.sizeHint().width()
             if w <= 0:
                 w = btn.width()
-            total += max(26, w)
+            total += max(28, w)
             if idx > 0:
                 total += spacing
         self._extra_width = total
@@ -2185,13 +2206,13 @@ class CollapsibleToolbarGroup(QWidget):
         self._cur_w = cur_w
         right_edge = self._toggle_w + self._gap + self._extra_width
         clip_x = right_edge - cur_w
-        self._clip.setGeometry(clip_x, 0, cur_w, 26)
+        self._clip.setGeometry(clip_x, 0, cur_w, self._bar_h)
         self._clip.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, cur_w <= 0)
         if not self._clip.isVisible():
             self._clip.show()
         if self._toggle_btn is not None:
             arrow_x = clip_x - self._gap - self._toggle_w if cur_w > 0 else right_edge - self._toggle_w
-            self._toggle_btn.setGeometry(arrow_x, 0, self._toggle_w, 26)
+            self._toggle_btn.setGeometry(arrow_x, 0, self._toggle_w, self._bar_h)
 
     def _on_anim_step(self, val):
         self._apply_cur_width(int(round(float(val))))
@@ -2215,7 +2236,7 @@ class CollapsibleToolbarGroup(QWidget):
 class TitleBarFadeContainer(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedHeight(30)
+        self.setFixedHeight(34)
 
 
 class ThemeRevealOverlay(QWidget):

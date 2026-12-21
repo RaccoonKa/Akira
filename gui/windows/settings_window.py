@@ -22,7 +22,15 @@ from PyQt6.QtGui import (
 from PyQt6.QtSvg import QSvgRenderer
 from PyQt6.QtMultimedia import QSoundEffect
 from core.logger import get_logger
-from core.utils.config import get_api_key, load_config, save_config, get_user_data_path, get_resource_path
+from core.utils.config import (
+    MAX_USER_NAME_LENGTH,
+    get_api_key,
+    get_resource_path,
+    get_user_data_path,
+    load_config,
+    sanitize_user_name,
+    save_config,
+)
 
 logger = get_logger("settings_window")
 from core.utils.updater import CURRENT_VERSION, DownloaderThread, apply_update_and_restart
@@ -1881,6 +1889,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         self.name_input.setObjectName("SettingInput")
         self.name_input.setFont(QFont(self.font_family, 10))
         self.name_input.setPlaceholderText("Имя...")
+        self.name_input.setMaxLength(MAX_USER_NAME_LENGTH)
         self.name_input.setFixedWidth(84)
         cell_name_l.addWidget(self.name_input)
         row_user_top.addWidget(cell_name, 1)
@@ -3988,7 +3997,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
             self.theme_combo.setCurrentIndex(idx_th)
         self.current_theme = theme_val
 
-        self.name_input.setText(cfg.get("user_name", "друг"))
+        self.name_input.setText(sanitize_user_name(cfg.get("user_name", "друг")))
 
         vol_val = int(cfg.get("voice_volume", 100))
         self.voice_slider.setValue(vol_val)
@@ -4113,8 +4122,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         if "modules" not in config_data or not isinstance(config_data["modules"], dict):
             config_data["modules"] = {}
 
-        name_val = self.name_input.text().strip()
-        config_data["user_name"] = name_val if name_val else "друг"
+        config_data["user_name"] = sanitize_user_name(self.name_input.text())
 
         config_data["user_gender"] = self.gender_combo.currentData()
 

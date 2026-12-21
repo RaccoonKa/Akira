@@ -168,6 +168,16 @@ def is_creator_key_valid() -> bool:
                 logger.debug("Creator key read failed (%s): %s", p, e)
     return False
 
+MAX_USER_NAME_LENGTH = 12
+
+
+def sanitize_user_name(name: str, default: str = "друг") -> str:
+    cleaned = str(name or "").strip()
+    if not cleaned:
+        return default
+    return cleaned[:MAX_USER_NAME_LENGTH].strip() or default
+
+
 DEFAULT_CONFIG = {
     "is_developer": False,
     "user_name": "друг",

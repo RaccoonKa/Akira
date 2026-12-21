@@ -1532,6 +1532,144 @@ class TestStage6GuiCrossplatform(unittest.TestCase):
             combo.hidePopup()
             host.close()
 
+    def test_21_top_bar_icons_unclipped_and_viewbox_padded(self):
+        from PyQt6.QtWidgets import QHBoxLayout
+        from gui.widgets.chat_widgets import (
+            CollapsibleToolbarGroup,
+            EmotionHoverButton,
+            SVG_CHAT,
+            SVG_POWER,
+            SVG_SETTINGS,
+            SVG_VOLUME,
+            TitleBarFadeContainer,
+            render_svg_icon,
+        )
+
+        tb = TitleBarFadeContainer()
+        tb.setObjectName("TitleBtnsWidget")
+        lay = QHBoxLayout(tb)
+        lay.setContentsMargins(4, 2, 4, 2)
+        lay.setSpacing(3)
+        grp = CollapsibleToolbarGroup(tb)
+        btn_vol = EmotionHoverButton(SVG_VOLUME)
+        grp.add_button(btn_vol)
+        btn_set = EmotionHoverButton(SVG_SETTINGS)
+        btn_pow = EmotionHoverButton(SVG_POWER)
+        lay.addWidget(grp)
+        lay.addWidget(btn_set)
+        lay.addWidget(btn_pow)
+        tb.show()
+        self.app.processEvents()
+        try:
+            self.assertGreaterEqual(tb.height(), 34)
+            self.assertEqual(grp.height(), 28)
+            self.assertLess(btn_vol.geometry().bottom(), grp.height())
+            self.assertLess(btn_set.geometry().bottom(), tb.height() - 1)
+            self.assertLess(btn_pow.geometry().bottom(), tb.height() - 1)
+
+            for svg in (SVG_SETTINGS, SVG_POWER, SVG_CHAT, SVG_VOLUME):
+                img = render_svg_icon(svg, "#ded7c4", 16).pixmap(16, 16).toImage()
+                clipped = sum(
+                    1
+                    for i in range(img.width())
+                    if img.pixelColor(i, 0).alpha() > 200
+                    or img.pixelColor(i, img.height() - 1).alpha() > 200
+                    or img.pixelColor(0, i).alpha() > 200
+                    or img.pixelColor(img.width() - 1, i).alpha() > 200
+                )
+                self.assertEqual(clipped, 0)
+        finally:
+            tb.close()
+
+    def test_22_nickname_limit_and_studio_message_alignment(self):
+        from PyQt6.QtGui import QColor
+        from PyQt6.QtWidgets import QVBoxLayout, QWidget
+        from core.utils.config import MAX_USER_NAME_LENGTH, sanitize_user_name
+        from gui.dialogs.onboarding_wizard import OnboardingWizard
+        from gui.windows.settings_window import SettingsFrame
+        from gui.windows.studio_frame import SmoothScrollArea, StudioAkiraStream, StudioUserMessage
+
+        self.assertEqual(MAX_USER_NAME_LENGTH, 12)
+        self.assertEqual(sanitize_user_name("ОченьДлинноеИмяПользователя"), "ОченьДлинное")
+        self.assertEqual(sanitize_user_name("   "), "друг")
+
+        sf = SettingsFrame()
+        wiz = OnboardingWizard(config={"user_name": "ОченьДлинноеИмяПользователя"})
+        sc = SmoothScrollArea()
+        try:
+            self.assertEqual(sf.name_input.maxLength(), 12)
+            self.assertEqual(wiz.name_input.maxLength(), 12)
+            self.assertLessEqual(len(wiz.name_input.text()), 12)
+
+            sc.setWidgetResizable(True)
+            fw = QWidget()
+            fw.setMinimumWidth(0)
+            outer = QVBoxLayout(fw)
+            outer.setContentsMargins(0, 0, 0, 0)
+            outer.setSpacing(0)
+            mc = QWidget(fw)
+            mc.setMinimumWidth(0)
+            fl = QVBoxLayout(mc)
+            fl.setContentsMargins(0, 4, 4, 8)
+            fl.setSpacing(12)
+            outer.addWidget(mc)
+            outer.addStretch(1)
+            sc.setWidget(fw)
+            sc.resize(420, 400)
+
+            um = StudioUserMessage(
+                "Сообщение со ссылкой https://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                user_name="ОченьДлинноеИмяПользователя",
+                font_family="Arial",
+                parent=mc,
+            )
+            am = StudioAkiraStream("Ответ Акиры", QColor("#ffd54f"), font_family="Arial", parent=mc)
+            fl.addWidget(um)
+            fl.addWidget(am)
+            sc.show()
+            self.app.processEvents()
+            self.app.processEvents()
+
+            self.assertEqual(um.header.text(), "ОченьДлинное")
+            self.assertLessEqual(fw.width(), sc.viewport().width())
+            self.assertEqual(um.geometry().left(), am.geometry().left())
+            self.assertEqual(um.geometry().right(), am.geometry().right())
+        finally:
+            sf.close()
+            wiz.close()
+            sc.close()
+
+    def test_23_chat_history_feed_no_empty_void_after_many_cloud_messages(self):
+        from PyQt6.QtWidgets import QVBoxLayout, QWidget
+        from gui.widgets.chat_widgets import ChatFrame
+
+        win = QWidget()
+        win.resize(376, 560)
+        lay = QVBoxLayout(win)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(QWidget(), 1)
+        cf = ChatFrame()
+        cf.setFixedHeight(280)
+        lay.addWidget(cf)
+        win.show()
+        self.app.processEvents()
+        try:
+            for idx in range(140):
+                cf.chat_history.append(
+                    f"Акира: Ответ {idx} " + "текст сообщения для заполнения высоты " * 6
+                )
+            self.app.processEvents()
+            self.app.processEvents()
+
+            fw = cf.chat_history.feed_widget
+            first_w = cf.chat_history.feed_layout.itemAt(0).widget()
+            last_w = cf.chat_history.feed_layout.itemAt(cf.chat_history.feed_layout.count() - 1).widget()
+            self.assertEqual(cf.chat_history.feed_layout.count(), 140)
+            self.assertGreaterEqual(first_w.height(), 100)
+            self.assertLessEqual(fw.height() - last_w.geometry().bottom(), 20)
+        finally:
+            win.close()
+
 
 if __name__ == "__main__":
     unittest.main()
