@@ -27,6 +27,7 @@ DEFAULT_SLOT_MODELS = {
     "kasumi": "deepseek/deepseek-v4.1-flash",
     "ginga": "deepseek/deepseek-v4-pro-0813",
     "uchuu": "google/gemini-4-neon",
+    "kaiho": "cognitivecomputations/dolphin-mistral-24b-venice-edition",
     "vision": "qwen/qwen3-vl-30b-a3b-instruct",
     "background": "deepseek/deepseek-v4.1-flash-1214",
 }
@@ -46,6 +47,7 @@ SLOT_RECOVERY_KEYWORDS = {
     "kasumi": ["deepseek", "flash"],
     "ginga": ["pro", "deepseek", "neon"],
     "uchuu": ["neon", "gemini", "pro", "carbon"],
+    "kaiho": ["dolphin-mistral-24b", "dolphin", "venice", "mistral"],
     "vision": ["qwen3-vl", "qwen2.5-vl", "qwen", "vl"],
     "background": ["deepseek-v4.1-flash", "deepseek-v4-flash", "deepseek-chat", "deepseek", "flash"],
 }

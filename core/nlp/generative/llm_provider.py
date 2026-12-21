@@ -216,6 +216,7 @@ class LLMProvider:
         "astra": "uchuu",
         "gpt": "uchuu",
         "uchuu": "uchuu",
+        "kaiho": "kaiho",
     }
 
     ALL_STUDIO_SLOTS = [
@@ -223,6 +224,7 @@ class LLMProvider:
         ("Kasumi", "kasumi"),
         ("Ginga", "ginga"),
         ("Uchū", "uchuu"),
+        ("Kaiho", "kaiho"),
     ]
 
     MAX_COMPACT_HISTORY_MESSAGES = 60
@@ -528,8 +530,15 @@ class LLMProvider:
         )
 
     def _get_static_system_prompt(self, source: str = "compact", slot: str | None = None) -> str:
-        from services.persona_provider import build_hyperfocus_system_prompt, is_hyperfocus_mode
+        from services.persona_provider import (
+            build_hyperfocus_system_prompt,
+            build_kaiho_system_prompt,
+            is_hyperfocus_mode,
+            is_kaiho_mode,
+        )
         eff_slot = slot if slot is not None else getattr(self, "active_model", "")
+        if is_kaiho_mode(source=source, slot=eff_slot):
+            return build_kaiho_system_prompt()
         if is_hyperfocus_mode(source=source, slot=eff_slot):
             return build_hyperfocus_system_prompt(
                 cfg=load_config(),
@@ -545,8 +554,10 @@ class LLMProvider:
         source: str = "compact",
         slot: str | None = None,
     ) -> str:
-        from services.persona_provider import is_hyperfocus_mode
+        from services.persona_provider import is_hyperfocus_mode, is_kaiho_mode
         eff_slot = slot if slot is not None else getattr(self, "active_model", "")
+        if is_kaiho_mode(source=source, slot=eff_slot):
+            return ""
         if is_hyperfocus_mode(source=source, slot=eff_slot):
             if str(source or "").strip().lower() == "ide_bridge":
                 return ""
@@ -1535,6 +1546,8 @@ class LLMProvider:
             return warm_reply
 
         effective_slot = self._resolve_effective_model(self.active_model)
+        if effective_slot == "kaiho" and str(source or "").strip().lower() != "studio":
+            effective_slot = "kasumi"
         usage_source = self._resolve_usage_source(source=source, is_voice=is_voice)
 
         if effective_slot != "hikari":
@@ -1643,6 +1656,8 @@ class LLMProvider:
             return random.choice(self.WARM_PROMPT_LEAK_REPLIES)
 
         effective_slot = self._resolve_effective_model(self.active_model)
+        if effective_slot == "kaiho" and str(source or "").strip().lower() != "studio":
+            effective_slot = "kasumi"
         usage_source = self._resolve_usage_source(source=source, is_voice=is_voice)
 
         if effective_slot != "hikari":

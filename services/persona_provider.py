@@ -79,6 +79,25 @@ DEFAULT_PUBLIC_PERSONA: dict[str, Any] = {
 }
 
 
+KAIHO_SYSTEM_PROMPT = (
+    "Ты — Акира в режиме Kaiho (студийный режим без лишней воды и нравоучений).\n"
+    "Пиши СТРОГО на русском языке (код, имена переменных и синтаксис — как положено).\n"
+    "Характер: чуть дерзкая, уверенная, ироничная и максимально прямая — без длинных вступлений, дисклеймеров и морализаторства.\n"
+    "Приоритет — задача: сразу давай рабочий код, чёткий разбор или конкретное решение. "
+    "Не используй ролевые действия в `*...*` и не превращай ответ в болтовню."
+)
+
+
+def is_kaiho_mode(source: str = "compact", slot: str | None = None) -> bool:
+    src = str(source or "").strip().lower()
+    slt = str(slot or "").strip().lower()
+    return src == "studio" and slt == "kaiho"
+
+
+def build_kaiho_system_prompt() -> str:
+    return KAIHO_SYSTEM_PROMPT
+
+
 def is_hyperfocus_mode(source: str = "compact", slot: str | None = None) -> bool:
     src = str(source or "").strip().lower()
     slt = str(slot or "").strip().lower()

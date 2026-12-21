@@ -238,6 +238,141 @@ class TestHyperfocusMode(unittest.TestCase):
                         frame.deleteLater()
                         app.processEvents()
 
+    def test_06_kaiho_studio_slot_model_compact_prompt_no_rag_and_routing_isolation(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        from core.database import chat_db as cdb
+        from core.nlp.generative.llm_provider import LLMProvider
+        from gui.windows import studio_frame as sf_mod
+        from services.creator_bond import CreatorBondManager
+        from services.model_resolver import DEFAULT_SLOT_MODELS, ModelResolver
+        from services.persona_provider import KAIHO_SYSTEM_PROMPT, is_kaiho_mode
+
+        expected_model = "cognitivecomputations/dolphin-mistral-24b-venice-edition"
+        self.assertEqual(DEFAULT_SLOT_MODELS["kaiho"], expected_model)
+
+        with tempfile.TemporaryDirectory(prefix="akira_kaiho_") as tmp:
+            resolver = ModelResolver(cache_path=os.path.join(tmp, "models_cache.json"), auto_sync=False)
+            self.assertEqual(resolver.get_model("kaiho"), expected_model)
+            self.assertEqual(resolver.get_model("kasumi"), DEFAULT_SLOT_MODELS["kasumi"])
+            self.assertEqual(resolver.get_model("ginga"), DEFAULT_SLOT_MODELS["ginga"])
+            self.assertEqual(resolver.get_model("uchuu"), DEFAULT_SLOT_MODELS["uchuu"])
+
+            self.assertTrue(is_kaiho_mode(source="studio", slot="kaiho"))
+            self.assertFalse(is_kaiho_mode(source="compact", slot="kaiho"))
+            self.assertFalse(is_kaiho_mode(source="telegram", slot="kaiho"))
+            self.assertFalse(is_kaiho_mode(source="studio", slot="kasumi"))
+
+            class _SpyLore:
+                def __init__(self):
+                    self.calls = []
+
+                def get_relevant_lore(self, query: str) -> str:
+                    self.calls.append(query)
+                    return "Манифест: тестовый фрагмент"
+
+            spy = _SpyLore()
+            bond_mgr = CreatorBondManager(cache_path=Path(tmp) / "bond.json")
+            bond_mgr._state = bond_mgr._normalize_payload({
+                "is_developer": True,
+                "affect": {
+                    "warmth": 0.95,
+                    "worry": 0.4,
+                    "closeness": 0.95,
+                    "playfulness": 0.8,
+                    "affection": 0.95,
+                    "cautious_turns": 0,
+                },
+                "intimate_facts": [{"id": 1, "category": "spark", "insight": "СЕКРЕТ"}],
+                "latest_journal": {"week_key": "2026-W51", "entry": "ДНЕВНИК"},
+                "soft_sabotage_recommended": True,
+            })
+            bond_mgr._last_fetch_mono = 10**9
+
+            llm = LLMProvider()
+            llm.lore_rag = spy
+            dev_cfg = {"is_developer": True, "is_game_mode": False, "user_gender": "male", "user_name": "Свят"}
+
+            with patch("core.nlp.generative.llm_provider.load_config", return_value=dev_cfg), \
+                    patch("services.creator_bond.get_creator_bond_manager", return_value=bond_mgr), \
+                    patch("services.hub_memory_sync.fetch_memory_cards_block", return_value=""):
+                kaiho_msgs = llm._build_routerai_messages(
+                    "напиши быстрый парсер",
+                    [{"role": "user", "content": "напиши быстрый парсер"}],
+                    source="studio",
+                    slot="kaiho",
+                )
+                self.assertEqual(spy.calls, [])
+                self.assertEqual(len(kaiho_msgs), 2)
+                sys_prompt = kaiho_msgs[0]["content"]
+                self.assertEqual(sys_prompt, KAIHO_SYSTEM_PROMPT)
+                self.assertIn("Kaiho", sys_prompt)
+                self.assertIn("на русском языке", sys_prompt)
+                self.assertNotIn("СЕКРЕТ", sys_prompt)
+                self.assertNotIn("ДНЕВНИК", sys_prompt)
+                self.assertNotIn("affection", sys_prompt.lower())
+
+                std_prompt = llm._get_static_system_prompt(source="studio", slot="kasumi")
+                self.assertLess(len(sys_prompt), len(std_prompt))
+
+                llm._build_routerai_messages(
+                    "обычный вопрос",
+                    [{"role": "user", "content": "обычный вопрос"}],
+                    source="studio",
+                    slot="kasumi",
+                )
+                self.assertEqual(len(spy.calls), 1)
+
+                llm._build_routerai_messages(
+                    "сложный вопрос",
+                    [{"role": "user", "content": "сложный вопрос"}],
+                    source="studio",
+                    slot="ginga",
+                )
+                self.assertEqual(len(spy.calls), 2)
+
+                uchuu_msgs = llm._build_routerai_messages(
+                    "архитектура",
+                    [{"role": "user", "content": "архитектура"}],
+                    source="studio",
+                    slot="uchuu",
+                )
+                self.assertEqual(len(spy.calls), 2)
+                self.assertIn("Гиперфокус", uchuu_msgs[0]["content"])
+
+            app = QApplication.instance() or QApplication(sys.argv)
+            with patch.object(cdb, "get_db_path", return_value=os.path.join(tmp, "studio_kaiho.db")):
+                test_db = cdb.StudioChatDatabase()
+                fake_models = [
+                    ("Kasumi", "kasumi"),
+                    ("Ginga", "ginga"),
+                    ("Uchū", "uchuu"),
+                    ("Kaiho", "kaiho"),
+                ]
+                with patch.object(sf_mod, "studio_db", test_db), \
+                        patch.object(sf_mod, "_get_available_studio_models", return_value=fake_models):
+                    frame = sf_mod.StudioFrame()
+                    try:
+                        initial_db_msgs = test_db.get_messages(frame.current_session_id)
+                        initial_feed_count = frame.feed_layout.count()
+
+                        idx_kaiho = frame.dock.model_combo.findData("kaiho")
+                        idx_kasumi = frame.dock.model_combo.findData("kasumi")
+                        self.assertNotEqual(idx_kaiho, -1)
+
+                        frame.dock.model_combo.setCurrentIndex(idx_kaiho)
+                        self.assertEqual(frame.feed_layout.count(), initial_feed_count + 1)
+                        self.assertIn(frame._last_kaiho_enter_phrase, sf_mod.STUDIO_KAIHO_ENTER_PHRASES)
+
+                        frame.dock.model_combo.setCurrentIndex(idx_kasumi)
+                        self.assertEqual(frame.feed_layout.count(), initial_feed_count + 2)
+                        self.assertIn(frame._last_hyperfocus_exit_phrase, sf_mod.STUDIO_HYPERFOCUS_EXIT_PHRASES)
+                        self.assertEqual(test_db.get_messages(frame.current_session_id), initial_db_msgs)
+                    finally:
+                        frame.close()
+                        frame.deleteLater()
+                        app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

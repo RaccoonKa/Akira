@@ -120,6 +120,7 @@ ALL_STUDIO_MODELS = [
     ("Kasumi", "kasumi"),
     ("Ginga", "ginga"),
     ("Uchū", "uchuu"),
+    ("Kaiho", "kaiho"),
 ]
 
 STUDIO_PLACEHOLDERS = [
@@ -175,6 +176,12 @@ STUDIO_HYPERFOCUS_ENTER_PHRASES = [
 STUDIO_HYPERFOCUS_EXIT_PHRASES = [
     "Выхожу из гиперфокуса — возвращаю обычный режим общения. Если нужно что-то ещё разобрать, я на связи.",
     "Гиперфокус снят, возвращаюсь в привычный тёплый ритм. Чем займёмся дальше?",
+]
+
+STUDIO_KAIHO_ENTER_PHRASES = [
+    "Снимаю предохранители и убираю лирику в сторону. Режим Kaiho активен — кидай задачу, разберём без лишних реверансов.",
+    "Переключаюсь в Kaiho. Никакого шума и воды, только прямой расчёт и код. Что пилим?",
+    "Kaiho на связи. Без морализаторства и пустой болтовни — показывай, что нужно сделать.",
 ]
 
 
@@ -2865,6 +2872,7 @@ class HistorySessionCard(QFrame):
         "kasumi": "Kasumi",
         "ginga": "Ginga",
         "uchuu": "Uchū",
+        "kaiho": "Kaiho",
     }
 
     def __init__(self, session_data: dict, font_family: str, is_active: bool = False, theme: str = "dark", parent=None):
@@ -3463,6 +3471,7 @@ class StudioFrame(QFrame):
         self._last_selected_slot = self.dock.model_combo.currentData()
         self._last_hyperfocus_enter_phrase = ""
         self._last_hyperfocus_exit_phrase = ""
+        self._last_kaiho_enter_phrase = ""
         self.dock.model_combo.currentIndexChanged.connect(self._on_studio_model_changed)
         layout.addWidget(self.dock)
 
@@ -3588,7 +3597,12 @@ class StudioFrame(QFrame):
             phrase = random.choice(pool) if pool else STUDIO_HYPERFOCUS_ENTER_PHRASES[0]
             self._last_hyperfocus_enter_phrase = phrase
             self._append_local_akira_notice(phrase)
-        elif prev_slot == "uchuu" and new_slot in ("kasumi", "ginga"):
+        elif new_slot == "kaiho" and prev_slot != "kaiho":
+            pool = [p for p in STUDIO_KAIHO_ENTER_PHRASES if p != self._last_kaiho_enter_phrase]
+            phrase = random.choice(pool) if pool else STUDIO_KAIHO_ENTER_PHRASES[0]
+            self._last_kaiho_enter_phrase = phrase
+            self._append_local_akira_notice(phrase)
+        elif prev_slot in ("uchuu", "kaiho") and new_slot in ("kasumi", "ginga"):
             pool = [p for p in STUDIO_HYPERFOCUS_EXIT_PHRASES if p != self._last_hyperfocus_exit_phrase]
             phrase = random.choice(pool) if pool else STUDIO_HYPERFOCUS_EXIT_PHRASES[0]
             self._last_hyperfocus_exit_phrase = phrase
