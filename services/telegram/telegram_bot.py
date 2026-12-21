@@ -414,6 +414,8 @@ def _render_pulled_messages_to_ui(messages: list[dict]):
             mid = 0
         ordered.append((created_at, mid, role, content))
     ordered.sort(key=lambda item: (item[0], item[1]))
+    if len(ordered) > 20:
+        ordered = ordered[-20:]
     for _, _, role, content in ordered:
         if role == "user":
             prefix = "" if content.startswith("[Telegram]") else "[Telegram] "

@@ -39,9 +39,13 @@ OPEN_LOOP_REMIND_COOLDOWN_SECONDS = 6 * 3600.0
 MAX_CHRONICLE_DAYS = 21
 MAX_CHRONICLE_ENTRIES_PER_DAY = 6
 
-BACKGROUND_PRIMARY_MODEL = "google/gemini-2.5-flash-lite"
-BACKGROUND_FALLBACK_MODEL = "openai/gpt-5.4-mini"
-BACKGROUND_EXTRACTION_MAX_TOKENS = 900
+BACKGROUND_PRIMARY_MODEL = "deepseek/deepseek-v4.1-flash-1214"
+BACKGROUND_FALLBACK_MODELS = (
+    "deepseek/deepseek-v4-flash-0731",
+    "deepseek/deepseek-chat",
+)
+BACKGROUND_FALLBACK_MODEL = BACKGROUND_FALLBACK_MODELS[0]
+BACKGROUND_EXTRACTION_MAX_TOKENS = 2600
 DEFAULT_QUEUE_CONCURRENCY = 1
 DEFAULT_QUEUE_ITEM_DELAY_SEC = 0.2
 MAX_EXTRACTION_ATTEMPTS = 2
@@ -1272,20 +1276,36 @@ class MemoryManager:
         used_model = ""
         response = None
         fallback_used = False
+        tried_models: set[str] = set()
 
         try:
             response, used_model = resolver.execute_sync_with_recovery("background", "", _invoke)
+            if used_model:
+                tried_models.add(used_model)
         except Exception as exc:
             if self._is_auth_or_billing_error(exc):
                 raise
-            logger.warning(
-                "Memory background primary model failed (%s), falling back to %s",
-                sanitize_log_text(exc),
-                BACKGROUND_FALLBACK_MODEL,
-            )
-            response = self._create_background_completion(client, BACKGROUND_FALLBACK_MODEL, messages)
-            used_model = BACKGROUND_FALLBACK_MODEL
-            fallback_used = True
+            last_fb_exc: Exception = exc
+            for fb_model in BACKGROUND_FALLBACK_MODELS:
+                if fb_model in tried_models:
+                    continue
+                tried_models.add(fb_model)
+                logger.warning(
+                    "Memory background model failed (%s), falling back to %s",
+                    sanitize_log_text(last_fb_exc),
+                    fb_model,
+                )
+                try:
+                    response = self._create_background_completion(client, fb_model, messages)
+                    used_model = fb_model
+                    fallback_used = True
+                    break
+                except Exception as fb_exc:
+                    if self._is_auth_or_billing_error(fb_exc):
+                        raise
+                    last_fb_exc = fb_exc
+            if response is None:
+                raise last_fb_exc
 
         def _record_and_inspect(resp_obj, model_id: str) -> tuple[str, str, bool]:
             try:
@@ -1310,23 +1330,33 @@ class MemoryManager:
         content_text, reasoning_text, was_truncated = _record_and_inspect(response, used_model)
         parsed = _extract_json_object(content_text)
 
-        if parsed is None and not fallback_used and used_model != BACKGROUND_FALLBACK_MODEL:
-            if was_truncated or not content_text:
+        if parsed is None and not fallback_used and (was_truncated or not content_text):
+            for fb_model in BACKGROUND_FALLBACK_MODELS:
+                if fb_model in tried_models:
+                    continue
+                tried_models.add(fb_model)
                 logger.warning(
-                    "Memory extraction retrying once with %s after empty/truncated response from %s",
-                    BACKGROUND_FALLBACK_MODEL,
+                    "Memory extraction retrying with %s after empty/truncated response from %s",
+                    fb_model,
                     used_model,
                 )
                 try:
-                    fb_resp = self._create_background_completion(client, BACKGROUND_FALLBACK_MODEL, messages)
-                    fb_c, fb_r, fb_trunc = _record_and_inspect(fb_resp, BACKGROUND_FALLBACK_MODEL)
+                    fb_resp = self._create_background_completion(client, fb_model, messages)
+                    fb_c, fb_r, fb_trunc = _record_and_inspect(fb_resp, fb_model)
                     fb_parsed = _extract_json_object(fb_c)
                     if fb_parsed is not None or fb_c:
                         return fb_c or fb_r, True
-                    return fb_c or fb_r, not fb_trunc
+                    if not fb_trunc:
+                        return fb_c or fb_r, True
                 except Exception as fb_exc:
-                    logger.warning("Memory extraction fallback model %s failed: %s", BACKGROUND_FALLBACK_MODEL, sanitize_log_text(fb_exc))
-                    return "", False
+                    if self._is_auth_or_billing_error(fb_exc):
+                        raise
+                    logger.warning(
+                        "Memory extraction fallback model %s failed: %s",
+                        fb_model,
+                        sanitize_log_text(fb_exc),
+                    )
+            return "", False
 
         candidate = content_text if content_text else reasoning_text
         if was_truncated and not content_text and _extract_json_object(candidate) is None:

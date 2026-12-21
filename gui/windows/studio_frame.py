@@ -520,7 +520,7 @@ class StudioTitleWorker(QThread):
                                     "model": model_id,
                                     "messages": [{"role": "user", "content": prompt}],
                                     "temperature": 0.3,
-                                    "max_tokens": 60,
+                                    "max_tokens": 2500,
                                     "extra_body": {"reasoning": {"enabled": False}},
                                 }
                                 try:

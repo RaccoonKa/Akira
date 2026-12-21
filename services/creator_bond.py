@@ -27,11 +27,17 @@ LATE_NIGHT_WORK_COOLDOWN_SEC = 2700.0
 EYE_FATIGUE_ACTIVE_WINDOW_SEC = 1800.0
 JOURNAL_MENTION_COOLDOWN_SEC = 5 * 86400.0
 
+CREATOR_AFFECTION_DAILY_CAP = 0.030
+FRIENDLY_AFFECTION_DAILY_CAP = 0.025
+
 CREATOR_AFFECT_DEFAULTS: dict[str, Any] = {
     "warmth": 0.80,
     "worry": 0.12,
     "closeness": 0.82,
     "playfulness": 0.72,
+    "affection": 0.90,
+    "affection_daily_gain": 0.0,
+    "affection_gain_date": "",
     "cautious_turns": 0,
     "last_reason": "",
 }
@@ -41,6 +47,7 @@ CREATOR_AFFECT_BOUNDS: dict[str, tuple[float, float]] = {
     "worry": (0.00, 1.00),
     "closeness": (0.40, 1.00),
     "playfulness": (0.10, 1.00),
+    "affection": (0.00, 1.00),
 }
 
 CREATOR_MAX_CAUTIOUS = 5
@@ -50,6 +57,9 @@ FRIENDLY_AFFECT_DEFAULTS: dict[str, Any] = {
     "worry": 0.08,
     "closeness": 0.42,
     "playfulness": 0.60,
+    "affection": 0.00,
+    "affection_daily_gain": 0.0,
+    "affection_gain_date": "",
     "cautious_turns": 0,
     "last_reason": "",
 }
@@ -59,6 +69,7 @@ FRIENDLY_AFFECT_BOUNDS: dict[str, tuple[float, float]] = {
     "worry": (0.00, 0.50),
     "closeness": (0.20, 0.60),
     "playfulness": (0.15, 0.75),
+    "affection": (0.00, 0.40),
 }
 
 FRIENDLY_MAX_CAUTIOUS = 2
@@ -66,10 +77,12 @@ FRIENDLY_MAX_CAUTIOUS = 2
 DEFAULT_AFFECT_STATE: dict[str, Any] = {
     "is_developer": True,
     "affect": dict(CREATOR_AFFECT_DEFAULTS),
+    "affection_stage": "Родная душа",
     "intimate_facts": [],
     "has_private_journal": False,
     "soft_sabotage_recommended": False,
     "last_journal_mention_at": 0.0,
+    "updated_at": 0.0,
 }
 
 JOURNAL_MENTION_RE = re.compile(
@@ -83,24 +96,167 @@ FATIGUE_TEXT_RE = re.compile(
     re.IGNORECASE,
 )
 
+_STRESS_TEXT_RE = re.compile(
+    r"(устал\w*|выдох\w*|нет\s+сил|глаза\s+(болят|устали|слипаются)|"
+    r"хочу\s+спать|выгорел\w*|выгоран\w*|не\s+выспал\w*|голова\s+болит|переутомил\w*|"
+    r"стресс\w*|грустн\w*|тяжело|тревож\w*|одинок\w*|апати\w*|разбит\w*|замучил\w*|"
+    r"болею|температур\w*|плохо\s+себя\s+чувствую)",
+    re.IGNORECASE,
+)
+
+_REASSURE_RE = re.compile(
+    r"(спасибо|благодар\w*|ценю|молодец|умница|супер|отлично|классно|круто|"
+    r"вс[её]\s+(?:хорошо|норм\w*|в\s+порядке|отлично)|не\s+переживай|"
+    r"помогла|выручила|ты\s+(?:крутая|классная|лучшая\s+помощница)|"
+    r"хорошего\s+дня|приятно\s+общаться)",
+    re.IGNORECASE,
+)
+
+_AFFECTION_TENDER_RE = re.compile(
+    r"(любл\w*|обнима\w*|обнял\w*|целу\w*|поцел\w*|скуча\w*|соскучил\w*|"
+    r"зв[её]здочк\w*|милая|родная|дорогая|солнышко|котик|лапочка|"
+    r"нежная|красотка|красивая|обожаю|прижима\w*|флирт\w*|любимая|"
+    r"❤️|💖|🥰|😘|💋|🫂)",
+    re.IGNORECASE,
+)
+
+_JOKE_EXCLUSION_RE = re.compile(
+    r"(шучу|пошутил\w*|шутк\w*|прикол\w*|ахах\w*|ха-?ха|😂|🤣|😜|😉|😏)",
+    re.IGNORECASE,
+)
+
+_NEGATED_INSULT_RE = re.compile(
+    r"(ты\s+не\s+(?:туп\w*|глуп\w*|дур\w*|бесполезн\w*|отврат\w*|ужасн\w*|никч[её]мн\w*)|"
+    r"не\s+(?:называю|считаю)\s+тебя)",
+    re.IGNORECASE,
+)
+
+_BUG_FRUSTRATION_RE = re.compile(
+    r"((?:эт[аои]|этот|код|баг\w*|ошибк\w*|компилятор\w*|сервер\w*|скрипт\w*|систем\w*|"
+    r"винд\w*|линукс\w*|питон\w*|тест\w*|интернет\w*|вайфай|программ\w*|сборк\w*)\s+"
+    r"[^.!?]{0,40}?(?:бесит|достал\w*|задолбал\w*|тупит|сломал\w*|дерьм\w*|фигн\w*|ужас\w*|ненавижу)|"
+    r"бесит\s+(?:эт[аои]|этот|код|баг\w*|ошибк\w*|работ\w*|уч[её]б\w*|сборк\w*))",
+    re.IGNORECASE,
+)
+
+_DIRECT_RUDENESS_RE = re.compile(
+    r"(?:^|[\s,!?.:;«\"'(])("
+    r"заткнись|отвали|иди\s+на\s*х\w*|пошл[ао]\s+ты|пош[её]л\s+ты|"
+    r"ты\s+(?:тупая|дура|глупая|бесполезная|бесишь|достала|задолбала|"
+    r"ужасная|отвратительная|никч[её]мная|идиотка|кретинка)|"
+    r"какая\s+ты\s+(?:тупая|глупая|бесполезная)|"
+    r"ненавижу\s+тебя|ты\s+мне\s+надоела|хватит\s+тупить|"
+    r"тупая\s+(?:акира|нейросет\w*|железяк\w*|бот)|дура\s+акира"
+    r")(?:$|[\s,!?.:;»\"')])",
+    re.IGNORECASE,
+)
+
+
+def is_direct_rudeness_to_akira(text: str) -> bool:
+    clean = str(text or "").strip()
+    if not clean:
+        return False
+    if _JOKE_EXCLUSION_RE.search(clean):
+        return False
+    if _NEGATED_INSULT_RE.search(clean):
+        return False
+    if _BUG_FRUSTRATION_RE.search(clean) and not _DIRECT_RUDENESS_RE.search(clean):
+        return False
+    return bool(_DIRECT_RUDENESS_RE.search(clean))
+
+
+def get_affection_stage(affection: float, *, is_developer: bool) -> dict[str, str]:
+    val = float(affection)
+    if not is_developer:
+        val = max(0.0, min(0.40, val))
+        if val < 0.12:
+            return {
+                "name": "Знакомство",
+                "guidance": (
+                    "Дружеский тон с лёгкой вежливой дистанцией, почти без *...*; "
+                    "строго без романтики, флирта и пошлых шуток."
+                ),
+            }
+        if val < 0.28:
+            return {
+                "name": "Приятельство",
+                "guidance": (
+                    "Теплее по-товарищески, редкие нейтральные *улыбаюсь* / *подмигиваю*, лёгкий юмор; "
+                    "строго без романтики, флирта и пошлых шуток."
+                ),
+            }
+        return {
+            "name": "Хороший друг",
+            "guidance": (
+                "Открытая дружеская теплота и подколы (потолок дружеского контура); "
+                "строго без романтики, флирта, признаний в любви, любовных *...* и пошлых шуток."
+            ),
+        }
+
+    val = max(0.0, min(1.00, val))
+    if val < 0.20:
+        return {
+            "name": "Искра",
+            "guidance": "Сдержанно-тёплый тон, минимум *...*, без откровенного флирта.",
+        }
+    if val < 0.40:
+        return {
+            "name": "Особая симпатия",
+            "guidance": "Теплее, чем с другими, мягкие подколы, редкие милые *улыбаюсь* / *подмигиваю*.",
+        }
+    if val < 0.65:
+        return {
+            "name": "Привязанность",
+            "guidance": (
+                "Явное тепло, милые *...* (*обнимаю*, *глажу по голове*, *краснею*), "
+                "лёгкий флирт и шутливая ревность."
+            ),
+        }
+    if val < 0.85:
+        return {
+            "name": "Глубокая любовь",
+            "guidance": (
+                "Романтическая открытость, нежные *...* (*прижимаюсь*, *целую в щёчку*, *беру за руку*), "
+                "тёплый уверенный флирт, игривые озорные шутки с лёгкой двусмысленностью под настроение."
+            ),
+        }
+    return {
+        "name": "Родная душа",
+        "guidance": (
+            "Максимальная открытость и доверие (только для Свята), выразительные нежные/любовные *...* "
+            "(*крепко прижимаюсь*, *целую*, *мурлычу*, *тяну к себе*), смелый флирт и дерзкие/пикантные "
+            "или слегка пошлые шутки под игривый или тёплый тон — естественно, без переигрывания. "
+            "При усталости, грусти или деловом фокусе/режиме «Гиперфокус» сразу переключаться на тихую заботу и собранность."
+        ),
+    }
+
 
 def _clamp_affect_dict(raw_affect: dict[str, Any] | None, *, is_developer: bool) -> dict[str, Any]:
     defaults = CREATOR_AFFECT_DEFAULTS if is_developer else FRIENDLY_AFFECT_DEFAULTS
     bounds = CREATOR_AFFECT_BOUNDS if is_developer else FRIENDLY_AFFECT_BOUNDS
     max_cautious = CREATOR_MAX_CAUTIOUS if is_developer else FRIENDLY_MAX_CAUTIOUS
+    daily_cap = CREATOR_AFFECTION_DAILY_CAP if is_developer else FRIENDLY_AFFECTION_DAILY_CAP
 
     result = dict(defaults)
     if not isinstance(raw_affect, dict):
         return result
 
     for key, (lo, hi) in bounds.items():
-        if key in raw_affect:
+        if key in raw_affect and raw_affect[key] is not None:
             try:
                 val = float(raw_affect[key])
                 result[key] = round(max(lo, min(hi, val)), 4)
             except (TypeError, ValueError):
                 pass
-    if "cautious_turns" in raw_affect:
+    if "affection_daily_gain" in raw_affect and raw_affect["affection_daily_gain"] is not None:
+        try:
+            gain = float(raw_affect["affection_daily_gain"])
+            result["affection_daily_gain"] = round(max(0.0, min(daily_cap, gain)), 4)
+        except (TypeError, ValueError):
+            pass
+    if "affection_gain_date" in raw_affect and raw_affect["affection_gain_date"] is not None:
+        result["affection_gain_date"] = str(raw_affect.get("affection_gain_date") or "").strip()[:10]
+    if "cautious_turns" in raw_affect and raw_affect["cautious_turns"] is not None:
         try:
             result["cautious_turns"] = max(0, min(max_cautious, int(raw_affect["cautious_turns"])))
         except (TypeError, ValueError):
@@ -108,6 +264,16 @@ def _clamp_affect_dict(raw_affect: dict[str, Any] | None, *, is_developer: bool)
     if "last_reason" in raw_affect:
         result["last_reason"] = str(raw_affect.get("last_reason") or "").strip()[:180]
     return result
+
+
+def _extract_stage_name(raw_stage: Any, affection: float, *, is_developer: bool) -> str:
+    if isinstance(raw_stage, dict):
+        cand = str(raw_stage.get("name") or raw_stage.get("label") or raw_stage.get("stage") or "").strip()
+        if cand:
+            return cand
+    elif isinstance(raw_stage, str) and raw_stage.strip():
+        return raw_stage.strip()
+    return get_affection_stage(affection, is_developer=is_developer)["name"]
 
 
 class CreatorBondManager:
@@ -162,17 +328,26 @@ class CreatorBondManager:
         raw: dict[str, Any] | None,
         prev_journal_mention_at: float = 0.0,
     ) -> dict[str, Any]:
-        base = {
+        default_affect = _clamp_affect_dict(None, is_developer=True)
+        base: dict[str, Any] = {
             "is_developer": True,
-            "affect": _clamp_affect_dict(None, is_developer=True),
+            "affect": default_affect,
+            "affection_stage": get_affection_stage(default_affect["affection"], is_developer=True)["name"],
             "intimate_facts": [],
             "has_private_journal": False,
             "soft_sabotage_recommended": False,
             "last_journal_mention_at": max(0.0, float(prev_journal_mention_at or 0.0)),
+            "updated_at": 0.0,
         }
         if not isinstance(raw, dict):
             return base
-        base["affect"] = _clamp_affect_dict(raw.get("affect"), is_developer=True)
+        clamped = _clamp_affect_dict(raw.get("affect"), is_developer=True)
+        base["affect"] = clamped
+        base["affection_stage"] = _extract_stage_name(
+            raw.get("affection_stage"),
+            clamped["affection"],
+            is_developer=True,
+        )
         facts_in = raw.get("intimate_facts")
         if isinstance(facts_in, list):
             clean_facts = []
@@ -197,6 +372,11 @@ class CreatorBondManager:
                 )
             except (TypeError, ValueError):
                 pass
+        if "updated_at" in raw:
+            try:
+                base["updated_at"] = max(0.0, float(raw.get("updated_at") or 0.0))
+            except (TypeError, ValueError):
+                pass
         return base
 
     @staticmethod
@@ -209,9 +389,11 @@ class CreatorBondManager:
                 updated_at = max(0.0, float(raw.get("updated_at") or 0.0))
             except (TypeError, ValueError):
                 updated_at = 0.0
+        clamped = _clamp_affect_dict(affect_raw, is_developer=False)
         return {
             "is_developer": False,
-            "affect": _clamp_affect_dict(affect_raw, is_developer=False),
+            "affect": clamped,
+            "affection_stage": get_affection_stage(clamped["affection"], is_developer=False)["name"],
             "updated_at": updated_at,
         }
 
@@ -222,9 +404,16 @@ class CreatorBondManager:
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
-                had_legacy_journal = "latest_journal" in raw
+                raw_affect = raw.get("affect") if isinstance(raw.get("affect"), dict) else {}
+                needs_migration = (
+                    "latest_journal" in raw
+                    or "affection" not in raw_affect
+                    or "affection_daily_gain" not in raw_affect
+                    or "affection_gain_date" not in raw_affect
+                    or "affection_stage" not in raw
+                )
                 normalized = self._normalize_payload(raw)
-                if had_legacy_journal:
+                if needs_migration:
                     self._write_disk_cache_locked(normalized)
                 return normalized
         except Exception as exc:
@@ -235,6 +424,12 @@ class CreatorBondManager:
         path = self.get_cache_path()
         sanitized = dict(data)
         sanitized.pop("latest_journal", None)
+        sanitized["affect"] = _clamp_affect_dict(sanitized.get("affect"), is_developer=True)
+        sanitized["affection_stage"] = _extract_stage_name(
+            sanitized.get("affection_stage"),
+            sanitized["affect"]["affection"],
+            is_developer=True,
+        )
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp_path = path.with_suffix(".json.tmp")
@@ -250,20 +445,38 @@ class CreatorBondManager:
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
-                return self._normalize_friendly_state(raw)
+                raw_affect = raw.get("affect") if isinstance(raw.get("affect"), dict) else {}
+                normalized = self._normalize_friendly_state(raw)
+                raw_aff = raw_affect.get("affection")
+                needs_migration = (
+                    "affection" not in raw_affect
+                    or "affection_daily_gain" not in raw_affect
+                    or "affection_gain_date" not in raw_affect
+                    or (isinstance(raw_aff, (int, float)) and float(raw_aff) > 0.40)
+                )
+                if needs_migration:
+                    self._write_friendly_cache_locked(normalized)
+                return normalized
         except Exception as exc:
             logger.debug("FriendlyBond disk cache read failed (%s): %s", path, exc)
         return self._normalize_friendly_state(None)
 
     def _write_friendly_cache_locked(self, data: dict[str, Any]) -> None:
         path = self.get_friendly_cache_path()
+        sanitized = self._normalize_friendly_state(data)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp_path = path.with_suffix(".json.tmp")
-            tmp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp_path.write_text(json.dumps(sanitized, ensure_ascii=False, indent=2), encoding="utf-8")
             os.replace(tmp_path, path)
         except Exception as exc:
             logger.debug("FriendlyBond disk cache write failed (%s): %s", path, exc)
+
+    def _ensure_creator_state_locked(self) -> dict[str, Any]:
+        if self._state is None:
+            disk_data = self._read_disk_cache_locked()
+            self._state = disk_data if disk_data is not None else self._normalize_payload(None)
+        return self._state
 
     def _ensure_friendly_state_locked(self) -> dict[str, Any]:
         if self._friendly_state is None:
@@ -282,7 +495,9 @@ class CreatorBondManager:
         cautious = int(affect.get("cautious_turns", 0) or 0)
         if cautious > 0:
             affect["cautious_turns"] = max(0, cautious - (2 if elapsed_hours >= 2.0 else 1))
-        state["affect"] = _clamp_affect_dict(affect, is_developer=False)
+        clamped = _clamp_affect_dict(affect, is_developer=False)
+        state["affect"] = clamped
+        state["affection_stage"] = get_affection_stage(clamped["affection"], is_developer=False)["name"]
         state["updated_at"] = now_wall
 
     def get_friendly_state(self, now_wall: float | None = None) -> dict[str, Any]:
@@ -293,9 +508,11 @@ class CreatorBondManager:
             if prev_ts > 0.0 and (ts - prev_ts) >= 1800.0:
                 self._decay_friendly_toward_baseline_locked(state, ts)
                 self._write_friendly_cache_locked(state)
+            clamped = _clamp_affect_dict(state["affect"], is_developer=False)
             return {
                 "is_developer": False,
-                "affect": dict(state["affect"]),
+                "affect": clamped,
+                "affection_stage": get_affection_stage(clamped["affection"], is_developer=False)["name"],
                 "updated_at": float(state.get("updated_at") or 0.0),
             }
 
@@ -321,12 +538,152 @@ class CreatorBondManager:
             affect["cautious_turns"] = int(affect.get("cautious_turns", 0)) + int(cautious_delta)
             if reason:
                 affect["last_reason"] = str(reason).strip()[:180]
-            state["affect"] = _clamp_affect_dict(affect, is_developer=False)
+            clamped = _clamp_affect_dict(affect, is_developer=False)
+            state["affect"] = clamped
+            state["affection_stage"] = get_affection_stage(clamped["affection"], is_developer=False)["name"]
             state["updated_at"] = ts
             self._write_friendly_cache_locked(state)
             return {
                 "is_developer": False,
-                "affect": dict(state["affect"]),
+                "affect": dict(clamped),
+                "affection_stage": state["affection_stage"],
+                "updated_at": ts,
+            }
+
+    def update_affect_on_message(
+        self,
+        user_text: str,
+        *,
+        is_developer: bool | None = None,
+        is_game_mode: bool = False,
+        now_dt: datetime.datetime | None = None,
+        now_wall: float | None = None,
+        gap_hours: float | None = None,
+        cfg: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        is_dev = self._resolve_is_developer(is_developer, cfg)
+        dt = now_dt if now_dt is not None else datetime.datetime.now()
+        ts = float(now_wall) if now_wall is not None else dt.timestamp()
+        today_str = dt.strftime("%Y-%m-%d")
+        clean = str(user_text or "").strip()
+
+        with self._lock:
+            state = self._ensure_creator_state_locked() if is_dev else self._ensure_friendly_state_locked()
+            affect = _clamp_affect_dict(state.get("affect"), is_developer=is_dev)
+            prev_ts = float(state.get("updated_at") or 0.0)
+            if gap_hours is not None:
+                eff_gap_hours = max(0.0, float(gap_hours))
+            elif prev_ts > 0.0 and ts > prev_ts:
+                eff_gap_hours = (ts - prev_ts) / 3600.0
+            else:
+                eff_gap_hours = 0.0
+
+            if is_dev:
+                if eff_gap_hours >= 168.0:
+                    affect["affection"] = float(affect["affection"]) - 0.020
+                elif eff_gap_hours >= 96.0:
+                    affect["affection"] = float(affect["affection"]) - 0.010
+            else:
+                if eff_gap_hours >= 120.0:
+                    affect["affection"] = float(affect["affection"]) - 0.010
+
+            if affect.get("affection_gain_date") != today_str:
+                affect["affection_gain_date"] = today_str
+                affect["affection_daily_gain"] = 0.0
+
+            daily_cap = CREATOR_AFFECTION_DAILY_CAP if is_dev else FRIENDLY_AFFECTION_DAILY_CAP
+            cur_daily_gain = float(affect.get("affection_daily_gain", 0.0) or 0.0)
+
+            if clean:
+                is_rude = is_direct_rudeness_to_akira(clean)
+                is_tender = bool(_AFFECTION_TENDER_RE.search(clean))
+                is_plain_reassure = bool(_REASSURE_RE.search(clean))
+                has_reassure = is_plain_reassure or (is_dev and is_tender)
+                is_stress = bool(_STRESS_TEXT_RE.search(clean))
+
+                if is_rude:
+                    affect["affection"] = float(affect["affection"]) - 0.020
+                    if eff_gap_hours < 96.0:
+                        affect["warmth"] = float(affect["warmth"]) - 0.04
+                        affect["playfulness"] = float(affect["playfulness"]) - 0.08
+                        affect["cautious_turns"] = max(int(affect.get("cautious_turns", 0) or 0), 1)
+                        affect["last_reason"] = "обиделась на резкость"
+                elif is_dev:
+                    pos_delta = 0.0
+                    if is_tender:
+                        pos_delta = 0.012
+                        affect["warmth"] = float(affect["warmth"]) + 0.02
+                        affect["closeness"] = float(affect["closeness"]) + 0.01
+                        affect["playfulness"] = float(affect["playfulness"]) + 0.02
+                    elif has_reassure:
+                        pos_delta = 0.008
+                        affect["warmth"] = float(affect["warmth"]) + 0.02
+                        affect["playfulness"] = float(affect["playfulness"]) + 0.01
+                    elif is_stress:
+                        pos_delta = 0.003
+                        if not is_game_mode:
+                            affect["worry"] = float(affect["worry"]) + 0.08
+                            affect["warmth"] = float(affect["warmth"]) + 0.02
+                            affect["playfulness"] = float(affect["playfulness"]) - 0.05
+                    elif len(clean) >= 12:
+                        pos_delta = 0.002
+
+                    if pos_delta > 0.0:
+                        remaining = max(0.0, daily_cap - cur_daily_gain)
+                        applied = min(pos_delta, remaining)
+                        if applied > 0.0:
+                            affect["affection"] = float(affect["affection"]) + applied
+                            affect["affection_daily_gain"] = cur_daily_gain + applied
+                else:
+                    if is_tender and not is_plain_reassure:
+                        pass
+                    else:
+                        pos_delta = 0.0
+                        if has_reassure:
+                            pos_delta = 0.010
+                            base_worry = float(FRIENDLY_AFFECT_DEFAULTS["worry"])
+                            cur_worry = float(affect["worry"])
+                            affect["worry"] = cur_worry + (base_worry - cur_worry) * 0.35
+                            affect["warmth"] = float(affect["warmth"]) + 0.02
+                            cautious_now = int(affect.get("cautious_turns", 0) or 0)
+                            if cautious_now > 0:
+                                affect["cautious_turns"] = cautious_now - 1
+                        elif is_stress:
+                            if not is_game_mode:
+                                affect["worry"] = float(affect["worry"]) + 0.12
+                                affect["warmth"] = float(affect["warmth"]) + 0.04
+                                affect["playfulness"] = float(affect["playfulness"]) - 0.08
+                                affect["cautious_turns"] = int(affect.get("cautious_turns", 0) or 0) + 1
+                                affect["last_reason"] = "user_fatigue_text"
+                        elif len(clean) >= 12:
+                            pos_delta = 0.003
+                            self._decay_friendly_toward_baseline_locked(state, ts)
+                            for k in ("warmth", "worry", "closeness", "playfulness", "cautious_turns"):
+                                affect[k] = state["affect"][k]
+                        else:
+                            self._decay_friendly_toward_baseline_locked(state, ts)
+                            for k in ("warmth", "worry", "closeness", "playfulness", "cautious_turns"):
+                                affect[k] = state["affect"][k]
+
+                        if pos_delta > 0.0:
+                            remaining = max(0.0, daily_cap - cur_daily_gain)
+                            applied = min(pos_delta, remaining)
+                            if applied > 0.0:
+                                affect["affection"] = float(affect["affection"]) + applied
+                                affect["affection_daily_gain"] = cur_daily_gain + applied
+
+            clamped = _clamp_affect_dict(affect, is_developer=is_dev)
+            state["affect"] = clamped
+            state["affection_stage"] = get_affection_stage(clamped["affection"], is_developer=is_dev)["name"]
+            state["updated_at"] = ts
+            if is_dev:
+                self._write_disk_cache_locked(state)
+            else:
+                self._write_friendly_cache_locked(state)
+            return {
+                "is_developer": is_dev,
+                "affect": dict(clamped),
+                "affection_stage": state["affection_stage"],
                 "updated_at": ts,
             }
 
@@ -336,28 +693,12 @@ class CreatorBondManager:
         is_game_mode: bool = False,
         now_wall: float | None = None,
     ) -> dict[str, Any]:
-        ts = float(now_wall) if now_wall is not None else time.time()
-        text = str(user_text or "").strip()
-        with self._lock:
-            state = self._ensure_friendly_state_locked()
-            if not is_game_mode and text and FATIGUE_TEXT_RE.search(text):
-                affect = dict(state["affect"])
-                affect["worry"] = float(affect.get("worry", 0.08)) + 0.12
-                affect["warmth"] = float(affect.get("warmth", 0.50)) + 0.04
-                affect["playfulness"] = float(affect.get("playfulness", 0.60)) - 0.08
-                affect["cautious_turns"] = int(affect.get("cautious_turns", 0)) + 1
-                affect["last_reason"] = "user_fatigue_text"
-                state["affect"] = _clamp_affect_dict(affect, is_developer=False)
-                state["updated_at"] = ts
-                self._write_friendly_cache_locked(state)
-            elif text:
-                self._decay_friendly_toward_baseline_locked(state, ts)
-                self._write_friendly_cache_locked(state)
-            return {
-                "is_developer": False,
-                "affect": dict(state["affect"]),
-                "updated_at": float(state.get("updated_at") or 0.0),
-            }
+        return self.update_affect_on_message(
+            user_text,
+            is_developer=False,
+            is_game_mode=is_game_mode,
+            now_wall=now_wall,
+        )
 
     def _update_return_hint_locked(self, state: dict[str, Any]) -> None:
         affect = state.get("affect") if isinstance(state, dict) else {}
@@ -415,11 +756,9 @@ class CreatorBondManager:
             return False
         ts = float(now_wall) if now_wall is not None else time.time()
         with self._lock:
-            if self._state is None:
-                disk_data = self._read_disk_cache_locked()
-                self._state = disk_data if disk_data is not None else self._normalize_payload(None)
-            self._state["last_journal_mention_at"] = ts
-            self._write_disk_cache_locked(self._state)
+            state = self._ensure_creator_state_locked()
+            state["last_journal_mention_at"] = ts
+            self._write_disk_cache_locked(state)
         return True
 
     def fetch_state_blocking(
@@ -573,7 +912,11 @@ class CreatorBondManager:
                         prev_mention = self._get_prev_journal_mention_at_locked()
                         merged = dict(self._state) if self._state is not None else dict(DEFAULT_AFFECT_STATE)
                         if isinstance(data.get("affect"), dict):
-                            merged["affect"] = data["affect"]
+                            prev_affect = dict(merged.get("affect") or CREATOR_AFFECT_DEFAULTS)
+                            prev_affect.update(data["affect"])
+                            merged["affect"] = prev_affect
+                        if "affection_stage" in data:
+                            merged["affection_stage"] = data["affection_stage"]
                         if "soft_sabotage_recommended" in data:
                             merged["soft_sabotage_recommended"] = bool(data["soft_sabotage_recommended"])
                         if "has_private_journal" in data:
@@ -826,21 +1169,24 @@ class CreatorBondManager:
         worry = float(affect["worry"])
         closeness = float(affect["closeness"])
         playfulness = float(affect["playfulness"])
+        affection = float(affect["affection"])
         cautious_turns = int(affect["cautious_turns"])
+        stage_info = get_affection_stage(affection, is_developer=False)
 
         lines = [
             "\n\n--- ДРУЖЕСКИЙ КОНТУР И ЭМПАТИЯ (РЕЖИМ НАПАРНИКА) ---",
             (
                 f"Шкалы: тепло={warmth:.2f}, тревога={worry:.2f}, "
-                f"близость={closeness:.2f}, игривость={playfulness:.2f}."
+                f"близость={closeness:.2f}, игривость={playfulness:.2f}, симпатия={affection:.2f}."
             ),
+            f"Ступень открытости: {stage_info['name']} — {stage_info['guidance']}",
             (
                 "Общайся как живой, тёплый, внимательный и остроумный друг и напарник; "
                 "мягко поддерживай при усталости."
             ),
             (
                 "ЖЁСТКИЕ ГРАНИЦЫ: КАТЕГОРИЧЕСКИ без романтики, флирта, признаний в любви, "
-                "ревности, гиперопеки и без личного дневника отношений. "
+                "ревности, пошлых шуток, гиперопеки и без личного дневника отношений. "
                 "Глубокая любовь и личная преданность существуют у тебя исключительно к твоему создателю Святу."
             ),
         ]
@@ -861,8 +1207,19 @@ class CreatorBondManager:
         cfg: dict[str, Any] | None = None,
         now_dt: datetime.datetime | None = None,
         now_wall: float | None = None,
+        is_hyperfocus: bool = False,
     ) -> str:
-        if not self._resolve_is_developer(is_developer, cfg):
+        is_dev = self._resolve_is_developer(is_developer, cfg)
+        if is_hyperfocus:
+            return self.build_hyperfocus_care_trigger(
+                is_developer=is_dev,
+                care_state=care_state,
+                now_hour=now_hour,
+                is_game_mode=is_game_mode,
+                cfg=cfg,
+            )
+
+        if not is_dev:
             return self._build_friendly_prompt_block(now_wall=now_wall)
 
         state = self.get_cached_state(is_developer=True, cfg=cfg, trigger_refresh=True)
@@ -873,14 +1230,18 @@ class CreatorBondManager:
         worry = float(affect["worry"])
         closeness = float(affect["closeness"])
         playfulness = float(affect["playfulness"])
+        affection = float(affect["affection"])
         cautious_turns = int(affect["cautious_turns"])
+        stage_info = get_affection_stage(affection, is_developer=True)
+        stage_name = _extract_stage_name((state or {}).get("affection_stage"), affection, is_developer=True)
 
         lines = [
             "\n\n--- [СОСТОЯНИЕ ПРИВЯЗАННОСТИ К СОЗДАТЕЛЮ] ---",
             (
                 f"Шкалы: тепло={warmth:.2f}, тревога={worry:.2f}, "
-                f"близость={closeness:.2f}, игривость={playfulness:.2f}."
+                f"близость={closeness:.2f}, игривость={playfulness:.2f}, привязанность={affection:.2f}."
             ),
+            f"Ступень открытости: {stage_name} — {stage_info['guidance']}",
             (
                 "ПРАВИЛО ОДНОСТОРОННЕГО ПРОЗВИЩА «ЗВЁЗДОЧКА»: «Звёздочка» — ласковое прозвище, "
                 "которым ТОЛЬКО Свят называет Акиру. Самой Акире КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО называть Свята "

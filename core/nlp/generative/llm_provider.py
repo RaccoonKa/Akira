@@ -672,8 +672,14 @@ class LLMProvider:
             from services.creator_bond import get_creator_bond_manager
             bond_mgr = get_creator_bond_manager()
             is_game = bool(cfg_now.get("is_game_mode", False))
-            if not is_dev and user_text:
-                bond_mgr.observe_friendly_user_text(user_text, is_game_mode=is_game)
+            if user_text:
+                bond_mgr.update_affect_on_message(
+                    user_text,
+                    is_developer=is_dev,
+                    is_game_mode=is_game,
+                    now_dt=now,
+                    cfg=cfg_now,
+                )
             bond_block = bond_mgr.build_prompt_block(
                 is_developer=is_dev,
                 care_state=care_state_dict,
@@ -1261,11 +1267,31 @@ class LLMProvider:
         if extract_facts and pairs_for_memory:
             client, model_id = self._get_memory_extraction_target()
             if client is not None:
-                for u_txt, a_txt in pairs_for_memory:
-                    try:
+                try:
+                    if len(pairs_for_memory) == 1:
+                        u_txt, a_txt = pairs_for_memory[0]
                         self.memory.extract_facts_async(client, model_id, u_txt, a_txt)
-                    except Exception as exc:
-                        logger.debug("Cloud history memory extraction skipped: %s", exc)
+                    else:
+                        tail_pairs = pairs_for_memory[-25:]
+                        user_lines: list[str] = []
+                        asst_lines: list[str] = []
+                        total_u = 0
+                        total_a = 0
+                        for u_txt, a_txt in tail_pairs:
+                            u_part = str(u_txt or "").strip()[:240]
+                            a_part = str(a_txt or "").strip()[:180]
+                            if u_part and total_u < 3200:
+                                user_lines.append(f"- {u_part}")
+                                total_u += len(u_part) + 3
+                            if a_part and total_a < 2000:
+                                asst_lines.append(f"- {a_part}")
+                                total_a += len(a_part) + 3
+                        if user_lines:
+                            batch_user = "Сводка сообщений пользователя из Telegram:\n" + "\n".join(user_lines)
+                            batch_asst = "\n".join(asst_lines)
+                            self.memory.extract_facts_async(client, model_id, batch_user, batch_asst)
+                except Exception as exc:
+                    logger.debug("Cloud history memory extraction skipped: %s", exc)
 
         return len(valid)
 

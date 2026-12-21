@@ -17,13 +17,18 @@ ROUTERAI_MODELS_URL = "https://routerai.ru/api/v1/models"
 CACHE_SCHEMA_VERSION = 2
 STARTUP_SYNC_TIMEOUT = 3.5
 STALE_GINGA_MODEL = "google/gemini-4-neon"
+STALE_BACKGROUND_MODELS = frozenset({
+    "google/gemini-2.5-flash-lite",
+    "google/gemini-2.5-flash",
+    "openai/gpt-5.4-mini",
+})
 
 DEFAULT_SLOT_MODELS = {
     "kasumi": "deepseek/deepseek-v4.1-flash",
     "ginga": "deepseek/deepseek-v4-pro-0813",
     "uchuu": "google/gemini-4-neon",
     "vision": "qwen/qwen3-vl-30b-a3b-instruct",
-    "background": "google/gemini-2.5-flash-lite",
+    "background": "deepseek/deepseek-v4.1-flash-1214",
 }
 
 SLOT_STATIC_FALLBACKS = {
@@ -32,7 +37,8 @@ SLOT_STATIC_FALLBACKS = {
         "qwen/qwen2.5-vl-7b-instruct",
     ],
     "background": [
-        "openai/gpt-5.4-mini",
+        "deepseek/deepseek-v4-flash-0731",
+        "deepseek/deepseek-chat",
     ],
 }
 
@@ -41,7 +47,7 @@ SLOT_RECOVERY_KEYWORDS = {
     "ginga": ["pro", "deepseek", "neon"],
     "uchuu": ["neon", "gemini", "pro", "carbon"],
     "vision": ["qwen3-vl", "qwen2.5-vl", "qwen", "vl"],
-    "background": ["gemini-2.5-flash-lite", "gpt-5.4-mini", "flash-lite", "gpt-4o-mini"],
+    "background": ["deepseek-v4.1-flash", "deepseek-v4-flash", "deepseek-chat", "deepseek", "flash"],
 }
 
 MODEL_UNAVAILABLE_MARKERS = (
@@ -255,6 +261,9 @@ class ModelResolver:
                         else:
                             for key, val in parsed.items():
                                 slots[key] = val
+                            if slots.get("background") in STALE_BACKGROUND_MODELS:
+                                slots["background"] = DEFAULT_SLOT_MODELS["background"]
+                                needs_rewrite = True
                             if any(k not in parsed for k in DEFAULT_SLOT_MODELS):
                                 needs_rewrite = True
                     else:

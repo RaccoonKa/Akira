@@ -735,13 +735,13 @@ class TestFinOpsAndContextEngineering(unittest.TestCase):
             expired_stats = self.tracker.get_stats()
             self.assertAlmostEqual(expired_stats["today"]["cost_rub"], 2.00, places=5)
 
-    def test_12_main_chat_stays_deepseek_while_background_uses_gemini_then_gpt_mini(self):
+    def test_12_main_chat_stays_deepseek_while_background_uses_deepseek_chain(self):
         from core.nlp.generative.memory import BACKGROUND_EXTRACTION_MAX_TOKENS, MemoryManager
         from services.model_resolver import ModelResolver
 
         resolver = ModelResolver(cache_path=os.path.join(self.tmp_dir.name, "models_bg.json"), auto_sync=False)
         self.assertEqual(resolver.get_model("kasumi"), "deepseek/deepseek-v4.1-flash")
-        self.assertEqual(resolver.get_model("background"), "google/gemini-2.5-flash-lite")
+        self.assertEqual(resolver.get_model("background"), "deepseek/deepseek-v4.1-flash-1214")
 
         chat_models = []
         llm = LLMProvider.__new__(LLMProvider)
@@ -756,11 +756,11 @@ class TestFinOpsAndContextEngineering(unittest.TestCase):
             llm._init_routerai = lambda: (True, "")
             ext_client, ext_model = llm._get_memory_extraction_target()
         self.assertIs(ext_client, llm.routerai_client)
-        self.assertEqual(ext_model, "google/gemini-2.5-flash-lite")
+        self.assertEqual(ext_model, "deepseek/deepseek-v4.1-flash-1214")
         self.assertEqual(ans, "Привет!")
         self.assertEqual(used_chat, "deepseek/deepseek-v4.1-flash")
         self.assertEqual(chat_models, ["deepseek/deepseek-v4.1-flash"])
-        self.assertEqual(resolver.get_model("background"), "google/gemini-2.5-flash-lite")
+        self.assertEqual(resolver.get_model("background"), "deepseek/deepseek-v4.1-flash-1214")
 
         seen_calls = []
 
@@ -771,8 +771,10 @@ class TestFinOpsAndContextEngineering(unittest.TestCase):
                     "max_tokens": kwargs.get("max_tokens"),
                     "extra_body": kwargs.get("extra_body"),
                 })
-                if kwargs.get("model") == "google/gemini-2.5-flash-lite":
+                if kwargs.get("model") == "deepseek/deepseek-v4.1-flash-1214":
                     raise RuntimeError("503 temporary backend error")
+                if kwargs.get("model") == "deepseek/deepseek-v4-flash-0731":
+                    raise RuntimeError("503 secondary backend error")
                 msg = SimpleNamespace(content='{"action": "NONE"}', reasoning="")
                 return SimpleNamespace(
                     choices=[SimpleNamespace(message=msg, finish_reason="stop")],
@@ -795,7 +797,15 @@ class TestFinOpsAndContextEngineering(unittest.TestCase):
             )
 
         self.assertTrue(ok)
-        self.assertEqual([c["model"] for c in seen_calls], ["google/gemini-2.5-flash-lite", "openai/gpt-5.4-mini"])
+        self.assertEqual(
+            [c["model"] for c in seen_calls],
+            [
+                "deepseek/deepseek-v4.1-flash-1214",
+                "deepseek/deepseek-v4-flash-0731",
+                "deepseek/deepseek-chat",
+            ],
+        )
+        self.assertGreaterEqual(BACKGROUND_EXTRACTION_MAX_TOKENS, 2500)
         self.assertTrue(all(c["max_tokens"] == BACKGROUND_EXTRACTION_MAX_TOKENS for c in seen_calls))
         self.assertTrue(all(c["extra_body"] == {"reasoning": {"enabled": False}} for c in seen_calls))
 
@@ -863,7 +873,7 @@ class TestFinOpsAndContextEngineering(unittest.TestCase):
             mm._max_extraction_attempts = 2
             mm.extract_facts_async(failing_client, "deepseek/deepseek-v4.1-flash", "Уникальная фраза про работу в пятницу", "Ок!")
             self.assertTrue(mm.flush_extraction_queue(timeout=5.0))
-            self.assertEqual(retry_calls["n"], 4)
+            self.assertEqual(retry_calls["n"], 6)
 
             enqueued_after_exhaustion = mm.extract_facts_async(
                 failing_client,
@@ -912,7 +922,7 @@ class TestFinOpsAndContextEngineering(unittest.TestCase):
             ],
             usage={"prompt_tokens": 200, "completion_tokens": 12},
         )
-        self.assertFalse(log_if_reasoning_truncated(normal_resp, model_slug="google/gemini-2.5-flash-lite"))
+        self.assertFalse(log_if_reasoning_truncated(normal_resp, model_slug="deepseek/deepseek-v4.1-flash-1214"))
 
 
 if __name__ == "__main__":
