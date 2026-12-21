@@ -470,6 +470,91 @@ def build_context_snapshot_payload(parser=None, device_offline_transition: bool 
     }
 
 
+def get_pc_now_playing_state() -> dict:
+    empty = {"is_playing": False, "artist": "", "track": "", "service": ""}
+    try:
+        from core.system import actions as sys_actions
+    except Exception as exc:
+        logger.debug("Now-playing actions import skipped: %s", exc)
+        return empty
+
+    try:
+        cfg = load_config()
+        prefer_spotify = (
+            str(cfg.get("music_service", "") or "").strip().lower() == "spotify"
+            or bool(cfg.get("use_spotify", False))
+        )
+    except Exception:
+        prefer_spotify = False
+
+    checks = (
+        ("Spotify", getattr(sys_actions, "spotify_manager", None)),
+        ("Яндекс Музыка", getattr(sys_actions, "ym_manager", None)),
+    )
+    if not prefer_spotify:
+        checks = (checks[1], checks[0])
+
+    fallback_service = checks[0][0]
+    for service_name, mgr in checks:
+        if mgr is None or not hasattr(mgr, "get_currently_playing"):
+            continue
+        try:
+            info = mgr.get_currently_playing()
+        except Exception as exc:
+            logger.debug("Now-playing probe failed for %s: %s", service_name, exc)
+            continue
+        if not isinstance(info, dict):
+            continue
+        if bool(info.get("is_playing")):
+            track = str(info.get("title") or info.get("track") or "").strip()
+            artist = str(info.get("artist") or "").strip()
+            if track:
+                return {
+                    "is_playing": True,
+                    "artist": artist,
+                    "track": track,
+                    "service": service_name,
+                }
+        elif info.get("title") or info.get("track"):
+            fallback_service = service_name
+
+    return {
+        "is_playing": False,
+        "artist": "",
+        "track": "",
+        "service": fallback_service,
+    }
+
+
+def build_now_playing_ws_payload(state: dict | None = None) -> dict:
+    data = state if isinstance(state, dict) else get_pc_now_playing_state()
+    is_playing = bool(data.get("is_playing"))
+    track = str(data.get("track") or "").strip() if is_playing else ""
+    artist = str(data.get("artist") or "").strip() if is_playing else ""
+    service = str(data.get("service") or "").strip()
+    active = bool(is_playing and track)
+    return {
+        "action": "sync_now_playing",
+        "is_playing": active,
+        "artist": artist if active else "",
+        "track": track if active else "",
+        "service": service,
+    }
+
+
+def format_now_playing_context_line(state: dict | None) -> str:
+    if not isinstance(state, dict) or not state.get("is_playing"):
+        return ""
+    track = str(state.get("track") or "").strip()
+    if not track:
+        return ""
+    artist = str(state.get("artist") or "").strip()
+    service = str(state.get("service") or "плеере").strip()
+    if artist:
+        return f"Сейчас на ПК играет музыка ({service}): {artist} — {track}."
+    return f"Сейчас на ПК играет музыка ({service}): {track}."
+
+
 def _extract_playlist_name(query: str) -> str | None:
     low = query.strip().lower()
     for prefix in ("плейлист ", "playlist "):
@@ -818,6 +903,7 @@ class TelegramBotThread(QThread):
                     ws_kwargs["additional_headers"] = ws_headers
                 async with websockets.connect(ws_url, **ws_kwargs) as ws:
                     self.ws = ws
+                    self._last_now_playing_key = None
                     _initial_pull_completed = False
                     logger.info("[TelegramBot]: Связь с сервером установлена (UUID: %s)", device_id)
 
@@ -884,13 +970,28 @@ class TelegramBotThread(QThread):
                                 logger.debug("Telegram receiver task exited: %s", e)
                                 break
 
+                    async def now_playing_watcher_task():
+                        await self._sync_now_playing_if_changed(force=True)
+                        while self._running and not getattr(ws, "closed", False):
+                            try:
+                                await asyncio.sleep(5.0)
+                                if not self._running or getattr(ws, "closed", False):
+                                    break
+                                await self._sync_now_playing_if_changed(force=False)
+                            except asyncio.CancelledError:
+                                break
+                            except Exception as e:
+                                logger.debug("Now-playing watcher tick skipped: %s", e)
+
                     t_send = asyncio.create_task(sender_task())
                     t_recv = asyncio.create_task(receiver_task())
+                    t_now_playing = asyncio.create_task(now_playing_watcher_task())
 
                     done, pending = await asyncio.wait(
                         [t_send, t_recv],
                         return_when=asyncio.FIRST_COMPLETED
                     )
+                    t_now_playing.cancel()
                     for p in pending:
                         p.cancel()
                     for d in done:
@@ -911,6 +1012,31 @@ class TelegramBotThread(QThread):
                     break
                 logger.warning("Telegram ws loop unexpected error: %s", e)
                 await asyncio.sleep(2)
+
+    async def _sync_now_playing_if_changed(self, force: bool = False) -> bool:
+        try:
+            state = await asyncio.to_thread(get_pc_now_playing_state)
+            payload = build_now_playing_ws_payload(state)
+            key = (
+                bool(payload["is_playing"]),
+                str(payload["artist"]),
+                str(payload["track"]),
+                str(payload["service"]),
+            )
+            if not force and key == getattr(self, "_last_now_playing_key", None):
+                return False
+            raw = json.dumps(payload, ensure_ascii=False)
+            if self.ws is not None and not getattr(self.ws, "closed", False):
+                await self.ws.send(raw)
+                self._last_now_playing_key = key
+                return True
+            if outgoing_queue is not None:
+                _enqueue_message(payload)
+                self._last_now_playing_key = key
+                return True
+        except Exception as exc:
+            logger.debug("Sync now_playing skipped: %s", exc)
+        return False
 
     async def _handle_server_message(self, data: dict):
         global pending_token_registration, is_cloud_profile_synced, _initial_pull_completed, _last_acked_cloud_id
@@ -1173,10 +1299,22 @@ class TelegramBotThread(QThread):
             resp_payload = {"text": "Выключение отменено"}
         elif action == "play_music":
             resp_payload = await asyncio.to_thread(_handle_play_music_command, payload)
+            if isinstance(resp_payload, dict) and "text" in resp_payload:
+                await self._sync_now_playing_if_changed(force=False)
         elif action == "chat":
             text = payload.get("text", "")
             parser = get_command_parser()
-            result = await self.loop.run_in_executor(None, lambda: parser.process_command(text, None, False, None, source="telegram"))
+            now_playing_state = await asyncio.to_thread(get_pc_now_playing_state)
+            music_ctx_line = format_now_playing_context_line(now_playing_state)
+
+            def _run_chat_command():
+                llm = getattr(parser, "llm", None) if parser is not None else None
+                if music_ctx_line and llm is not None and hasattr(llm, "temporary_extra_context"):
+                    with llm.temporary_extra_context(music_ctx_line):
+                        return parser.process_command(text, None, False, None, source="telegram")
+                return parser.process_command(text, None, False, None, source="telegram")
+
+            result = await asyncio.to_thread(_run_chat_command)
             push_context_snapshot_to_server()
             if isinstance(result, dict):
                 if result.get("action") == "download_torrserver_and_play":

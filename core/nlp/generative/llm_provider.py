@@ -238,6 +238,7 @@ class LLMProvider:
         self.max_compact_history = self.MAX_COMPACT_HISTORY_MESSAGES
         self.max_history_chars = self.MAX_HISTORY_CHARS
         self._history_lock = threading.RLock()
+        self._extra_context_local = threading.local()
         self.memory = MemoryManager()
         self.lore_rag = LoreRAG()
 
@@ -529,6 +530,17 @@ class LLMProvider:
             "--------------------------------------------------------"
         )
 
+    @contextlib.contextmanager
+    def temporary_extra_context(self, text: str):
+        if not hasattr(self, "_extra_context_local"):
+            self._extra_context_local = threading.local()
+        prev = getattr(self._extra_context_local, "text", "")
+        self._extra_context_local.text = str(text or "").strip()
+        try:
+            yield
+        finally:
+            self._extra_context_local.text = prev
+
     def _get_static_system_prompt(self, source: str = "compact", slot: str | None = None) -> str:
         from services.persona_provider import (
             build_hyperfocus_system_prompt,
@@ -739,6 +751,17 @@ class LLMProvider:
                 archive_ctx = self._build_studio_archive_context(user_text, limit=3)
                 if archive_ctx:
                     sections.append(archive_ctx)
+
+        extra_ctx = str(getattr(getattr(self, "_extra_context_local", None), "text", "") or "").strip()
+        if extra_ctx:
+            joined_now = "".join(sections)
+            already_has_music = (
+                extra_ctx in joined_now
+                or "[Сейчас в Spotify у пользователя играет:" in str(user_text or "")
+                or "Сейчас на ПК играет музыка" in joined_now
+            )
+            if not already_has_music:
+                sections.append(f"\n\n{extra_ctx}")
 
         return "".join(sections)
 

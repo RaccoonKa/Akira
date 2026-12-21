@@ -430,6 +430,131 @@ class TestStage10TelegramCloudSync(unittest.TestCase):
         self.assertIn("error", by_req["req-ym-err"])
         self.assertIn("токен Яндекс Музыки", by_req["req-ym-err"]["error"])
 
+    def test_08_sync_now_playing_payload_dedup_and_chat_context_injection(self):
+        from unittest.mock import MagicMock
+        from core.nlp.generative.llm_provider import LLMProvider
+        from services.telegram import telegram_bot as tg_mod
+
+        fake_sp = MagicMock()
+        fake_ym = MagicMock()
+
+        fake_sp.get_currently_playing.return_value = {
+            "is_playing": True,
+            "artist": "Кино",
+            "title": "Спокойная ночь",
+        }
+        fake_ym.get_currently_playing.return_value = None
+
+        with patch("core.system.actions.spotify_manager", fake_sp), \
+                patch("core.system.actions.ym_manager", fake_ym), \
+                patch.object(tg_mod, "load_config", return_value={"music_service": "spotify", "use_spotify": True}):
+            sp_payload = tg_mod.build_now_playing_ws_payload()
+            self.assertEqual(
+                sp_payload,
+                {
+                    "action": "sync_now_playing",
+                    "is_playing": True,
+                    "artist": "Кино",
+                    "track": "Спокойная ночь",
+                    "service": "Spotify",
+                },
+            )
+
+        fake_sp.get_currently_playing.return_value = {"is_playing": False, "artist": "Кино", "title": "Спокойная ночь"}
+        fake_ym.get_currently_playing.return_value = {
+            "is_playing": True,
+            "artist": "Земфира",
+            "title": "Искала",
+        }
+        with patch("core.system.actions.spotify_manager", fake_sp), \
+                patch("core.system.actions.ym_manager", fake_ym), \
+                patch.object(tg_mod, "load_config", return_value={"music_service": "yandex", "use_spotify": False}):
+            ym_payload = tg_mod.build_now_playing_ws_payload()
+            self.assertEqual(
+                ym_payload,
+                {
+                    "action": "sync_now_playing",
+                    "is_playing": True,
+                    "artist": "Земфира",
+                    "track": "Искала",
+                    "service": "Яндекс Музыка",
+                },
+            )
+
+        fake_ym.get_currently_playing.return_value = {"is_playing": False, "artist": "Земфира", "title": "Искала"}
+        with patch("core.system.actions.spotify_manager", fake_sp), \
+                patch("core.system.actions.ym_manager", fake_ym), \
+                patch.object(tg_mod, "load_config", return_value={"music_service": "yandex", "use_spotify": False}):
+            paused_payload = tg_mod.build_now_playing_ws_payload()
+            self.assertEqual(paused_payload["action"], "sync_now_playing")
+            self.assertFalse(paused_payload["is_playing"])
+            self.assertEqual(paused_payload["artist"], "")
+            self.assertEqual(paused_payload["track"], "")
+
+        sent_ws = []
+
+        class _FakeWS:
+            closed = False
+
+            async def send(self, raw_msg: str):
+                sent_ws.append(json.loads(raw_msg))
+
+        bot = tg_mod.TelegramBotThread.__new__(tg_mod.TelegramBotThread)
+        bot.ws = _FakeWS()
+        bot._last_now_playing_key = None
+
+        states = iter([
+            {"is_playing": True, "artist": "Daft Punk", "track": "Veridis Quo", "service": "Spotify"},
+            {"is_playing": True, "artist": "Daft Punk", "track": "Veridis Quo", "service": "Spotify"},
+            {"is_playing": True, "artist": "Daft Punk", "track": "Voyager", "service": "Spotify"},
+            {"is_playing": False, "artist": "", "track": "", "service": "Spotify"},
+        ])
+        with patch.object(tg_mod, "get_pc_now_playing_state", side_effect=lambda: next(states)):
+            self.assertTrue(asyncio.run(bot._sync_now_playing_if_changed(force=False)))
+            self.assertFalse(asyncio.run(bot._sync_now_playing_if_changed(force=False)))
+            self.assertTrue(asyncio.run(bot._sync_now_playing_if_changed(force=False)))
+            self.assertTrue(asyncio.run(bot._sync_now_playing_if_changed(force=False)))
+
+        self.assertEqual(len(sent_ws), 3)
+        self.assertEqual(sent_ws[0]["track"], "Veridis Quo")
+        self.assertEqual(sent_ws[1]["track"], "Voyager")
+        self.assertFalse(sent_ws[2]["is_playing"])
+
+        captured_contexts = []
+        llm = LLMProvider()
+
+        class _FakeParser:
+            def __init__(self, llm_obj):
+                self.llm = llm_obj
+
+            def process_command(self, text, *args, **kwargs):
+                ctx = self.llm._get_dynamic_context_prompt(text, source="telegram", slot="kasumi")
+                captured_contexts.append((text, ctx))
+                return {"chat": "Классный трек!", "voice": "Классный трек!"}
+
+        queued_answers = []
+        fake_parser = _FakeParser(llm)
+        with patch.object(tg_mod, "get_command_parser", return_value=fake_parser), \
+                patch.object(tg_mod, "push_context_snapshot_to_server"), \
+                patch.object(tg_mod, "_enqueue_message", side_effect=queued_answers.append), \
+                patch.object(
+                    tg_mod,
+                    "get_pc_now_playing_state",
+                    return_value={"is_playing": True, "artist": "Кино", "track": "Группа крови", "service": "Spotify"},
+                ), \
+                patch("services.hub_memory_sync.fetch_memory_cards_block", return_value=""):
+            asyncio.run(bot._handle_server_message({
+                "action": "chat",
+                "req_id": "req-chat-music",
+                "payload": {"text": "как тебе настроение?"},
+            }))
+
+        self.assertEqual(len(captured_contexts), 1)
+        self.assertEqual(captured_contexts[0][0], "как тебе настроение?")
+        self.assertIn("Сейчас на ПК играет музыка (Spotify): Кино — Группа крови.", captured_contexts[0][1])
+        self.assertEqual(queued_answers[0]["req_id"], "req-chat-music")
+        self.assertEqual(queued_answers[0]["payload"], {"text": "Классный трек!"})
+
 
 if __name__ == "__main__":
     unittest.main()
