@@ -158,6 +158,7 @@ class AudioVisualizerWorker(_CooperativeWorker):
                     try:
                         with mic.recorder(samplerate=sr, blocksize=2048) as recorder:
                             opened = True
+                            silent_streak = 0
                             while not self._should_stop():
                                 data = recorder.record(numframes=2048)
                                 if self._should_stop():
@@ -167,9 +168,12 @@ class AudioVisualizerWorker(_CooperativeWorker):
                                 rms = float(np.sqrt(np.mean(samples ** 2)))
 
                                 if rms < 0.002:
-                                    self.audio_data_signal.emit(0.0, 45.0, False)
+                                    if silent_streak < 3:
+                                        self.audio_data_signal.emit(0.0, 45.0, False)
+                                        silent_streak += 1
                                     continue
 
+                                silent_streak = 0
                                 fft_vals = np.abs(np.fft.rfft(samples))
                                 bass = float(np.sum(fft_vals[1:15]))
 

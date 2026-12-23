@@ -10,7 +10,13 @@ from core.logger import generate_trace_id, get_logger, trace_context
 from core.system.actions import ym_manager
 from core.utils.config import get_resource_path, load_config
 from services.gigaam_stt import get_gigaam_recognizer
-from services.silero_vad import SileroVAD, VAD_CHUNK_SAMPLES
+from services.silero_vad import (
+    SileroVAD,
+    VAD_CHUNK_SAMPLES,
+    VAD_WAKE_EARLY_SILENCE_CHUNKS,
+    VAD_WAKE_MAX_SPEECH_CHUNKS,
+    VAD_WAKE_MIN_SPEECH_CHUNKS,
+)
 
 logger = get_logger("stt")
 
@@ -99,10 +105,11 @@ class STTThread(QThread):
         self.wake_words = {
             assistant_name,
             "акир", "акира", "акиру", "акиры", "акире",
-            "окиро", "окиру", "окиры", "акиро",
+            "окиро", "окиру", "окиры", "акиро", "окира",
             "акыра", "акыру", "акыры", "акиира", "акирра",
+            "акки", "аккира", "акии",
             "кира", "киру", "киры", "киро",
-            "аки", "акирка", "акирочка"
+            "аки", "акирка", "акирочка", "акирочку", "акирочки", "акирочке", "акирушка", "акирчик"
         }
 
     def set_speaking(self, state: bool):
@@ -324,6 +331,36 @@ class STTThread(QThread):
             logger.error("[STT Stream Error]: Не удалось открыть поток микрофона: %s", err_str)
         return None
 
+    def _activate_wake_listening(self, vad: SileroVAD) -> tuple[bool, float]:
+        self.followup_timeout = 4.5
+        self.wake_word_detected.emit()
+        self.listening_state_changed.emit(True)
+        vad.reset()
+        ym_manager.duck()
+        return True, time.time()
+
+    def _try_early_wake_word(self, vad: SileroVAD, recognizer) -> tuple[bool, float]:
+        early_audio = vad.get_early_wake_audio(max_pre_roll_chunks=4)
+        if early_audio is None or early_audio.size == 0:
+            return False, 0.0
+        t0 = time.perf_counter()
+        try:
+            early_text = recognizer.transcribe(early_audio).strip()
+        except Exception as e:
+            logger.debug("Early wake transcription skipped: %s", e)
+            return False, 0.0
+        if not early_text:
+            return False, 0.0
+        has_wake, wake_idx = self._contains_wake_word(early_text)
+        if not has_wake:
+            return False, 0.0
+        raw_command = self._extract_command_after_wake(early_text, wake_idx)
+        if raw_command:
+            return False, 0.0
+        stt_ms = (time.perf_counter() - t0) * 1000.0
+        logger.info("stage=stt duration_ms=%.2f mode=early_wake text=%s", stt_ms, early_text)
+        return self._activate_wake_listening(vad)
+
     def _handle_recognized_phrase(
         self,
         text: str,
@@ -351,10 +388,10 @@ class STTThread(QThread):
         has_wake, wake_idx = self._contains_wake_word(text)
 
         if has_wake:
-            self.wake_word_detected.emit()
             self.followup_timeout = 4.5
             raw_command = self._extract_command_after_wake(text, wake_idx)
             if raw_command:
+                self.wake_word_detected.emit()
                 if not self._is_likely_command(raw_command):
                     ym_manager.unduck(100)
                     self.listening_state_changed.emit(False)
@@ -369,10 +406,7 @@ class STTThread(QThread):
                 self.listening_state_changed.emit(False)
                 return False, 0.0
 
-            vad.reset()
-            ym_manager.duck()
-            self.listening_state_changed.emit(True)
-            return True, time.time()
+            return self._activate_wake_listening(vad)
 
         if active_mode:
             if not self._is_likely_command(text):
@@ -429,23 +463,28 @@ class STTThread(QThread):
         active_mode = False
         active_start_time = 0.0
         sample_buffer = np.zeros(0, dtype=np.float32)
-        device_check_counter = 0
-        retry_threshold = 45
+        last_device_check_mono = time.monotonic()
+        retry_interval_sec = 3.0
         whisper_check_ts = 0.0
         cached_whisper_mode = False
+        wake_probe_done = False
 
         self.listening_state_changed.emit(False)
 
         try:
             while self._running and not self._stop_event.is_set() and not self.isInterruptionRequested():
-                device_check_counter += 1
-                check_limit = 45 if (stream is not None and stream.active) else retry_threshold
-                if device_check_counter >= check_limit:
-                    device_check_counter = 0
-
-                    is_stream_dead = (stream is None) or (not stream.active)
-                    new_mic_id, new_mic_name = self._get_default_mic_info()
-                    mic_changed = (new_mic_id is not None and new_mic_id != current_mic_id)
+                now_loop_mono = time.monotonic()
+                is_stream_active = stream is not None and stream.active
+                check_interval = 15.0 if is_stream_active else retry_interval_sec
+                if (now_loop_mono - last_device_check_mono) >= check_interval:
+                    last_device_check_mono = now_loop_mono
+                    is_stream_dead = not is_stream_active
+                    if is_stream_dead or sys.platform == "win32":
+                        new_mic_id, new_mic_name = self._get_default_mic_info()
+                        mic_changed = (new_mic_id is not None and new_mic_id != current_mic_id)
+                    else:
+                        new_mic_id, new_mic_name = current_mic_id, current_mic_name
+                        mic_changed = False
 
                     if (mic_changed or is_stream_dead) and not self._is_tts_active():
                         if stream:
@@ -469,12 +508,12 @@ class STTThread(QThread):
 
                         stream = self._open_stream()
                         if stream:
-                            retry_threshold = 45
+                            retry_interval_sec = 3.0
                             current_mic_id = new_mic_id
                             current_mic_name = new_mic_name
                             logger.info("Microphone switched to: %s", current_mic_name)
                         else:
-                            retry_threshold = min(180, retry_threshold * 2)
+                            retry_interval_sec = min(15.0, retry_interval_sec * 2.0)
 
                 if stream is None:
                     self.msleep(200)
@@ -547,7 +586,27 @@ class STTThread(QThread):
                     if active_mode and vad.is_in_speech:
                         active_start_time = time.time()
 
+                    if not vad.is_in_speech and phrase_f32 is None:
+                        wake_probe_done = False
+
+                    if (
+                        phrase_f32 is None
+                        and not active_mode
+                        and vad.is_in_speech
+                        and not wake_probe_done
+                        and vad.silence_chunks >= VAD_WAKE_EARLY_SILENCE_CHUNKS
+                        and VAD_WAKE_MIN_SPEECH_CHUNKS <= vad.speech_chunk_count <= VAD_WAKE_MAX_SPEECH_CHUNKS
+                    ):
+                        wake_probe_done = True
+                        woke, wake_ts = self._try_early_wake_word(vad, recognizer)
+                        if woke:
+                            active_mode = True
+                            active_start_time = wake_ts
+                            wake_probe_done = False
+                            continue
+
                     if phrase_f32 is not None:
+                        wake_probe_done = False
                         t0 = time.perf_counter()
                         try:
                             text = recognizer.transcribe(phrase_f32).strip()

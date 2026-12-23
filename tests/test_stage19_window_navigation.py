@@ -131,7 +131,7 @@ class TestStage19WindowNavigation(unittest.TestCase):
         try:
             anim1 = animate_window_to_position(win, QPoint(400, 250), persist=False)
             self.assertEqual(anim1.duration(), WHOOSH_DURATION_MS)
-            self.assertEqual(anim1.easingCurve().type(), QEasingCurve.Type.OutBack)
+            self.assertEqual(anim1.easingCurve().type(), QEasingCurve.Type.OutCubic)
             self.assertEqual(anim1.endValue(), QPoint(400, 250))
 
             anim2 = animate_window_to_position(win, QPoint(600, 300), persist=False)

@@ -1,7 +1,7 @@
 import random
 import re
 
-from PyQt6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, QRect
+from PyQt6.QtCore import QEasingCurve, QPoint, QRect, QVariantAnimation
 from PyQt6.QtGui import QCursor, QGuiApplication
 
 from core.logger import get_logger
@@ -11,7 +11,7 @@ logger = get_logger("window_navigator")
 
 WINDOW_EDGE_MARGIN = 16
 WINDOW_NUDGE_STEP = 180
-WHOOSH_DURATION_MS = 260
+WHOOSH_DURATION_MS = 320
 
 MOVE_PHRASES = {
     "default": [
@@ -276,7 +276,25 @@ def _save_window_position(pos: QPoint, is_mini: bool = False) -> None:
         logger.debug("Saving window position skipped: %s", exc)
 
 
-def animate_window_to_position(window, target_pos: QPoint, is_mini: bool = False, persist: bool = True) -> QPropertyAnimation:
+def _set_window_flight_effects_paused(window, paused: bool) -> None:
+    try:
+        bg = getattr(window, "bg_frame", None)
+        if bg is not None and hasattr(bg, "set_transition_paused"):
+            bg.set_transition_paused(paused)
+        mini_mic = getattr(window, "mini_mic", None)
+        if mini_mic is not None and hasattr(mini_mic, "set_transition_paused"):
+            mini_mic.set_transition_paused(paused)
+    except Exception as exc:
+        logger.debug("Whoosh effects pause toggle skipped: %s", exc)
+
+
+def animate_window_to_position(
+    window,
+    target_pos: QPoint,
+    is_mini: bool = False,
+    persist: bool = True,
+    on_finished=None,
+) -> QVariantAnimation:
     prev = getattr(window, "_whoosh_anim", None)
     if prev is not None:
         try:
@@ -284,19 +302,48 @@ def animate_window_to_position(window, target_pos: QPoint, is_mini: bool = False
         except Exception as exc:
             logger.debug("Previous whoosh animation stop skipped: %s", exc)
 
-    anim = QPropertyAnimation(window, b"pos", window)
+    start_pos = QPoint(window.pos())
+    end_pos = QPoint(target_pos)
+    last_applied = [start_pos.x(), start_pos.y()]
+
+    anim = QVariantAnimation(window)
     anim.setDuration(WHOOSH_DURATION_MS)
-    anim.setEasingCurve(QEasingCurve.Type.OutBack)
-    anim.setStartValue(window.pos())
-    anim.setEndValue(target_pos)
-    if persist:
-        anim.finished.connect(lambda: _save_window_position(window.pos(), is_mini=is_mini))
+    anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+    anim.setStartValue(start_pos)
+    anim.setEndValue(end_pos)
+
+    def _on_step(val):
+        if isinstance(val, QPoint):
+            nx, ny = val.x(), val.y()
+            if nx != last_applied[0] or ny != last_applied[1]:
+                last_applied[0] = nx
+                last_applied[1] = ny
+                window.move(nx, ny)
+
+    def _on_done():
+        _set_window_flight_effects_paused(window, False)
+        if window.pos() != end_pos:
+            window.move(end_pos)
+        if persist:
+            _save_window_position(window.pos(), is_mini=is_mini)
+        if callable(on_finished):
+            on_finished()
+
+    anim.valueChanged.connect(_on_step)
+    anim.finished.connect(_on_done)
     window._whoosh_anim = anim
+    _set_window_flight_effects_paused(window, True)
     anim.start()
     return anim
 
 
-def execute_window_move(window, move_target: str, is_mini: bool = False, persist: bool = True) -> tuple[bool, str]:
+def execute_window_move(
+    window,
+    move_target: str,
+    is_mini: bool = False,
+    persist: bool = True,
+    on_finished=None,
+) -> tuple[bool, str]:
     screens = QGuiApplication.screens() or []
     cur_screen = QGuiApplication.screenAt(window.geometry().center()) or QGuiApplication.primaryScreen()
     if cur_screen is None and screens:
@@ -326,7 +373,13 @@ def execute_window_move(window, move_target: str, is_mini: bool = False, persist
     if is_single_monitor or target_pos is None:
         return False, phrase
 
-    animate_window_to_position(window, target_pos, is_mini=is_mini, persist=persist)
+    animate_window_to_position(
+        window,
+        target_pos,
+        is_mini=is_mini,
+        persist=persist,
+        on_finished=on_finished,
+    )
     return True, phrase
 
 
@@ -337,15 +390,32 @@ def handle_whoosh_move_for_main_window(main_window, move_target: str) -> None:
         and main_window.mini_window.isVisible()
     )
     target_win = main_window.mini_window if use_mini else main_window
-    _, phrase = execute_window_move(target_win, move_target, is_mini=use_mini)
-    if not phrase:
-        return
-    chat_history = getattr(main_window, "chat_history", None)
-    if chat_history is not None and hasattr(chat_history, "add_akira_message"):
-        chat_history.add_akira_message(phrase, emotion="happy")
-    elif chat_history is not None:
-        chat_history.append(f"Акира: {phrase}")
-    if not getattr(main_window, "is_game_mode", False) and not getattr(main_window, "is_muted", False):
-        from audio.tts import is_night_whisper_hours
-        use_whisper = is_night_whisper_hours() or bool(getattr(main_window, "config", {}).get("is_whisper_mode", False))
-        main_window.speak_reply(phrase, is_whisper=use_whisper)
+    delivered = {"done": False}
+    phrase_holder = {"text": ""}
+
+    def _deliver_reply():
+        if delivered["done"]:
+            return
+        delivered["done"] = True
+        phrase = phrase_holder["text"]
+        if not phrase:
+            return
+        chat_history = getattr(main_window, "chat_history", None)
+        if chat_history is not None and hasattr(chat_history, "add_akira_message"):
+            chat_history.add_akira_message(phrase, emotion="happy")
+        elif chat_history is not None:
+            chat_history.append(f"Акира: {phrase}")
+        if not getattr(main_window, "is_game_mode", False) and not getattr(main_window, "is_muted", False):
+            from audio.tts import is_night_whisper_hours
+            use_whisper = is_night_whisper_hours() or bool(getattr(main_window, "config", {}).get("is_whisper_mode", False))
+            main_window.speak_reply(phrase, is_whisper=use_whisper)
+
+    moved, phrase = execute_window_move(
+        target_win,
+        move_target,
+        is_mini=use_mini,
+        on_finished=_deliver_reply,
+    )
+    phrase_holder["text"] = phrase
+    if not moved:
+        _deliver_reply()

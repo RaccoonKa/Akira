@@ -16,6 +16,9 @@ VAD_DAY_THRESHOLD = 0.45
 VAD_WHISPER_THRESHOLD = 0.26
 VAD_SILENCE_CHUNKS_NORMAL = 19
 VAD_SILENCE_CHUNKS_ACTIVE = 25
+VAD_WAKE_EARLY_SILENCE_CHUNKS = 4
+VAD_WAKE_MIN_SPEECH_CHUNKS = 4
+VAD_WAKE_MAX_SPEECH_CHUNKS = 48
 VAD_MAX_UTTERANCE_CHUNKS = 469
 VAD_IDLE_RESET_CHUNKS = 64
 
@@ -53,6 +56,7 @@ class SileroVAD:
         self._pre_roll: collections.deque[np.ndarray] = collections.deque(maxlen=VAD_PRE_ROLL_CHUNKS)
         self._speech_chunks: list[np.ndarray] = []
         self._in_speech = False
+        self._pre_roll_count = 0
         self._silence_chunks = 0
         self._idle_chunks = 0
 
@@ -65,12 +69,30 @@ class SileroVAD:
         self._pre_roll.clear()
         self._speech_chunks.clear()
         self._in_speech = False
+        self._pre_roll_count = 0
         self._silence_chunks = 0
         self._idle_chunks = 0
 
     @property
     def is_in_speech(self) -> bool:
         return self._in_speech
+
+    @property
+    def silence_chunks(self) -> int:
+        return self._silence_chunks
+
+    @property
+    def speech_chunk_count(self) -> int:
+        return max(0, len(self._speech_chunks) - self._pre_roll_count)
+
+    def get_early_wake_audio(self, max_pre_roll_chunks: int = 4) -> np.ndarray | None:
+        if not self._speech_chunks:
+            return None
+        trim_start = max(0, self._pre_roll_count - max(0, int(max_pre_roll_chunks)))
+        sliced = self._speech_chunks[trim_start:]
+        if not sliced:
+            return None
+        return np.concatenate(sliced).astype(np.float32, copy=False)
 
     def predict_chunk(self, chunk_f32: np.ndarray) -> float:
         arr = np.asarray(chunk_f32, dtype=np.float32).reshape(-1)
@@ -113,6 +135,7 @@ class SileroVAD:
                 self._silence_chunks = 0
                 self._idle_chunks = 0
                 self._speech_chunks = list(self._pre_roll)
+                self._pre_roll_count = len(self._speech_chunks)
                 self._pre_roll.clear()
             else:
                 self._idle_chunks += 1
@@ -131,6 +154,7 @@ class SileroVAD:
             phrase = np.concatenate(self._speech_chunks).astype(np.float32, copy=False)
             self._speech_chunks.clear()
             self._in_speech = False
+            self._pre_roll_count = 0
             self._silence_chunks = 0
             self._idle_chunks = 0
             self.reset_states()

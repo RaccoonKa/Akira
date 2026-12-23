@@ -339,8 +339,8 @@ class MainWindow(QWidget):
         self._schedule_ambient_chatter()
 
         screen = QGuiApplication.primaryScreen()
-        raw_hz = int(round(screen.refreshRate())) if screen else 144
-        auto_fps = max(120, min(144, raw_hz)) if raw_hz > 0 else 144
+        raw_hz = int(round(screen.refreshRate())) if screen else 60
+        auto_fps = max(60, min(144, raw_hz)) if raw_hz > 0 else 60
         self.apply_framerate(auto_fps)
 
         self.apply_theme(self.current_theme, initial=True)

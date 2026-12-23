@@ -3406,8 +3406,8 @@ class StudioFrame(QFrame):
         self.aura_speed_mult = 60.0 / 144.0
         self.anim_timer = QTimer(self)
         self.anim_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.anim_timer.setInterval(7)
         self.anim_timer.timeout.connect(self._animate_aura)
-        self.anim_timer.start(7)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 8, 14, 10)
@@ -3494,8 +3494,15 @@ class StudioFrame(QFrame):
         super().showEvent(event)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAutoFillBackground(False)
+        if hasattr(self, "anim_timer") and not self.anim_timer.isActive():
+            self.anim_timer.start()
         if hasattr(self, 'dock') and hasattr(self.dock, 'model_combo'):
             self.dock.model_combo.refresh_models()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        if hasattr(self, "anim_timer") and self.anim_timer.isActive():
+            self.anim_timer.stop()
 
     def _init_session_from_db(self):
         sessions = studio_db.get_sessions()
@@ -3652,11 +3659,17 @@ class StudioFrame(QFrame):
         self.anim_timer.setInterval(max(1, round(1000.0 / safe_fps)))
 
     def _animate_aura(self):
+        if not self.isVisible():
+            return
         rate = min(1.0, 0.045 * self.aura_speed_mult)
         h_diff = (self.target_h - self.cur_h + 180.0) % 360.0 - 180.0
+        s_diff = self.target_s - self.cur_s
+        v_diff = self.target_v - self.cur_v
+        if abs(h_diff) < 0.05 and abs(s_diff) < 0.05 and abs(v_diff) < 0.05:
+            return
         self.cur_h = (self.cur_h + h_diff * rate) % 360.0
-        self.cur_s += (self.target_s - self.cur_s) * rate
-        self.cur_v += (self.target_v - self.cur_v) * rate
+        self.cur_s += s_diff * rate
+        self.cur_v += v_diff * rate
         if hasattr(self, "thinking_status") and self.thinking_status.isVisible():
             self.thinking_status.set_accent_color(
                 QColor.fromHsv(int(self.cur_h), int(self.cur_s), int(self.cur_v))

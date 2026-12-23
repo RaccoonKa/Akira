@@ -17,7 +17,8 @@ from PyQt6.QtCore import (
 )
 from PyQt6.QtGui import (
     QPainter, QPen, QColor, QLinearGradient, QBrush, QPainterPath,
-    QFont, QFontMetrics, QFontDatabase, QGuiApplication, QIcon, QPixmap, QCursor
+    QFont, QFontMetrics, QFontDatabase, QGuiApplication, QIcon, QPixmap, QCursor,
+    QDesktopServices,
 )
 from PyQt6.QtSvg import QSvgRenderer
 from PyQt6.QtMultimedia import QSoundEffect
@@ -1837,7 +1838,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         main_layout.setSpacing(6)
 
         header_layout = QHBoxLayout()
-        header_layout.setContentsMargins(4, 2, 4, 2)
+        header_layout.setContentsMargins(4, 2, 10, 2)
         header_layout.setSpacing(6)
 
         title = QLabel("ПАРАМЕТРЫ СИСТЕМЫ")
@@ -1852,7 +1853,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
 
         header_layout.addStretch()
 
-        author_label = QLabel("Created by Svetozar")
+        author_label = QLabel("Created by RaccoonKa")
         author_label.setObjectName("AuthorLabel")
         author_label.setFont(QFont(self.font_family, 8))
         header_layout.addWidget(author_label, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -2645,6 +2646,68 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         self.card_finops.add_widget(limits_cell)
         scroll_layout.addWidget(self.card_finops)
 
+        self.card_support = BentoCard("ПОДДЕРЖКА", self.font_family, self, expanded=False)
+        lbl_support_desc = QLabel("Если есть вопросы, идеи или нашли баг — напишите автору:")
+        lbl_support_desc.setObjectName("ToggleLabel")
+        lbl_support_desc.setFont(QFont(self.font_family, 9))
+        lbl_support_desc.setWordWrap(True)
+        self.card_support.add_widget(lbl_support_desc)
+
+        support_row = QHBoxLayout()
+        support_row.setContentsMargins(0, 2, 0, 0)
+        support_row.setSpacing(6)
+
+        cell_vk = QFrame(self.card_support.content_widget)
+        cell_vk.setObjectName("BentoCell")
+        vk_l = QVBoxLayout(cell_vk)
+        vk_l.setContentsMargins(8, 7, 8, 7)
+        vk_l.setSpacing(4)
+        lbl_vk_title = QLabel("VK")
+        lbl_vk_title.setObjectName("BentoCellTitle")
+        lbl_vk_title.setFont(QFont(self.font_family, 8))
+        vk_l.addWidget(lbl_vk_title)
+        self.lbl_support_vk = QLabel("@raccoonkich")
+        self.lbl_support_vk.setObjectName("BentoStatusActive")
+        self.lbl_support_vk.setFont(QFont(self.font_family, 9))
+        vk_l.addWidget(self.lbl_support_vk)
+        self.btn_support_vk = QPushButton("НАПИСАТЬ", cell_vk)
+        self.btn_support_vk.setObjectName("BentoActionBtn")
+        self.btn_support_vk.setProperty("compact", "true")
+        self.btn_support_vk.setFixedHeight(24)
+        self.btn_support_vk.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_support_vk.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl("https://vk.com/raccoonkich"))
+        )
+        vk_l.addWidget(self.btn_support_vk)
+        support_row.addWidget(cell_vk, 1)
+
+        cell_tg = QFrame(self.card_support.content_widget)
+        cell_tg.setObjectName("BentoCell")
+        tg_l = QVBoxLayout(cell_tg)
+        tg_l.setContentsMargins(8, 7, 8, 7)
+        tg_l.setSpacing(4)
+        lbl_tg_title = QLabel("TELEGRAM")
+        lbl_tg_title.setObjectName("BentoCellTitle")
+        lbl_tg_title.setFont(QFont(self.font_family, 8))
+        tg_l.addWidget(lbl_tg_title)
+        self.lbl_support_tg = QLabel("@raccoonka")
+        self.lbl_support_tg.setObjectName("BentoStatusActive")
+        self.lbl_support_tg.setFont(QFont(self.font_family, 9))
+        tg_l.addWidget(self.lbl_support_tg)
+        self.btn_support_tg = QPushButton("НАПИСАТЬ", cell_tg)
+        self.btn_support_tg.setObjectName("BentoActionBtn")
+        self.btn_support_tg.setProperty("compact", "true")
+        self.btn_support_tg.setFixedHeight(24)
+        self.btn_support_tg.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_support_tg.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl("https://t.me/raccoonka"))
+        )
+        tg_l.addWidget(self.btn_support_tg)
+        support_row.addWidget(cell_tg, 1)
+
+        self.card_support.add_layout(support_row)
+        scroll_layout.addWidget(self.card_support)
+
         self.card_upd = BentoCard("СИСТЕМНОЕ ОБНОВЛЕНИЕ", self.font_family, self, expanded=False)
         row_upd = QHBoxLayout()
         self.lbl_current_ver = QLabel(f"v{CURRENT_VERSION}")
@@ -2683,6 +2746,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
             self.card_bio,
             self.card_cloud,
             self.card_finops,
+            self.card_support,
             self.card_upd,
         ]
 

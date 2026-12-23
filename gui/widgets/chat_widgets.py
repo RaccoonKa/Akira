@@ -367,6 +367,10 @@ class AkiraMicWidget(QFrame):
         self.target_fps = 144
         self.speed_mult = 60.0 / 144.0
         self._transition_paused = False
+        self._last_anim_mono = time.monotonic()
+        self._paint_color = QColor()
+        self._paint_brush = QBrush(Qt.BrushStyle.SolidPattern)
+        self._paint_rect = QRectF()
 
         self.timer = QTimer(self)
         self.timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -453,11 +457,13 @@ class AkiraMicWidget(QFrame):
             if self.timer.isActive():
                 self.timer.stop()
         elif self.isVisible() and not self.timer.isActive():
+            self._last_anim_mono = time.monotonic()
             interval = max(1, round(1000.0 / max(1, int(self.target_fps))))
             self.timer.start(interval)
 
     def showEvent(self, event):
         super().showEvent(event)
+        self._last_anim_mono = time.monotonic()
         if not getattr(self, "_transition_paused", False) and not self.timer.isActive():
             interval = max(1, round(1000.0 / max(1, int(self.target_fps))))
             self.timer.start(interval)
@@ -572,6 +578,8 @@ class AkiraMicWidget(QFrame):
             self.trigger_wake_effect()
 
     def on_audio_data(self, impulse: float, hue: float, is_music: bool):
+        if not self.isVisible():
+            return
         if self.is_speaking or self.is_listening or self.is_processing:
             self.target_impulse = 0.0
             return
@@ -588,10 +596,15 @@ class AkiraMicWidget(QFrame):
             self.sound_presence = max(0.0, self.sound_presence - 0.02)
 
     def animate(self):
-        self.pulse += 0.015 * self.speed_mult
-        self.beat_impulse += (self.target_impulse - self.beat_impulse) * 0.05 * self.speed_mult
-        self.target_impulse *= math.pow(0.93, self.speed_mult)
-        self.sound_presence = max(0.0, self.sound_presence - 0.003 * self.speed_mult)
+        now_m = time.monotonic()
+        dt = now_m - self._last_anim_mono
+        self._last_anim_mono = now_m
+        step_mult = min(3.0, max(0.05, dt * 60.0)) if dt > 0.0 else self.speed_mult
+
+        self.pulse += 0.015 * step_mult
+        self.beat_impulse += (self.target_impulse - self.beat_impulse) * min(1.0, 0.05 * step_mult)
+        self.target_impulse *= math.pow(0.93, step_mult)
+        self.sound_presence = max(0.0, self.sound_presence - 0.003 * step_mult)
 
         if self.is_listening:
             target_boost = 0.15
@@ -604,44 +617,44 @@ class AkiraMicWidget(QFrame):
             self.music_blend = 0.0
         else:
             target_boost = 0.0
-            self.music_blend = min(1.0, self.music_blend + 0.012 * self.speed_mult)
+            self.music_blend = min(1.0, self.music_blend + 0.012 * step_mult)
 
-        self.boost += (target_boost - self.boost) * 0.08 * self.speed_mult
+        self.boost += (target_boost - self.boost) * min(1.0, 0.08 * step_mult)
         effective_boost = (
             self.boost
             if (self.is_listening or self.is_processing)
             else max(self.boost, self.beat_impulse * 2.8)
         )
 
-        self.music_flow_hue = (self.music_flow_hue + 0.20 * self.speed_mult) % 360.0
+        self.music_flow_hue = (self.music_flow_hue + 0.20 * step_mult) % 360.0
 
         if self.is_listening:
-            self.listening_hue = (self.listening_hue + 0.9 * self.speed_mult) % 360.0
+            self.listening_hue = (self.listening_hue + 0.9 * step_mult) % 360.0
             target_h = self.listening_hue
             target_s = 230.0
             target_v = 135.0 if self.current_theme == "light" else 255.0
-            color_rate = 0.08 * self.speed_mult
+            color_rate = min(1.0, 0.08 * step_mult)
         elif getattr(self, "_ny_mode_until", 0.0) > 0:
-            if time.monotonic() < self._ny_mode_until:
+            if now_m < self._ny_mode_until:
                 blend = (math.sin(self.pulse * 2.2) + 1.0) * 0.5
                 target_h = 42.0 + (190.0 - 42.0) * blend
                 target_s = 220.0 if self.current_theme == "light" else 195.0
                 target_v = 205.0 if self.current_theme == "light" else 255.0
-                color_rate = 0.06 * self.speed_mult
+                color_rate = min(1.0, 0.06 * step_mult)
             else:
                 self._ny_mode_until = 0.0
                 target_h, target_s, target_v = self.emotion_palette.get(
                     self.target_emotion, self.emotion_palette["neutral"]
                 )
-                color_rate = 0.03 * self.speed_mult
+                color_rate = min(1.0, 0.03 * step_mult)
         elif self.target_emotion != "neutral":
             target_h, target_s, target_v = self.emotion_palette[self.target_emotion]
-            color_rate = 0.045 * self.speed_mult
+            color_rate = min(1.0, 0.045 * step_mult)
         elif self.is_processing:
             target_h = 36.0
             target_s = 210.0 if self.current_theme == "light" else 80.0
             target_v = 130.0 if self.current_theme == "light" else 255.0
-            color_rate = 0.05 * self.speed_mult
+            color_rate = min(1.0, 0.05 * step_mult)
         elif self.sound_presence > 0.05 or (self.beat_impulse > 0.01 and self.music_blend > 0.1):
             target_h = self.music_flow_hue
             if self.current_theme == "light":
@@ -652,20 +665,20 @@ class AkiraMicWidget(QFrame):
                 max_s = 225.0
                 target_s = base_s + (max_s - base_s) * min(1.0, self.sound_presence * 1.5)
                 target_v = 255.0
-            color_rate = 0.035 * self.speed_mult
+            color_rate = min(1.0, 0.035 * step_mult)
         else:
             target_h, target_s, target_v = self.emotion_palette["neutral"]
-            color_rate = 0.03 * self.speed_mult
+            color_rate = min(1.0, 0.03 * step_mult)
 
         h_diff = (target_h - self.current_color_hue + 180.0) % 360.0 - 180.0
         self.current_color_hue = (self.current_color_hue + h_diff * color_rate) % 360.0
         self.current_color_sat += (target_s - self.current_color_sat) * color_rate
         self.current_color_val += (target_v - self.current_color_val) * color_rate
 
+        angle_mult = (1.0 + effective_boost) * step_mult
+        two_pi = math.pi * 2.0
         for p in self.particles:
-            p["accum_angle"] = (p["accum_angle"] + p["speed"] * (1.0 + effective_boost) * self.speed_mult) % (
-                math.pi * 2
-            )
+            p["accum_angle"] = (p["accum_angle"] + p["speed"] * angle_mult) % two_pi
 
         self.update()
 
@@ -710,22 +723,38 @@ class AkiraMicWidget(QFrame):
             painter.setBrush(QBrush(mic_glow))
             painter.drawEllipse(QPointF(cx, cy), 112.0, 112.0)
 
+        paint_col = self._paint_color
+        paint_brush = self._paint_brush
+        paint_rect = self._paint_rect
+        base_r, base_g, base_b = base_col.red(), base_col.green(), base_col.blue()
+        is_light = self.current_theme == "light"
+        rad_focus = -8.0 if self.is_processing else 0.0
+        impulse_rad = active_impulse * 22.0
+        impulse_sz = active_impulse * 1.8
+        alpha_scale = 0.85 if self.boost < 0.6 and active_impulse < 0.01 else 1.0
+        morph_scale = self.morph_scale
+        half_pi = math.pi * 0.5
+        cos_fn = math.cos
+        sin_fn = math.sin
+        draw_ellipse = painter.drawEllipse
+        set_brush = painter.setBrush
+
         for p in self.particles:
-            if t_val < p["delay"]:
+            delay = p["delay"]
+            if t_val < delay:
                 continue
 
-            local_t = min(1.0, (t_val - p["delay"]) / (1.0 - p["delay"]))
-            u = math.sin(local_t * (math.pi / 2))
-
+            local_t = min(1.0, (t_val - delay) / (1.0 - delay))
             cur_angle = p["accum_angle"]
-            rad_focus = -8.0 if self.is_processing else 0.0
+            p_size = p["size"]
             target_rad = (
-                p["r"] + rad_focus + (p_val * (1 if p["size"] > 1.2 else -1)) + (active_impulse * 22.0)
-            ) * self.morph_scale
-            target_x = cx + math.cos(cur_angle) * target_rad
-            target_y = cy + math.sin(cur_angle) * target_rad
+                p["r"] + rad_focus + (p_val if p_size > 1.2 else -p_val) + impulse_rad
+            ) * morph_scale
+            target_x = cx + cos_fn(cur_angle) * target_rad
+            target_y = cy + sin_fn(cur_angle) * target_rad
 
-            if u < 1.0:
+            if local_t < 1.0:
+                u = sin_fn(local_t * half_pi)
                 p0 = (p["x_start"], cy + p["y_start_off"])
                 p1 = (cx + p["p1_x_off"], cy + p["p1_y_off"])
                 p2 = (cx + p["p2_x_off"], cy + p["p2_y_off"])
@@ -734,18 +763,20 @@ class AkiraMicWidget(QFrame):
             else:
                 px, py = target_x, target_y
 
-            col = QColor(base_col)
-            base_alpha = p["alpha"] * (0.85 if self.boost < 0.6 and active_impulse < 0.01 else 1.0)
-            if self.current_theme == "light":
-                alpha = int(min(255, base_alpha * 1.35 * min(1.0, local_t * 2.0)))
+            base_alpha = p["alpha"] * alpha_scale
+            if is_light:
+                alpha = int(min(255.0, base_alpha * 1.35 * min(1.0, local_t * 2.0)))
+                sz = p_size * 1.45 + impulse_sz
             else:
                 alpha = int(base_alpha * min(1.0, local_t * 1.8))
-            col.setAlpha(alpha)
+                sz = p_size + impulse_sz
 
-            painter.setBrush(QBrush(col))
-            base_sz = p["size"] * 1.45 if self.current_theme == "light" else p["size"]
-            sz = base_sz + (active_impulse * 1.8)
-            painter.drawEllipse(QRectF(px - sz / 2.0, py - sz / 2.0, sz, sz))
+            paint_col.setRgb(base_r, base_g, base_b, alpha)
+            paint_brush.setColor(paint_col)
+            set_brush(paint_brush)
+            half_sz = sz * 0.5
+            paint_rect.setRect(px - half_sz, py - half_sz, sz, sz)
+            draw_ellipse(paint_rect)
 
     def mouseMoveEvent(self, event):
         if self.intro_progress < 0.95:
@@ -1831,6 +1862,11 @@ class BackgroundFrame(QFrame):
         self.mic_widget = None
         self.wave_phase = 0.0
         self.speed_mult = 60.0 / 144.0
+        self._bg_fps = 60
+        self._last_bg_mono = time.monotonic()
+        self._paint_color = QColor()
+        self._paint_brush = QBrush(Qt.BrushStyle.SolidPattern)
+        self._paint_rect = QRectF()
         self._transition_paused = False
         self._reveal_width = None
         self._reveal_anchor_right = True
@@ -1869,9 +1905,17 @@ class BackgroundFrame(QFrame):
         for _ in range(int(dust_count)):
             curve = random.choice([0, 0, 0, 1, 1, 2])
             spread = random.gauss(0, 12) if random.random() < 0.7 else random.gauss(0, 26)
+            t_param = random.uniform(0.0, 1.0)
+            u_param = 1.0 - t_param
+            uu_param = u_param * u_param
+            tt_param = t_param * t_param
             self.dust_cloud.append({
                 "curve_idx": curve,
-                "t": random.uniform(0.0, 1.0),
+                "t": t_param,
+                "w0": uu_param * u_param,
+                "w1": 3.0 * uu_param * t_param,
+                "w2": 3.0 * u_param * tt_param,
+                "w3": tt_param * t_param,
                 "offset_x": random.gauss(0, 14),
                 "offset_y": spread,
                 "size": random.uniform(0.6, 1.6),
@@ -1902,13 +1946,15 @@ class BackgroundFrame(QFrame):
             if hasattr(self, "timer") and self.timer.isActive():
                 self.timer.stop()
         elif self.isVisible() and hasattr(self, "timer") and not self.timer.isActive():
-            fps = max(1, int(round(60.0 / max(0.1, self.speed_mult))))
+            self._last_bg_mono = time.monotonic()
+            fps = max(1, min(60, int(getattr(self, "_bg_fps", 60))))
             self.timer.start(max(1, round(1000.0 / fps)))
 
     def showEvent(self, event):
         super().showEvent(event)
+        self._last_bg_mono = time.monotonic()
         if not getattr(self, "_transition_paused", False) and hasattr(self, "timer") and not self.timer.isActive():
-            fps = max(1, int(round(60.0 / max(0.1, self.speed_mult))))
+            fps = max(1, min(60, int(getattr(self, "_bg_fps", 60))))
             self.timer.start(max(1, round(1000.0 / fps)))
 
     def hideEvent(self, event):
@@ -1925,7 +1971,8 @@ class BackgroundFrame(QFrame):
         self.update()
 
     def set_framerate(self, fps: int):
-        safe_fps = max(1, int(fps))
+        safe_fps = max(1, min(60, int(fps)))
+        self._bg_fps = safe_fps
         self.speed_mult = 60.0 / safe_fps
         interval = max(1, round(1000.0 / safe_fps))
         self.timer.setInterval(interval)
@@ -1996,14 +2043,18 @@ class BackgroundFrame(QFrame):
         self.update()
 
     def animate_bg(self):
-        self.wave_phase += 0.005 * self.speed_mult
+        now_m = time.monotonic()
+        dt = now_m - self._last_bg_mono
+        self._last_bg_mono = now_m
+        step_mult = min(3.0, max(0.05, dt * 60.0)) if dt > 0.0 else self.speed_mult
+
+        self.wave_phase += 0.005 * step_mult
         for star in self.stars:
-            star["phase"] += star["speed"] * self.speed_mult
+            star["phase"] += star["speed"] * step_mult
         for d in self.dust_cloud:
-            d["twinkle_phase"] += d["twinkle_speed"] * self.speed_mult
+            d["twinkle_phase"] += d["twinkle_speed"] * step_mult
 
         if self._ny_active:
-            now_m = time.monotonic()
             vr = self.visible_rect()
             vw = max(160, vr.width())
             vh = max(160, self.height())
@@ -2018,9 +2069,9 @@ class BackgroundFrame(QFrame):
 
             alive_flakes = []
             for fl in self._ny_snowflakes:
-                fl["phase"] += fl["sway_speed"] * self.speed_mult
-                fl["y"] += fl["vy"] * self.speed_mult
-                fl["x"] += math.sin(fl["phase"]) * 0.45 * self.speed_mult
+                fl["phase"] += fl["sway_speed"] * step_mult
+                fl["y"] += fl["vy"] * step_mult
+                fl["x"] += math.sin(fl["phase"]) * 0.45 * step_mult
                 if fl["y"] > vh + 8:
                     if fading_out:
                         continue
@@ -2030,14 +2081,15 @@ class BackgroundFrame(QFrame):
             self._ny_snowflakes = alive_flakes
 
             alive_bursts = []
+            drag_factor = math.pow(0.975, step_mult)
             for burst in self._ny_fireworks:
                 alive_sparks = []
                 for sp in burst:
-                    sp["x"] += sp["vx"] * self.speed_mult
-                    sp["y"] += sp["vy"] * self.speed_mult
-                    sp["vx"] *= math.pow(0.975, self.speed_mult)
-                    sp["vy"] = sp["vy"] * math.pow(0.975, self.speed_mult) + 0.032 * self.speed_mult
-                    sp["life"] -= sp["decay"] * self.speed_mult
+                    sp["x"] += sp["vx"] * step_mult
+                    sp["y"] += sp["vy"] * step_mult
+                    sp["vx"] *= drag_factor
+                    sp["vy"] = sp["vy"] * drag_factor + 0.032 * step_mult
+                    sp["life"] -= sp["decay"] * step_mult
                     if sp["life"] > 0.02:
                         alive_sparks.append(sp)
                 if alive_sparks:
@@ -2111,45 +2163,67 @@ class BackgroundFrame(QFrame):
         ]
 
         right_edge = vr_x + vr_w
+        paint_col = self._paint_color
+        paint_brush = self._paint_brush
+        paint_rect = self._paint_rect
+        sin_fn = math.sin
+        set_brush = painter.setBrush
+        draw_ellipse = painter.drawEllipse
+        is_light = self.current_theme == "light"
+        star_r, star_g, star_b = (17, 19, 24) if is_light else (222, 215, 196)
+        star_base = 25.0 if is_light else 20.0
+        star_span = 130.0 if is_light else 210.0
+
+        painter.setPen(Qt.PenStyle.NoPen)
         for star in self.stars:
             sx = right_edge - star["offset_right"]
             if sx < vr_x:
                 continue
             sy = star["ry"] * vr_h
-            twinkle = (math.sin(star["phase"]) + 1) / 2
+            twinkle = (sin_fn(star["phase"]) + 1.0) * 0.5
             sz = star["size"]
-
-            painter.setPen(Qt.PenStyle.NoPen)
-            if self.current_theme == "light":
-                alpha = int(25 + twinkle * 130)
-                star_col = QColor(17, 19, 24, alpha)
-            else:
-                alpha = int(20 + twinkle * 210)
-                star_col = QColor(222, 215, 196, alpha)
-
-            painter.setBrush(QBrush(star_col))
-            painter.drawEllipse(QRectF(sx - sz, sy - sz, sz * 2, sz * 2))
+            alpha = int(star_base + twinkle * star_span)
+            paint_col.setRgb(star_r, star_g, star_b, alpha)
+            paint_brush.setColor(paint_col)
+            set_brush(paint_brush)
+            paint_rect.setRect(sx - sz, sy - sz, sz * 2.0, sz * 2.0)
+            draw_ellipse(paint_rect)
 
         rgb_palette = self._dust_rgb_palettes.get(self.current_theme, self._dust_rgb_palettes["dark"])
         palette_len = len(rgb_palette)
+        curve_coords = tuple(
+            (p0[0], p0[1], p1[0], p1[1], p2[0], p2[1], p3[0], p3[1])
+            for p0, p1, p2, p3 in curves
+        )
+        min_x = vr_x - 4.0
+        max_x = right_edge + 4.0
+        max_y = vr_h + 4.0
 
-        painter.setPen(Qt.PenStyle.NoPen)
         for d in self.dust_cloud:
-            p0, p1, p2, p3 = curves[d["curve_idx"]]
-            bx, by = self._get_bezier_point(p0, p1, p2, p3, d["t"])
-            px = bx + d["offset_x"]
-            py = by + d["offset_y"]
+            p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y = curve_coords[d["curve_idx"]]
+            w0 = d["w0"]
+            w1 = d["w1"]
+            w2 = d["w2"]
+            w3 = d["w3"]
+            px = w0 * p0x + w1 * p1x + w2 * p2x + w3 * p3x + d["offset_x"]
+            if px < min_x or px > max_x:
+                continue
+            py = w0 * p0y + w1 * p1y + w2 * p2y + w3 * p3y + d["offset_y"]
+            if py < -4.0 or py > max_y:
+                continue
 
-            twinkle = (math.sin(d["twinkle_phase"]) + 1) / 2
+            twinkle = (sin_fn(d["twinkle_phase"]) + 1.0) * 0.5
             alpha = int(d["alpha"] * (0.5 + 0.5 * twinkle))
 
             r, g, b = rgb_palette[d["palette_idx"] % palette_len]
-            col = QColor(r, g, b, alpha)
+            paint_col.setRgb(r, g, b, alpha)
+            paint_brush.setColor(paint_col)
+            set_brush(paint_brush)
 
             sz = d["size"]
-
-            painter.setBrush(col)
-            painter.drawEllipse(QRectF(px - sz / 2.0, py - sz / 2.0, sz, sz))
+            half_sz = sz * 0.5
+            paint_rect.setRect(px - half_sz, py - half_sz, sz, sz)
+            draw_ellipse(paint_rect)
 
         if self._ny_active:
             now_m = time.monotonic()

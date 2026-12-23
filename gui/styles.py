@@ -448,7 +448,7 @@ QPushButton#UpdateNotificationBadge:hover {
 QLabel#AuthorLabel {
     color: rgba(255, 255, 255, 0.30);
     font-size: 9px;
-    letter-spacing: 1px;
+    letter-spacing: 0.6px;
     padding-bottom: 2px;
     text-transform: uppercase;
 }
@@ -1319,7 +1319,7 @@ QPushButton#UpdateNotificationBadge:hover {
 QLabel#AuthorLabel {
     color: #111318;
     font-size: 9px;
-    letter-spacing: 1px;
+    letter-spacing: 0.6px;
     padding-bottom: 2px;
     text-transform: uppercase;
     

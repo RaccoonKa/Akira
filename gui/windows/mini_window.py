@@ -1,5 +1,6 @@
 import math
 import random
+import time
 from PyQt6.QtWidgets import QWidget, QHBoxLayout, QPushButton, QLineEdit
 from PyQt6.QtCore import Qt, QPoint, QRectF, QTimer, QVariantAnimation, QEasingCurve, pyqtSignal, QSize, QByteArray, QPointF
 from PyQt6.QtGui import QPainter, QPen, QColor, QLinearGradient, QBrush, QPainterPath, QFont, QIcon, QPixmap
@@ -61,11 +62,15 @@ class AkiraMiniMicWidget(QWidget):
         self.target_fps = 144
         self.speed_mult = 60.0 / 144.0
         self._transition_paused = False
+        self._last_anim_mono = time.monotonic()
+        self._paint_color = QColor()
+        self._paint_brush = QBrush(Qt.BrushStyle.SolidPattern)
+        self._paint_rect = QRectF()
 
         self.timer = QTimer(self)
         self.timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.timer.setInterval(7)
         self.timer.timeout.connect(self.animate)
-        self.timer.start(7)
 
         self.pulse = 0.0
         self.boost = 0.0
@@ -143,10 +148,12 @@ class AkiraMiniMicWidget(QWidget):
             if self.timer.isActive():
                 self.timer.stop()
         elif self.isVisible() and not self.timer.isActive():
+            self._last_anim_mono = time.monotonic()
             self.timer.start(max(1, round(1000.0 / max(1, int(self.target_fps)))))
 
     def showEvent(self, event):
         super().showEvent(event)
+        self._last_anim_mono = time.monotonic()
         if not getattr(self, "_transition_paused", False) and not self.timer.isActive():
             self.timer.start(max(1, round(1000.0 / max(1, int(self.target_fps)))))
 
@@ -237,6 +244,8 @@ class AkiraMiniMicWidget(QWidget):
             self.trigger_wake_effect()
 
     def on_audio_data(self, impulse: float, hue: float, is_music: bool):
+        if not self.isVisible():
+            return
         if self.is_speaking or self.is_listening or self.is_processing:
             self.target_impulse = 0.0
             return
@@ -252,10 +261,15 @@ class AkiraMiniMicWidget(QWidget):
             self.sound_presence = max(0.0, self.sound_presence - 0.02)
 
     def animate(self):
-        self.pulse += 0.015 * self.speed_mult
-        self.beat_impulse += (self.target_impulse - self.beat_impulse) * 0.05 * self.speed_mult
-        self.target_impulse *= math.pow(0.93, self.speed_mult)
-        self.sound_presence = max(0.0, self.sound_presence - 0.003 * self.speed_mult)
+        now_m = time.monotonic()
+        dt = now_m - self._last_anim_mono
+        self._last_anim_mono = now_m
+        step_mult = min(3.0, max(0.05, dt * 60.0)) if dt > 0.0 else self.speed_mult
+
+        self.pulse += 0.015 * step_mult
+        self.beat_impulse += (self.target_impulse - self.beat_impulse) * min(1.0, 0.05 * step_mult)
+        self.target_impulse *= math.pow(0.93, step_mult)
+        self.sound_presence = max(0.0, self.sound_presence - 0.003 * step_mult)
 
         if self.is_listening:
             target_boost = 0.15
@@ -268,38 +282,37 @@ class AkiraMiniMicWidget(QWidget):
             self.music_blend = 0.0
         else:
             target_boost = 0.0
-            self.music_blend = min(1.0, self.music_blend + 0.012 * self.speed_mult)
+            self.music_blend = min(1.0, self.music_blend + 0.012 * step_mult)
 
-        self.boost += (target_boost - self.boost) * 0.08 * self.speed_mult
+        self.boost += (target_boost - self.boost) * min(1.0, 0.08 * step_mult)
         effective_boost = self.boost if (self.is_listening or self.is_processing) else max(self.boost, self.beat_impulse * 2.8)
-        self.music_flow_hue = (self.music_flow_hue + 0.20 * self.speed_mult) % 360.0
+        self.music_flow_hue = (self.music_flow_hue + 0.20 * step_mult) % 360.0
 
         if self.is_listening:
-            self.listening_hue = (self.listening_hue + 0.9 * self.speed_mult) % 360.0
+            self.listening_hue = (self.listening_hue + 0.9 * step_mult) % 360.0
             target_h = self.listening_hue
             target_s = 220.0
             target_v = 110.0 if self.current_theme == "light" else 255.0
-            color_rate = 0.08 * self.speed_mult
+            color_rate = min(1.0, 0.08 * step_mult)
         elif getattr(self, "_ny_mode_until", 0.0) > 0:
-            import time as _time
-            if _time.monotonic() < self._ny_mode_until:
+            if now_m < self._ny_mode_until:
                 blend = (math.sin(self.pulse * 2.2) + 1.0) * 0.5
                 target_h = 42.0 + (190.0 - 42.0) * blend
                 target_s = 215.0 if self.current_theme == "light" else 190.0
                 target_v = 165.0 if self.current_theme == "light" else 255.0
-                color_rate = 0.06 * self.speed_mult
+                color_rate = min(1.0, 0.06 * step_mult)
             else:
                 self._ny_mode_until = 0.0
                 target_h, target_s, target_v = self.emotion_palette.get(self.target_emotion, self.emotion_palette["neutral"])
-                color_rate = 0.03 * self.speed_mult
+                color_rate = min(1.0, 0.03 * step_mult)
         elif self.target_emotion != "neutral":
             target_h, target_s, target_v = self.emotion_palette[self.target_emotion]
-            color_rate = 0.045 * self.speed_mult
+            color_rate = min(1.0, 0.045 * step_mult)
         elif self.is_processing:
             target_h = 42.0
             target_s = 180.0 if self.current_theme == "light" else 80.0
             target_v = 100.0 if self.current_theme == "light" else 255.0
-            color_rate = 0.05 * self.speed_mult
+            color_rate = min(1.0, 0.05 * step_mult)
         elif self.sound_presence > 0.05 or (self.beat_impulse > 0.01 and self.music_blend > 0.1):
             target_h = self.music_flow_hue
             if self.current_theme == "light":
@@ -310,18 +323,20 @@ class AkiraMiniMicWidget(QWidget):
                 max_s = 225.0
                 target_s = base_s + (max_s - base_s) * min(1.0, self.sound_presence * 1.5)
                 target_v = 255.0
-            color_rate = 0.035 * self.speed_mult
+            color_rate = min(1.0, 0.035 * step_mult)
         else:
             target_h, target_s, target_v = self.emotion_palette["neutral"]
-            color_rate = 0.03 * self.speed_mult
+            color_rate = min(1.0, 0.03 * step_mult)
 
         h_diff = (target_h - self.current_color_hue + 180.0) % 360.0 - 180.0
         self.current_color_hue = (self.current_color_hue + h_diff * color_rate) % 360.0
         self.current_color_sat += (target_s - self.current_color_sat) * color_rate
         self.current_color_val += (target_v - self.current_color_val) * color_rate
 
+        angle_mult = (1.0 + effective_boost) * step_mult
+        two_pi = math.pi * 2.0
         for p in self.particles:
-            p['accum_angle'] = (p['accum_angle'] + p['speed'] * (1.0 + effective_boost) * self.speed_mult) % (math.pi * 2)
+            p['accum_angle'] = (p['accum_angle'] + p['speed'] * angle_mult) % two_pi
         self.update()
 
     def _get_bezier_pt(self, p0, p1, p2, p3, t):
@@ -353,18 +368,32 @@ class AkiraMiniMicWidget(QWidget):
             int(max(0, min(255, self.current_color_val)))
         )
 
-        for p in self.particles:
-            if T < p['delay']:
-                continue
-            local_t = min(1.0, (T - p['delay']) / (1.0 - p['delay']))
-            u = math.sin(local_t * (math.pi / 2))
-            cur_angle = p['accum_angle']
-            rad_focus = -3.0 if self.is_processing else 0.0
-            target_rad = (p['r'] + rad_focus + p_val + (active_impulse * 5.0)) * self.morph_scale
-            target_x = cx + math.cos(cur_angle) * target_rad
-            target_y = cy + math.sin(cur_angle) * target_rad
+        paint_col = self._paint_color
+        paint_brush = self._paint_brush
+        paint_rect = self._paint_rect
+        base_r, base_g, base_b = base_col.red(), base_col.green(), base_col.blue()
+        rad_focus = -3.0 if self.is_processing else 0.0
+        impulse_rad = active_impulse * 5.0
+        alpha_scale = 0.85 if self.boost < 0.6 and active_impulse < 0.01 else 1.0
+        morph_scale = self.morph_scale
+        half_pi = math.pi * 0.5
+        cos_fn = math.cos
+        sin_fn = math.sin
+        set_brush = painter.setBrush
+        draw_ellipse = painter.drawEllipse
 
-            if u < 1.0:
+        for p in self.particles:
+            delay = p['delay']
+            if T < delay:
+                continue
+            local_t = min(1.0, (T - delay) / (1.0 - delay))
+            cur_angle = p['accum_angle']
+            target_rad = (p['r'] + rad_focus + p_val + impulse_rad) * morph_scale
+            target_x = cx + cos_fn(cur_angle) * target_rad
+            target_y = cy + sin_fn(cur_angle) * target_rad
+
+            if local_t < 1.0:
+                u = sin_fn(local_t * half_pi)
                 p0 = (p['x_start'], cy + p['y_start_off'])
                 p1 = (cx + p['p1_x_off'], cy + p['p1_y_off'])
                 p2 = (cx + p['p2_x_off'], cy + p['p2_y_off'])
@@ -373,13 +402,14 @@ class AkiraMiniMicWidget(QWidget):
             else:
                 px, py = target_x, target_y
 
-            col = QColor(base_col)
-            base_alpha = p['alpha'] * (0.85 if self.boost < 0.6 and active_impulse < 0.01 else 1.0)
-            col.setAlpha(int(min(255, base_alpha * min(1.0, local_t * 1.8))))
-
-            painter.setBrush(QBrush(col))
-            sz = p['size'] + (active_impulse * 1.0)
-            painter.drawEllipse(QRectF(px - sz / 2.0, py - sz / 2.0, sz, sz))
+            base_alpha = p['alpha'] * alpha_scale
+            paint_col.setRgb(base_r, base_g, base_b, int(min(255.0, base_alpha * min(1.0, local_t * 1.8))))
+            paint_brush.setColor(paint_col)
+            set_brush(paint_brush)
+            sz = p['size'] + active_impulse
+            half_sz = sz * 0.5
+            paint_rect.setRect(px - half_sz, py - half_sz, sz, sz)
+            draw_ellipse(paint_rect)
 
     def mouseMoveEvent(self, event):
         orb_center = self.get_orb_center()
