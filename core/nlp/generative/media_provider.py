@@ -109,6 +109,8 @@ class MediaProvider:
         if not clean_prompt and not ref_image_path:
             raise ValueError("Опиши, что нарисовать.")
 
+        effective_prompt = build_akira_self_portrait_prompt(clean_prompt) if clean_prompt else ""
+
         self._check_media_budget(source="studio")
 
         img_dir, _ = self._get_storage_dirs()
@@ -124,8 +126,8 @@ class MediaProvider:
         }
 
         messages_content = []
-        if clean_prompt:
-            messages_content.append({"type": "text", "text": clean_prompt})
+        if effective_prompt:
+            messages_content.append({"type": "text", "text": effective_prompt})
 
         for ref_path in parse_attached_files(ref_image_path):
             if os.path.exists(ref_path):
@@ -165,7 +167,7 @@ class MediaProvider:
         images_url = f"{self.base_url}/images"
         images_payload = {
             "model": IMAGE_MODEL,
-            "prompt": clean_prompt,
+            "prompt": effective_prompt,
             "n": 1,
             "response_format": "b64_json"
         }
@@ -436,6 +438,90 @@ def detect_media_generation_intent(text: str) -> str | None:
         return "image"
 
     return None
+
+
+AKIRA_SELF_PORTRAIT_BASE_ANCHOR = (
+    "young woman with warm golden-amber eyes, long straight sleek dark nearly black hair "
+    "smoothly fading into light ash-beige tips, wearing earrings"
+)
+AKIRA_OUTFIT_PAJAMAS = "white pajamas with a black green-eyed cat print on the chest"
+AKIRA_OUTFIT_EVENING = "elegant evening dress"
+AKIRA_OUTFIT_HOODIE = "oversized black hoodie with a small ginger cat print"
+
+_SELF_PORTRAIT_INTENT_RE = re.compile(
+    r"(?:"
+    r"\b(?:нарисуй|рисуй|изобрази|покажи|сделай|сгенерируй|создай|набросай|отрисуй)\s+(?:мне\s+)?себя\b|"
+    r"\bавтопортрет[а-яё]*\b|"
+    r"\b(?:твой|свой)\s+(?:портрет|арт|образ|рисунок)\b|"
+    r"\b(?:твоё|твое|своё|свое)\s+(?:фото|селфи|изображение)\b|"
+    r"\b(?:твою|свою)\s+(?:аватарк[уи]|фотк[уи]|картинк[уи])\b|"
+    r"\bкак\s+ты\s+выглядишь\b|"
+    r"\b(?:арт|портрет|фото|картинк[уа]|рисунок|изображение|селфи)\s+с\s+тобой\b|"
+    r"\b(?:нарисуй|изобрази|портрет|арт|фото|селфи|аватар[а-яё]*)\s+(?:девушк[уи]\s+)?акир[уыеа]\b|"
+    r"\b(?:draw|paint|sketch|generate)\s+yourself\b|"
+    r"\bself[- ]?portrait\b|"
+    r"\b(?:portrait|art|artwork|photo|picture|image)\s+of\s+akira\b|"
+    r"\byour\s+portrait\b|"
+    r"\bhow\s+you\s+look\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_EXPLICIT_USER_OUTFIT_RE = re.compile(
+    r"(?:"
+    r"\bв\s+(?:[а-яё-]+\s+){0,2}(?:куртк[а-яё]*|пальто|свитер[а-яё]*|рубашк[а-яё]*|"
+    r"футболк[а-яё]*|шорт[а-яё]*|юбк[а-яё]*|костюм[а-яё]*|кимоно|брон[еияю][а-яё]*|"
+    r"доспех[а-яё]*|форм[еу][а-яё]*|купальник[а-яё]*|плащ[а-яё]*|кардиган[а-яё]*|"
+    r"толстовк[а-яё]*|жилет[а-яё]*|комбинезон[а-яё]*|джинс[а-яё]*|сарафан[а-яё]*|"
+    r"топ[еа]?|майк[а-яё]*|худи|пижам[а-яё]*|плать[а-яё]*|халат[а-яё]*|шуб[а-яё]*|"
+    r"пуховик[а-яё]*|брюк[а-яё]*|косух[а-яё]*)\b|"
+    r"\b(?:wearing|dressed\s+in|in\s+a|in\s+an)\s+(?:[a-z-]+\s+){0,2}"
+    r"(?:jacket|coat|sweater|shirt|t-shirt|shorts|skirt|suit|kimono|armor|uniform|"
+    r"swimsuit|cloak|cardigan|hoodie|pajamas|dress|jeans|gown|blazer|robe)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_NIGHT_HOME_SCENE_RE = re.compile(
+    r"\b(?:перед\s+сном|ноч[ьюи][а-яё]*|спящ[а-яё]*|спишь|в\s+кроват[ие]|в\s+постел[ие]|"
+    r"дома|домашн[а-яё]*|утром\s+в\s+кроват[ие]|пижамн[а-яё]*|"
+    r"bedtime|night|sleep(?:ing)?|pajama|at\s+home)\b",
+    re.IGNORECASE,
+)
+
+_EVENING_FORMAL_SCENE_RE = re.compile(
+    r"\b(?:вечерн[а-яё]*|на\s+вечеринк[еу]|на\s+бал[у]?|торжественн[а-яё]*|"
+    r"на\s+свидани[ие]|в\s+ресторан[е]?|на\s+красной\s+дорожк[е]|праздничн[а-яё]*|"
+    r"evening|gala|party|formal|red\s+carpet|ballroom|date\s+night)\b",
+    re.IGNORECASE,
+)
+
+
+def is_akira_self_portrait_prompt(prompt: str) -> bool:
+    clean = str(prompt or "").strip()
+    if not clean:
+        return False
+    return bool(_SELF_PORTRAIT_INTENT_RE.search(clean))
+
+
+def build_akira_self_portrait_prompt(prompt: str) -> str:
+    clean = str(prompt or "").strip()
+    if not clean or not is_akira_self_portrait_prompt(clean):
+        return clean
+    if AKIRA_SELF_PORTRAIT_BASE_ANCHOR in clean:
+        return clean
+
+    anchor_parts = [AKIRA_SELF_PORTRAIT_BASE_ANCHOR]
+    if not _EXPLICIT_USER_OUTFIT_RE.search(clean):
+        if _NIGHT_HOME_SCENE_RE.search(clean):
+            anchor_parts.append(f"wearing {AKIRA_OUTFIT_PAJAMAS}")
+        elif _EVENING_FORMAL_SCENE_RE.search(clean):
+            anchor_parts.append(f"wearing {AKIRA_OUTFIT_EVENING}")
+        else:
+            anchor_parts.append(f"wearing {AKIRA_OUTFIT_HOODIE}")
+
+    visual_anchor = ", ".join(anchor_parts)
+    return f"{clean}\n\n[Subject visual canon: {visual_anchor}]"
 
 
 media_provider = MediaProvider()
