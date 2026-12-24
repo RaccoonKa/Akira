@@ -80,24 +80,19 @@ class Stage4VisionMediaTests(unittest.TestCase):
             mock_vc.assert_called_once_with(1, 700)
 
     def test_04_vision_libraries_and_detectors(self):
-        from core.utils.platform_utils import ensure_pkg_resources_shim
-        ensure_pkg_resources_shim()
-
-        import face_recognition
-        import dlib
         import mediapipe  # noqa: F401
-        self.assertTrue(hasattr(face_recognition, "face_encodings"))
-        self.assertTrue(hasattr(dlib, "get_frontal_face_detector"))
-
+        import numpy as np
+        from core.vision.face_id_engine import FaceIDEngine
         from core.vision.gesture_detector import GestureDetector
+
         gd = GestureDetector()
         self.assertIsNotNone(gd.detector)
 
-        # Проверка реального инференса dlib / face_recognition_models на тестовом кадре
-        import numpy as np
-        blank_rgb = np.zeros((120, 120, 3), dtype=np.uint8)
-        locs = face_recognition.face_locations(blank_rgb, model="hog")
-        self.assertEqual(locs, [])
+        engine = FaceIDEngine()
+        blank_bgr = np.zeros((240, 320, 3), dtype=np.uint8)
+        res = engine.verify_frame(blank_bgr)
+        self.assertFalse(res.face_detected)
+        self.assertFalse(res.is_owner)
 
         from core.vision.eye_detector import EyeDetector
         ed = EyeDetector()

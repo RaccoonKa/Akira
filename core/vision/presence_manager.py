@@ -1,11 +1,14 @@
-import os
+import time
 import cv2
 import numpy as np
-import time
-from PyQt6.QtCore import QObject, pyqtSignal, QTimer
+from PyQt6.QtCore import QObject, QTimer, pyqtSignal
+
 from core.logger import get_logger
-from core.utils.config import get_user_data_path
-from core.utils.platform_utils import IS_WINDOWS, get_default_user_data_dir, ensure_pkg_resources_shim
+from core.vision.face_id_engine import (
+    FaceIDEngine,
+    FaceVerificationResult,
+    get_face_id_engine,
+)
 
 logger = get_logger("presence_manager")
 
@@ -14,15 +17,19 @@ class PresenceManager(QObject):
     user_left = pyqtSignal()
     user_returned = pyqtSignal()
     unknown_user_detected = pyqtSignal()
+    spoof_detected = pyqtSignal()
 
-    def __init__(self, timeout_seconds=300, parent=None):
+    def __init__(self, timeout_seconds=300, parent=None, engine: FaceIDEngine | None = None):
         super().__init__(parent)
         self.timeout_seconds = timeout_seconds
         self.is_present = True
-        self.owner_encodings = []
         self.unknown_count = 0
         self.unknown_cooldown = 0
+        self.spoof_streak = 0
         self.ignore_until = 0.0
+        self.last_verification: FaceVerificationResult | None = None
+
+        self.engine = engine if engine is not None else get_face_id_engine(reload_profile=False)
 
         self.timer = QTimer(self)
         self.timer.setInterval(1000)
@@ -31,6 +38,13 @@ class PresenceManager(QObject):
 
         self.load_owner_faces()
 
+    @property
+    def owner_encodings(self) -> list[np.ndarray]:
+        anchors = self.engine.anchor_embeddings
+        if anchors.shape[0] == 0:
+            return []
+        return [anchors[i] for i in range(anchors.shape[0])]
+
     def set_manual_absence(self, grace_period=12):
         self.is_present = False
         self.time_counter = 0
@@ -38,112 +52,52 @@ class PresenceManager(QObject):
         self.timer.stop()
 
     def load_owner_faces(self):
-        owner_folder = os.path.normpath(get_user_data_path("owner_face"))
-        if IS_WINDOWS:
-            legacy_folder = get_default_user_data_dir("owner_face")
-            has_primary_imgs = os.path.exists(owner_folder) and any(
-                f.lower().endswith((".jpg", ".jpeg", ".png")) for f in os.listdir(owner_folder)
+        try:
+            loaded = self.engine.load_profile(sync_legacy_photos=True)
+            stats = self.engine.get_profile_stats()
+            if loaded:
+                logger.info(
+                    "[PresenceManager]: ONNX Face ID готов (базовых: %d, адаптивных: %d)",
+                    stats["anchor_count"],
+                    stats["adaptive_count"],
+                )
+            else:
+                logger.info("[PresenceManager]: Профиль Face ID пока не настроен")
+        except Exception as exc:
+            logger.error("[PresenceManager]: Ошибка загрузки профиля Face ID: %s", exc)
+
+    def verify_faces_bgr(self, frame_bgr: np.ndarray) -> tuple[bool, bool]:
+        try:
+            res = self.engine.verify_frame(
+                frame_bgr,
+                enable_antispoof=True,
+                enable_adaptive=True,
             )
-            if not has_primary_imgs and os.path.exists(legacy_folder):
-                owner_folder = legacy_folder
+            self.last_verification = res
 
-        cache_file = os.path.join(owner_folder, "encodings_cache.npy")
-        self.owner_encodings = []
-
-        if not os.path.exists(owner_folder):
-            logger.info("[PresenceManager]: Папка owner_face не найдена по пути: %s", owner_folder)
-            return
-
-        valid_exts = (".jpg", ".jpeg", ".png")
-        image_files = [
-            os.path.join(owner_folder, f)
-            for f in os.listdir(owner_folder)
-            if f.lower().endswith(valid_exts)
-        ]
-
-        if not image_files:
-            logger.info("[PresenceManager]: В папке %s нет фотографий!", owner_folder)
-            return
-
-        if os.path.exists(cache_file):
-            try:
-                cache_mtime = os.path.getmtime(cache_file)
-                newest_img_mtime = max(os.path.getmtime(f) for f in image_files)
-                if cache_mtime >= newest_img_mtime:
-                    cached = np.load(cache_file, allow_pickle=True)
-                    self.owner_encodings = list(cached)
-                    return
-            except Exception as e:
-                logger.warning("[PresenceManager]: Ошибка чтения кэша лиц: %s", e)
-
-        try:
-            ensure_pkg_resources_shim()
-            import face_recognition
-            import cv2
-            for file_path in image_files:
-                try:
-                    img = face_recognition.load_image_file(file_path)
-                    h, w = img.shape[:2]
-                    if w > 800 or h > 800:
-                        scale = 800 / max(w, h)
-                        img = cv2.resize(img, (0, 0), fx=scale, fy=scale)
-
-                    encodings = face_recognition.face_encodings(img)
-                    if encodings:
-                        self.owner_encodings.append(encodings[0])
-                except Exception as e:
-                    logger.warning("[PresenceManager]: Не удалось обработать фото %s: %s", file_path, e)
-
-            if self.owner_encodings:
-                np.save(cache_file, np.array(self.owner_encodings))
-                logger.info("[PresenceManager]: Успешно загружено %s лиц владельца!", len(self.owner_encodings))
-        except Exception as e:
-            logger.error("[PresenceManager]: Ошибка загрузки лиц: %s", e)
-
-    def verify_faces(self, frame_rgb):
-        try:
-            ensure_pkg_resources_shim()
-            import face_recognition
-
-            small_frame = cv2.resize(frame_rgb, (0, 0), fx=0.5, fy=0.5)
-            small_frame = np.ascontiguousarray(small_frame, dtype=np.uint8)
-            small_locations = face_recognition.face_locations(small_frame, model="hog")
-
-            valid_locations = []
-            for (top, right, bottom, left) in small_locations:
-                if (bottom - top) >= 15 and (right - left) >= 15:
-                    valid_locations.append((top, right, bottom, left))
-
-            if not valid_locations:
-                return False, False
-
-            if not self.owner_encodings:
+            if res.spoof_detected:
+                self.spoof_streak += 1
+                if self.spoof_streak >= 2:
+                    logger.warning(
+                        "[PresenceManager]: Антиспуфинг отклонил лицо (liveness=%.3f, sim=%.3f)",
+                        res.liveness_score,
+                        res.similarity,
+                    )
+                    self.spoof_detected.emit()
+                    return True, False
                 return True, True
 
-            h, w = frame_rgb.shape[:2]
-
-            real_locations = [
-                (max(0, min(top * 2, h)),
-                 max(0, min(right * 2, w)),
-                 max(0, min(bottom * 2, h)),
-                 max(0, min(left * 2, w)))
-                for (top, right, bottom, left) in valid_locations
-            ]
-
-            frame_rgb_cont = np.ascontiguousarray(frame_rgb, dtype=np.uint8)
-            face_encodings = face_recognition.face_encodings(frame_rgb_cont, real_locations)
-
-            owner_found = False
-            for face_encoding in face_encodings:
-                matches = face_recognition.compare_faces(self.owner_encodings, face_encoding, tolerance=0.50)
-                if True in matches:
-                    owner_found = True
-                    break
-
-            return True, owner_found
-        except Exception as e:
-            logger.error("ОШИБКА В РАСПОЗНАВАНИИ ЛИЦА: %s", e)
+            self.spoof_streak = 0
+            return res.face_detected, res.is_owner
+        except Exception as exc:
+            logger.error("ОШИБКА В РАСПОЗНАВАНИИ ЛИЦА: %s", exc)
             return False, False
+
+    def verify_faces(self, frame_rgb: np.ndarray) -> tuple[bool, bool]:
+        if frame_rgb is None or frame_rgb.size == 0:
+            return False, False
+        frame_bgr = cv2.cvtColor(frame_rgb, cv2.COLOR_RGB2BGR)
+        return self.verify_faces_bgr(frame_bgr)
 
     def process_face_status(self, face_detected: bool, is_owner: bool = True):
         if time.time() < self.ignore_until:
@@ -153,7 +107,7 @@ class PresenceManager(QObject):
             self.unknown_cooldown -= 1
 
         if face_detected:
-            if not is_owner and self.owner_encodings:
+            if not is_owner and self.engine.has_profile():
                 self.unknown_count += 1
                 if self.unknown_count >= 3 and self.unknown_cooldown == 0:
                     self.unknown_count = 0

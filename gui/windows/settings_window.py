@@ -2304,15 +2304,15 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         row_face_btns = QHBoxLayout()
         row_face_btns.setSpacing(6)
 
-        self.btn_manage_faces = QPushButton("ФОТО ЛИЦА (0)", cell_face)
+        self.btn_manage_faces = QPushButton("НАСТРОИТЬ FACE ID", cell_face)
         self.btn_manage_faces.setObjectName("BentoActionBtn")
         self.btn_manage_faces.setFixedHeight(22)
         self.btn_manage_faces.setFont(QFont(self.font_family, 8, ))
         self.btn_manage_faces.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_manage_faces.clicked.connect(self._open_face_manager)
-        row_face_btns.addWidget(self.btn_manage_faces, 1)
+        row_face_btns.addWidget(self.btn_manage_faces, 2)
 
-        self.btn_add_face = QPushButton("+ СНИМОК", cell_face)
+        self.btn_add_face = QPushButton("ИЗ ФОТО", cell_face)
         self.btn_add_face.setObjectName("BentoSecondaryBtn")
         self.btn_add_face.setFixedHeight(22)
         self.btn_add_face.setFont(QFont(self.font_family, 8, ))
@@ -2896,12 +2896,12 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         self.lbl_vol_title.setText(f"Голос: {value}%")
 
     def _update_face_count_ui(self):
-        face_dir = os.path.normpath(get_user_data_path("owner_face"))
-        count = 0
-        if os.path.exists(face_dir):
-            valid_exts = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
-            count = len([f for f in os.listdir(face_dir) if f.lower().endswith(valid_exts)])
-        self.btn_manage_faces.setText(f"ФОТО ЛИЦА ({count})")
+        from core.vision.face_id_engine import get_face_id_engine
+        stats = get_face_id_engine(reload_profile=False).get_profile_stats()
+        if stats["enrolled"]:
+            self.btn_manage_faces.setText(f"FACE ID ({stats['total_count']})")
+        else:
+            self.btn_manage_faces.setText("НАСТРОИТЬ FACE ID")
 
     def _open_face_manager(self):
         dialog = FaceManagerDialog(font_family=self.font_family, parent=self.window())
@@ -2914,21 +2914,20 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
             self.window().setFocus()
 
     def _add_owner_face(self):
-        files = open_files_dialog(self, "Выбор фотографий владельца", "", "Images (*.png *.jpg *.jpeg)")
+        files = open_files_dialog(self, "Выбор фотографий владельца", "", "Images (*.png *.jpg *.jpeg *.webp *.bmp)")
         if files:
-            face_dir = os.path.normpath(get_user_data_path("owner_face"))
-            os.makedirs(face_dir, exist_ok=True)
-            count = 0
-            for f in files:
-                try:
-                    shutil.copy(f, os.path.join(face_dir, os.path.basename(f)))
-                    count += 1
-                except Exception as e:
-                    logger.warning("Failed to copy owner face photo %s: %s", f, e)
+            from core.vision.face_id_engine import get_face_id_engine
+            engine = get_face_id_engine(reload_profile=True)
+            added = engine.import_photo_files(list(files))
             active_col, _ = self._get_status_colors()
-            self.status_label.setText(f"✓ ФОТО: +{count}")
+            if added > 0:
+                self.status_label.setText(f"✓ FACE ID: +{added}")
+            else:
+                self.status_label.setText("ЛИЦО НЕ НАЙДЕНО")
             self.status_label.setStyleSheet(f"color: {active_col}; font-size: 8px")
             self._update_face_count_ui()
+            if self.window() and getattr(self.window(), "presence_manager", None):
+                self.window().presence_manager.load_owner_faces()
             self.auto_save()
             QTimer.singleShot(2000, lambda: self.status_label.setText(""))
 

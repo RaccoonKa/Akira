@@ -206,9 +206,12 @@ class VisionThread(QThread):
             if face_rec_enabled:
                 presence_mgr = getattr(self.parent(), 'presence_manager', None)
                 if presence_mgr:
-                    if self.frame_counter % 30 == 0:
-                        frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                        f_found, i_owner = presence_mgr.verify_faces(frame_rgb)
+                    if self.frame_counter % 15 == 0:
+                        if hasattr(presence_mgr, "verify_faces_bgr"):
+                            f_found, i_owner = presence_mgr.verify_faces_bgr(frame)
+                        else:
+                            frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                            f_found, i_owner = presence_mgr.verify_faces(frame_rgb)
                         self.last_face_found = f_found
                         self.last_is_owner = i_owner
 

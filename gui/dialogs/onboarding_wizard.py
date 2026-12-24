@@ -1373,15 +1373,15 @@ class OnboardingWizard(QDialog):
         row_face_btns = QHBoxLayout()
         row_face_btns.setSpacing(8)
 
-        self.btn_manage_faces = QPushButton("БАЗА ФОТО (0)")
+        self.btn_manage_faces = QPushButton("НАСТРОИТЬ FACE ID")
         self.btn_manage_faces.setObjectName("WizardActionBtn")
         self.btn_manage_faces.setFixedHeight(26)
         self.btn_manage_faces.setFont(QFont(self.font_family, 8))
         self.btn_manage_faces.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_manage_faces.clicked.connect(self._open_face_manager)
-        row_face_btns.addWidget(self.btn_manage_faces, 1)
+        row_face_btns.addWidget(self.btn_manage_faces, 2)
 
-        self.btn_add_face = QPushButton("+ ДОБАВИТЬ СНИМОК")
+        self.btn_add_face = QPushButton("ИЗ ФОТО")
         self.btn_add_face.setObjectName("WizardSecondaryBtn")
         self.btn_add_face.setFixedHeight(26)
         self.btn_add_face.setFont(QFont(self.font_family, 8))
@@ -1441,23 +1441,18 @@ class OnboardingWizard(QDialog):
         self._update_face_count_btn()
 
     def _update_face_count_btn(self):
-        face_dir = os.path.normpath(get_user_data_path("owner_face"))
-        count = 0
-        if os.path.exists(face_dir):
-            valid_exts = ('.png', '.jpg', '.jpeg', '.webp', '.bmp')
-            count = len([f for f in os.listdir(face_dir) if f.lower().endswith(valid_exts)])
-        self.btn_manage_faces.setText(f"БАЗА ФОТО ({count})")
+        from core.vision.face_id_engine import get_face_id_engine
+        stats = get_face_id_engine(reload_profile=False).get_profile_stats()
+        if stats["enrolled"]:
+            self.btn_manage_faces.setText(f"FACE ID ({stats['total_count']})")
+        else:
+            self.btn_manage_faces.setText("НАСТРОИТЬ FACE ID")
 
     def _add_owner_face(self):
-        files = open_files_dialog(self, "Выбор фотографий владельца", "", "Images (*.png *.jpg *.jpeg)")
+        files = open_files_dialog(self, "Выбор фотографий владельца", "", "Images (*.png *.jpg *.jpeg *.webp *.bmp)")
         if files:
-            face_dir = os.path.normpath(get_user_data_path("owner_face"))
-            os.makedirs(face_dir, exist_ok=True)
-            for f in files:
-                try:
-                    shutil.copy(f, os.path.join(face_dir, os.path.basename(f)))
-                except Exception as e:
-                    logger.warning("Onboarding owner face copy failed (%s): %s", f, e)
+            from core.vision.face_id_engine import get_face_id_engine
+            get_face_id_engine(reload_profile=True).import_photo_files(list(files))
             self._update_face_count_btn()
 
     def _create_step4(self):

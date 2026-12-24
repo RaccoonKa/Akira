@@ -37,7 +37,6 @@ ML_EXTERNAL_MODULES = [
     "cv2",
     "scipy",
     "numpy",
-    "dlib",
     "onnxruntime",
     "piper",
     "fastembed",
