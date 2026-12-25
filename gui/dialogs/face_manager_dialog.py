@@ -335,8 +335,8 @@ class FaceIDScannerOrb(QWidget):
                 Qt.AspectRatioMode.KeepAspectRatioByExpanding,
                 Qt.TransformationMode.SmoothTransformation,
             )
-            sx = max(0, (scaled.width() - dia) // 2)
-            sy = max(0, (scaled.height() - dia) // 2)
+            sx = max(0, int((scaled.width() - dia) / 2))
+            sy = max(0, int((scaled.height() - dia) / 2))
             painter.drawPixmap(int(cx - inner_r), int(cy - inner_r), scaled, sx, sy, dia, dia)
 
             if self._state == "done":
@@ -514,8 +514,8 @@ class FaceManagerDialog(QDialog):
             screen = parent.window().screen().availableGeometry()
         else:
             screen = QGuiApplication.primaryScreen().availableGeometry()
-        x = screen.x() + (screen.width() - self.width()) // 2
-        y = screen.y() + (screen.height() - self.height()) // 2
+        x = screen.x() + int((screen.width() - self.width()) / 2)
+        y = screen.y() + int((screen.height() - self.height()) / 2)
         self.move(x, y)
 
     def _restore_parent_focus(self):
@@ -559,7 +559,7 @@ class FaceManagerDialog(QDialog):
         title_col = QVBoxLayout()
         title_col.setSpacing(2)
 
-        title_lbl = QLabel("FACE ID // БИОМЕТРИЯ АКИРЫ")
+        title_lbl = QLabel("FACE ID · БИОМЕТРИЯ АКИРЫ")
         title_lbl.setFont(QFont(self.font_family, 11, QFont.Weight.Bold))
         title_lbl.setStyleSheet(f"color: {primary_col}; letter-spacing: 1px;")
         title_col.addWidget(title_lbl)

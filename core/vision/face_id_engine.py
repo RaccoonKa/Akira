@@ -291,8 +291,8 @@ class SCRFDDetector:
             bbox_preds = outputs[idx + fmc].reshape(-1, 4) * float(stride)
             kps_preds = outputs[idx + fmc * 2].reshape(-1, 10) * float(stride)
 
-            feat_h = in_h // stride
-            feat_w = in_w // stride
+            feat_h = int(in_h / stride)
+            feat_w = int(in_w / stride)
             centers = self._get_anchor_centers(feat_h, feat_w, stride)
             if centers.shape[0] != scores.shape[0]:
                 continue
