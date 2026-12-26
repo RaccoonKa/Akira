@@ -4,7 +4,6 @@ import socket
 import sys
 import math
 import random
-import shutil
 import threading
 import webbrowser
 import httpx
@@ -28,7 +27,6 @@ from core.utils.config import (
     save_config,
     load_config,
     sanitize_user_name,
-    get_user_data_path,
     get_resource_path,
     get_hub_base_url,
     get_or_create_device_uuid,
