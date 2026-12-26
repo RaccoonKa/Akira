@@ -4,9 +4,12 @@ import httpx
 
 from core.logger import get_logger
 from core.utils.config import (
+    DEFAULT_REVOCATION_MESSAGE,
+    REVOCATION_ERROR_CODES,
     get_hub_base_url,
     get_hub_request_headers,
     get_or_create_device_uuid,
+    trigger_access_revoked,
 )
 
 logger = get_logger("hub_memory_sync")
@@ -27,6 +30,24 @@ def clear_memory_cards_cache() -> None:
 
 def _normalize_query(query: str) -> str:
     return " ".join(str(query or "").strip().split())[:240]
+
+
+def _check_and_handle_revocation_response(resp) -> bool:
+    if getattr(resp, "status_code", None) != 403:
+        return False
+    try:
+        data = resp.json()
+    except Exception:
+        return False
+    if not isinstance(data, dict):
+        return False
+    code = str(data.get("code") or "").strip()
+    if code not in REVOCATION_ERROR_CODES:
+        return False
+    detail = str(data.get("detail") or data.get("message") or "").strip() or DEFAULT_REVOCATION_MESSAGE
+    clear_memory_cards_cache()
+    trigger_access_revoked(reason=detail, code=code)
+    return True
 
 
 def ingest_desktop_turn_blocking(
@@ -63,7 +84,7 @@ def ingest_desktop_turn_blocking(
         })
 
     endpoint = f"{hub_url}/api/memory/ingest"
-    headers = get_hub_request_headers(cfg, include_client_token=True)
+    headers = get_hub_request_headers(cfg, include_client_token=True, include_hw_fingerprint=True)
     payload = {
         "device_uuid": dev_uuid,
         "messages": messages,
@@ -71,6 +92,8 @@ def ingest_desktop_turn_blocking(
     try:
         with httpx.Client(timeout=float(timeout_sec)) as client:
             resp = client.post(endpoint, json=payload, headers=headers)
+            if _check_and_handle_revocation_response(resp):
+                return False
             return resp.status_code == 200
     except Exception as exc:
         logger.debug("Desktop memory ingest skipped (%s): %s", endpoint, exc)
@@ -122,7 +145,7 @@ def fetch_memory_cards_block(
                 return cached[1]
 
     endpoint = f"{hub_url}/api/memory/context"
-    headers = get_hub_request_headers(cfg, include_client_token=True)
+    headers = get_hub_request_headers(cfg, include_client_token=True, include_hw_fingerprint=True)
     params = {
         "device_uuid": dev_uuid,
         "query": norm_q,
@@ -132,6 +155,8 @@ def fetch_memory_cards_block(
     try:
         with httpx.Client(timeout=float(timeout_sec)) as client:
             resp = client.get(endpoint, params=params, headers=headers)
+            if _check_and_handle_revocation_response(resp):
+                return ""
             if resp.status_code == 200:
                 data = resp.json()
                 if isinstance(data, dict):

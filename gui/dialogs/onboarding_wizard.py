@@ -29,6 +29,7 @@ from core.utils.config import (
     sanitize_user_name,
     get_resource_path,
     get_hub_base_url,
+    get_hw_fingerprint,
     get_or_create_device_uuid,
 )
 
@@ -1035,6 +1036,7 @@ class OnboardingWizard(QDialog):
         payload = {
             "key": key_val,
             "device_uuid": dev_uuid,
+            "hw_fingerprint": get_hw_fingerprint(),
             "hostname": socket.gethostname(),
             "platform": platform.system(),
         }
@@ -1055,8 +1057,20 @@ class OnboardingWizard(QDialog):
                         self._activation_finished.emit(True, "✓ ДОСТУП ПОДТВЕРЖДЁН", token, key_val, dev_uuid)
                         return
                 err_msg = ""
+                err_code = ""
                 if isinstance(data, dict):
                     err_msg = str(data.get("detail") or data.get("message") or "").strip()
+                    err_code = str(data.get("code") or "").strip()
+                if not err_msg and resp.status_code == 403:
+                    code_fallbacks = {
+                        "access_revoked": "Доступ по этому ключу отозван администратором.",
+                        "key_used_other_device": "Этот ключ уже активирован на другом устройстве.",
+                        "key_hw_mismatch": "Ключ привязан к другому компьютеру.",
+                    }
+                    err_msg = code_fallbacks.get(
+                        err_code,
+                        "Доступ отклонён сервером (HTTP 403). Проверьте ключ активации.",
+                    )
                 if not err_msg:
                     err_msg = f"Ошибка активации (HTTP {resp.status_code}). Проверьте ключ и попробуйте снова."
                 self._activation_finished.emit(False, err_msg, "", key_val, dev_uuid)

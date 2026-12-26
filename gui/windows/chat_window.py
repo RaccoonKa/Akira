@@ -198,6 +198,7 @@ class MainWindow(QWidget):
     _ny_preview_requested = pyqtSignal()
     _ny_stop_requested = pyqtSignal()
     _budget_alert_requested = pyqtSignal(str)
+    _access_revoked_requested = pyqtSignal(str)
     _cross_device_greeting_ready = pyqtSignal(str, str)
     _cross_device_greeting_fallback = pyqtSignal()
     _music_trivia_ready = pyqtSignal(str)
@@ -353,6 +354,14 @@ class MainWindow(QWidget):
         self._ny_preview_requested.connect(self._on_ny_preview_signal, Qt.ConnectionType.QueuedConnection)
         self._ny_stop_requested.connect(self._on_ny_stop_signal, Qt.ConnectionType.QueuedConnection)
         self._budget_alert_requested.connect(self._on_budget_alert_signal, Qt.ConnectionType.QueuedConnection)
+        self._revocation_dialog_active = False
+        self._access_revoked_requested.connect(self._on_access_revoked, Qt.ConnectionType.QueuedConnection)
+        self._access_revoked_cb = lambda reason, _code="": self._access_revoked_requested.emit(str(reason or ""))
+        try:
+            from core.utils.config import register_access_revoked_callback
+            register_access_revoked_callback(self._access_revoked_cb)
+        except Exception as e:
+            logger.debug("Access revocation callback registration skipped: %s", e)
         try:
             from services.usage_tracker import get_usage_tracker
             get_usage_tracker().register_budget_alert_callback(
@@ -522,6 +531,45 @@ class MainWindow(QWidget):
             self.settings_panel.refresh_finops_ui()
         if "IDE Bridge" in clean_reason and hasattr(self, "chat_history"):
             self.chat_history.append(f"Акира (FinOps): {clean_reason}\n")
+
+    def _on_access_revoked(self, reason: str):
+        if getattr(self, "_is_shutting_down", False) or getattr(self, "_revocation_dialog_active", False):
+            return
+        self._revocation_dialog_active = True
+        try:
+            if getattr(self, "telegram_thread", None) is not None:
+                if hasattr(self.telegram_thread, "stop_for_revocation"):
+                    self.telegram_thread.stop_for_revocation()
+            from core.utils.config import DEFAULT_REVOCATION_MESSAGE, load_config
+            from PyQt6.QtWidgets import QApplication, QMessageBox
+            from gui.dialogs.onboarding_wizard import OnboardingWizard
+
+            msg = str(reason or "").strip() or DEFAULT_REVOCATION_MESSAGE
+            if DEFAULT_REVOCATION_MESSAGE not in msg:
+                display_msg = f"{DEFAULT_REVOCATION_MESSAGE}.\n\n{msg}"
+            else:
+                display_msg = msg
+            QMessageBox.warning(self, "Akira — Доступ отозван", display_msg)
+
+            wizard = OnboardingWizard(load_config())
+            wizard.setWindowTitle("Akira — Активация")
+            wizard.exec()
+
+            updated_cfg = load_config()
+            if not str(updated_cfg.get("activation_token", "") or "").strip():
+                self._is_shutting_down = True
+                app = QApplication.instance()
+                if app is not None:
+                    app.quit()
+                return
+
+            self.config = updated_cfg
+            self.telegram_thread = None
+            self._start_telegram_delayed()
+        except Exception as exc:
+            logger.warning("Access revocation UI flow error: %s", exc)
+        finally:
+            self._revocation_dialog_active = False
 
     def _on_alarm_fired(self, task):
         msg = "Будильник! Пора просыпаться ⏰ (Скажи 'Стоп' или 'Отложи')"
@@ -1036,6 +1084,7 @@ class MainWindow(QWidget):
             self.telegram_thread.cloud_history_pulled.connect(self._on_cloud_history_pulled)
             self.telegram_thread.care_checkin_requested.connect(lambda st: __import__("services.care_state", fromlist=["handle_care_checkin_for_main_window"]).handle_care_checkin_for_main_window(self, st))
             self.telegram_thread.proactive_dispatch_received.connect(lambda pl: __import__("services.proactive_director", fromlist=["deliver_proactive_dispatch_to_main_window"]).deliver_proactive_dispatch_to_main_window(self, pl))
+            self.telegram_thread.access_revoked.connect(self._on_access_revoked)
             self.telegram_thread.start()
 
     def _check_updates(self):

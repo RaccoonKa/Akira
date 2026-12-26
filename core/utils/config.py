@@ -1,10 +1,12 @@
 import copy
 import json
 import os
+import platform
 import re
 import sys
 import hashlib
 import tempfile
+import threading
 import urllib.request
 import uuid
 from urllib.parse import urlparse
@@ -434,9 +436,113 @@ def get_or_create_device_uuid(cfg: dict | None = None) -> str:
     return dev_id
 
 
+REVOCATION_ERROR_CODES = ("access_revoked", "key_hw_mismatch", "key_used_other_device")
+DEFAULT_REVOCATION_MESSAGE = "Доступ отозван администратором или ключ привязан к другому устройству"
+
+_HW_FP_LOCK = threading.RLock()
+_CACHED_HW_FINGERPRINT: str = ""
+_REVOCATION_LOCK = threading.RLock()
+_ACCESS_REVOKED_CALLBACKS: list = []
+
+
+def _read_raw_machine_id() -> str:
+    if sys.platform == "win32":
+        try:
+            import winreg
+            access_flags = [winreg.KEY_READ | getattr(winreg, "KEY_WOW64_64KEY", 0), winreg.KEY_READ]
+            for flags in access_flags:
+                try:
+                    with winreg.OpenKey(
+                        winreg.HKEY_LOCAL_MACHINE,
+                        r"SOFTWARE\Microsoft\Cryptography",
+                        0,
+                        flags,
+                    ) as key:
+                        val, _ = winreg.QueryValueEx(key, "MachineGuid")
+                        clean = str(val or "").strip()
+                        if clean:
+                            return f"win:{clean}"
+                except OSError:
+                    continue
+        except Exception as exc:
+            logger.debug("Windows MachineGuid lookup skipped: %s", exc)
+    else:
+        for path in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+            try:
+                if os.path.isfile(path):
+                    with open(path, "r", encoding="utf-8") as fh:
+                        clean = fh.read().strip()
+                    if clean:
+                        return f"linux:{clean}"
+            except OSError:
+                continue
+
+    return f"fallback:{uuid.getnode()}|{platform.node()}|{platform.system()}"
+
+
+def get_hw_fingerprint() -> str:
+    global _CACHED_HW_FINGERPRINT
+    with _HW_FP_LOCK:
+        if _CACHED_HW_FINGERPRINT:
+            return _CACHED_HW_FINGERPRINT
+        raw_id = _read_raw_machine_id()
+        _CACHED_HW_FINGERPRINT = hashlib.sha256(raw_id.encode("utf-8")).hexdigest()
+        return _CACHED_HW_FINGERPRINT
+
+
+def clear_activation_token() -> None:
+    try:
+        cfg = load_config()
+        if isinstance(cfg, dict):
+            cfg["activation_token"] = ""
+            save_config(cfg)
+    except Exception as exc:
+        logger.debug("Clearing activation_token skipped: %s", exc)
+
+
+def register_access_revoked_callback(callback) -> None:
+    if not callable(callback):
+        return
+    with _REVOCATION_LOCK:
+        if callback not in _ACCESS_REVOKED_CALLBACKS:
+            _ACCESS_REVOKED_CALLBACKS.append(callback)
+
+
+def unregister_access_revoked_callback(callback) -> None:
+    with _REVOCATION_LOCK:
+        if callback in _ACCESS_REVOKED_CALLBACKS:
+            _ACCESS_REVOKED_CALLBACKS.remove(callback)
+
+
+def trigger_access_revoked(reason: str = "", code: str = "") -> None:
+    msg = str(reason or "").strip() or DEFAULT_REVOCATION_MESSAGE
+    clear_activation_token()
+    try:
+        from services.telegram import telegram_bot as tg_mod
+        active_client = getattr(tg_mod, "active_ws_client", None)
+        if active_client is not None and hasattr(active_client, "stop_for_revocation"):
+            active_client.stop_for_revocation()
+    except Exception as exc:
+        logger.debug("Stopping Telegram WS on revocation skipped: %s", exc)
+
+    with _REVOCATION_LOCK:
+        callbacks = list(_ACCESS_REVOKED_CALLBACKS)
+    for cb in callbacks:
+        try:
+            cb(msg, str(code or ""))
+        except TypeError:
+            try:
+                cb(msg)
+            except Exception as exc:
+                logger.debug("Revocation callback error: %s", exc)
+        except Exception as exc:
+            logger.debug("Revocation callback error: %s", exc)
+
+
 def get_hub_request_headers(
     cfg: dict | None = None,
     include_client_token: bool = True,
+    include_hw_fingerprint: bool = False,
 ) -> dict[str, str]:
     headers: dict[str, str] = {}
     if include_client_token:
@@ -446,6 +552,8 @@ def get_hub_request_headers(
     act_token = get_activation_token(cfg)
     if act_token:
         headers["X-Activation-Token"] = act_token
+    if include_hw_fingerprint:
+        headers["X-Hw-Fingerprint"] = get_hw_fingerprint()
     return headers
 
 

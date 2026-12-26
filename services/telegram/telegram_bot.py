@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlunparse
 
 import cv2
 import psutil
@@ -26,7 +26,18 @@ if str(ROOT_DIR) not in sys.path:
 from core.nlp.command_parser import CommandParser
 from core.system.actions import SystemActions
 from core.system.git_commit_memory import load_git_commits, scan_git_commits_with_diff
-from core.utils.config import get_api_key, get_hub_base_url, get_hub_request_headers, get_hub_ws_url, get_user_data_path, load_config, save_config
+from core.utils.config import (
+    DEFAULT_REVOCATION_MESSAGE,
+    get_api_key,
+    get_hub_base_url,
+    get_hub_request_headers,
+    get_hub_ws_url,
+    get_hw_fingerprint,
+    get_user_data_path,
+    load_config,
+    save_config,
+    trigger_access_revoked,
+)
 from core.utils.text_cleaner import clean_chat_display_text
 from core.utils.platform_utils import take_screenshot_pil, open_video_capture, subprocess_no_window_kwargs
 
@@ -724,7 +735,47 @@ def push_context_snapshot_to_server(force: bool = False, device_offline_transiti
     return False
 
 
-def resolve_telegram_ws_url(device_id: str, cfg: dict | None = None) -> str:
+def _extract_ws_close_code(exc) -> int | None:
+    code = getattr(exc, "code", None)
+    if code is not None:
+        try:
+            return int(code)
+        except (TypeError, ValueError):
+            pass
+    rcvd = getattr(exc, "rcvd", None)
+    if rcvd is not None and getattr(rcvd, "code", None) is not None:
+        try:
+            return int(rcvd.code)
+        except (TypeError, ValueError):
+            pass
+    return None
+
+
+def _extract_ws_close_reason(exc) -> str:
+    reason = str(getattr(exc, "reason", "") or "").strip()
+    if reason:
+        return reason
+    rcvd = getattr(exc, "rcvd", None)
+    if rcvd is not None:
+        return str(getattr(rcvd, "reason", "") or "").strip()
+    return ""
+
+
+def _append_hw_fingerprint_param(ws_url: str, include_hw_fingerprint: bool) -> str:
+    if not ws_url or not include_hw_fingerprint:
+        return ws_url
+    hw_fp = get_hw_fingerprint()
+    if not hw_fp:
+        return ws_url
+    sep = "&" if "?" in ws_url else "?"
+    return f"{ws_url}{sep}hw_fingerprint={hw_fp}"
+
+
+def resolve_telegram_ws_url(
+    device_id: str,
+    cfg: dict | None = None,
+    include_hw_fingerprint: bool = False,
+) -> str:
     resolved_hub_base = get_hub_base_url(cfg)
     resolved_netloc = urlparse(resolved_hub_base).netloc if resolved_hub_base else ""
     if SERVER_HOST and SERVER_HOST != _DEFAULT_SERVER_HOST and SERVER_HOST != resolved_netloc:
@@ -733,10 +784,19 @@ def resolve_telegram_ws_url(device_id: str, cfg: dict | None = None) -> str:
             parsed = urlparse(override)
             ws_scheme = "wss" if parsed.scheme.lower() in ("https", "wss") else "ws"
             base_path = parsed.path.rstrip("/")
-            return f"{ws_scheme}://{parsed.netloc}{base_path}/ws/{device_id}"
-        ws_scheme = "wss" if resolved_hub_base.lower().startswith(("https://", "wss://")) else "ws"
-        return f"{ws_scheme}://{override}/ws/{device_id}"
-    return get_hub_ws_url(device_id, cfg=cfg)
+            return _append_hw_fingerprint_param(
+                urlunparse((ws_scheme, parsed.netloc, f"{base_path}/ws/{device_id}", "", "", "")),
+                include_hw_fingerprint,
+            )
+        ws_scheme = "wss" if resolved_hub_base.lower().startswith(("https:", "wss:")) else "ws"
+        return _append_hw_fingerprint_param(
+            urlunparse((ws_scheme, override, f"/ws/{device_id}", "", "", "")),
+            include_hw_fingerprint,
+        )
+    return _append_hw_fingerprint_param(
+        get_hub_ws_url(device_id, cfg=cfg),
+        include_hw_fingerprint,
+    )
 
 
 def send_text_to_server(text: str):
@@ -842,6 +902,7 @@ class TelegramBotThread(QThread):
     cloud_history_pulled = pyqtSignal(list)
     care_checkin_requested = pyqtSignal(dict)
     proactive_dispatch_received = pyqtSignal(dict)
+    access_revoked = pyqtSignal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -852,7 +913,29 @@ class TelegramBotThread(QThread):
         self.ws = None
         self._stop_event = threading.Event()
         self._running = True
+        self._revoked = False
         self.download_watcher = DownloadWatcher()
+
+    def stop_for_revocation(self) -> None:
+        self._revoked = True
+        self._running = False
+        self._stop_event.set()
+        if self.loop and not self.loop.is_closed() and self.ws is not None:
+            try:
+                asyncio.run_coroutine_threadsafe(self.ws.close(), self.loop)
+            except Exception as exc:
+                logger.debug("Closing Telegram WS on revocation skipped: %s", exc)
+
+    def _handle_access_revoked(self, reason: str = "", code: str = "access_revoked") -> None:
+        if self._revoked:
+            return
+        msg = str(reason or "").strip() or DEFAULT_REVOCATION_MESSAGE
+        self._revoked = True
+        self._running = False
+        self._stop_event.set()
+        logger.warning("[TelegramBot]: Доступ отозван (%s): %s", code, msg)
+        trigger_access_revoked(reason=msg, code=code)
+        self.access_revoked.emit(msg)
 
     def request_cloud_history_pull(self) -> bool:
         return _dispatch_ws_payload_immediate({"action": "pull_cloud_history"})
@@ -882,7 +965,7 @@ class TelegramBotThread(QThread):
     async def _client_loop(self):
         global pending_token_registration, outgoing_queue, _initial_pull_completed
         device_id = get_device_uuid()
-        ws_url = resolve_telegram_ws_url(device_id)
+        ws_url = resolve_telegram_ws_url(device_id, include_hw_fingerprint=True)
         if not ws_url:
             logger.info("[TelegramBot]: Адрес хаба (hub_url / AKIRA_HUB_URL) не настроен — подключение отложено.")
             return
@@ -890,9 +973,9 @@ class TelegramBotThread(QThread):
         if outgoing_queue is None:
             outgoing_queue = asyncio.Queue()
 
-        while self._running and not self._stop_event.is_set() and not self.isInterruptionRequested():
+        while self._running and not self._revoked and not self._stop_event.is_set() and not self.isInterruptionRequested():
             try:
-                ws_headers = get_hub_request_headers()
+                ws_headers = get_hub_request_headers(include_hw_fingerprint=True)
                 ws_kwargs = {
                     "open_timeout": 5,
                     "close_timeout": 5,
@@ -945,26 +1028,37 @@ class TelegramBotThread(QThread):
                             logger.warning("Pending pairing token registration failed: %s", e)
 
                     async def sender_task():
-                        while self._running and not getattr(ws, "closed", False):
+                        while self._running and not self._revoked and not getattr(ws, "closed", False):
                             try:
                                 msg = await outgoing_queue.get()
                                 await ws.send(msg)
                                 outgoing_queue.task_done()
                             except asyncio.CancelledError:
                                 break
+                            except websockets.ConnectionClosed as close_exc:
+                                if _extract_ws_close_code(close_exc) == 4003:
+                                    self._handle_access_revoked(_extract_ws_close_reason(close_exc))
+                                break
                             except Exception as e:
                                 logger.debug("Telegram sender task exited: %s", e)
                                 break
 
                     async def receiver_task():
-                        while self._running and not getattr(ws, "closed", False):
+                        while self._running and not self._revoked and not getattr(ws, "closed", False):
                             try:
                                 msg_text = await ws.recv()
                                 data = json.loads(msg_text)
                                 if data.get("status") == "token_registered":
                                     continue
+                                if data.get("action") == "access_revoked":
+                                    await self._handle_server_message(data)
+                                    break
                                 asyncio.create_task(self._handle_server_message(data))
                             except asyncio.CancelledError:
+                                break
+                            except websockets.ConnectionClosed as close_exc:
+                                if _extract_ws_close_code(close_exc) == 4003:
+                                    self._handle_access_revoked(_extract_ws_close_reason(close_exc))
                                 break
                             except Exception as e:
                                 logger.debug("Telegram receiver task exited: %s", e)
@@ -972,10 +1066,10 @@ class TelegramBotThread(QThread):
 
                     async def now_playing_watcher_task():
                         await self._sync_now_playing_if_changed(force=True)
-                        while self._running and not getattr(ws, "closed", False):
+                        while self._running and not self._revoked and not getattr(ws, "closed", False):
                             try:
                                 await asyncio.sleep(5.0)
-                                if not self._running or getattr(ws, "closed", False):
+                                if not self._running or self._revoked or getattr(ws, "closed", False):
                                     break
                                 await self._sync_now_playing_if_changed(force=False)
                             except asyncio.CancelledError:
@@ -1000,15 +1094,27 @@ class TelegramBotThread(QThread):
                         except Exception as e:
                             logger.debug("Telegram ws subtask finished with error: %s", e)
 
+                    if getattr(ws, "close_code", None) == 4003:
+                        self._handle_access_revoked(getattr(ws, "close_reason", "") or "")
+                    if self._revoked or not self._running:
+                        self.ws = None
+                        break
+
             except (websockets.ConnectionClosed, OSError, asyncio.TimeoutError) as e:
                 self.ws = None
-                if not self._running:
+                if _extract_ws_close_code(e) == 4003:
+                    self._handle_access_revoked(_extract_ws_close_reason(e))
+                    break
+                if self._revoked or not self._running:
                     break
                 logger.debug("Telegram ws disconnected, reconnecting: %s", e)
                 await asyncio.sleep(2)
             except Exception as e:
                 self.ws = None
-                if not self._running:
+                if _extract_ws_close_code(e) == 4003:
+                    self._handle_access_revoked(_extract_ws_close_reason(e))
+                    break
+                if self._revoked or not self._running:
                     break
                 logger.warning("Telegram ws loop unexpected error: %s", e)
                 await asyncio.sleep(2)
@@ -1043,6 +1149,21 @@ class TelegramBotThread(QThread):
         action = data.get("action")
         req_id = data.get("req_id")
         payload = data.get("payload", {})
+
+        if action == "access_revoked":
+            rev_reason = (
+                data.get("reason")
+                or data.get("detail")
+                or (payload.get("reason") if isinstance(payload, dict) else "")
+                or DEFAULT_REVOCATION_MESSAGE
+            )
+            self._handle_access_revoked(str(rev_reason))
+            if self.ws is not None and not getattr(self.ws, "closed", False):
+                try:
+                    await self.ws.close()
+                except Exception as exc:
+                    logger.debug("WS close after access_revoked skipped: %s", exc)
+            return
 
         if action == "pairing_pending":
             user_id = data.get("user_id")
