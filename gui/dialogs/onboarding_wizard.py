@@ -1632,3 +1632,42 @@ class OnboardingWizard(QDialog):
     def mouseReleaseEvent(self, event):
         if handle_drag_release(self, event):
             event.accept()
+
+
+def handle_access_revoked_for_main_window(main_window, reason: str) -> None:
+    if getattr(main_window, "_is_shutting_down", False) or getattr(main_window, "_revocation_dialog_active", False):
+        return
+    main_window._revocation_dialog_active = True
+    try:
+        tg_thread = getattr(main_window, "telegram_thread", None)
+        if tg_thread is not None and hasattr(tg_thread, "stop_for_revocation"):
+            tg_thread.stop_for_revocation()
+        from core.utils.config import DEFAULT_REVOCATION_MESSAGE
+        from PyQt6.QtWidgets import QMessageBox
+
+        msg = str(reason or "").strip() or DEFAULT_REVOCATION_MESSAGE
+        if DEFAULT_REVOCATION_MESSAGE not in msg:
+            display_msg = f"{DEFAULT_REVOCATION_MESSAGE}.\n\n{msg}"
+        else:
+            display_msg = msg
+        QMessageBox.warning(main_window, "Akira — Доступ отозван", display_msg)
+
+        wizard = OnboardingWizard(load_config())
+        wizard.setWindowTitle("Akira — Активация")
+        wizard.exec()
+
+        updated_cfg = load_config()
+        if not str(updated_cfg.get("activation_token", "") or "").strip():
+            main_window._is_shutting_down = True
+            app = QApplication.instance()
+            if app is not None:
+                app.quit()
+            return
+
+        main_window.config = updated_cfg
+        main_window.telegram_thread = None
+        main_window._start_telegram_delayed()
+    except Exception as exc:
+        logger.warning("Access revocation UI flow error: %s", exc)
+    finally:
+        main_window._revocation_dialog_active = False

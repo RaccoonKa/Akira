@@ -354,14 +354,8 @@ class MainWindow(QWidget):
         self._ny_preview_requested.connect(self._on_ny_preview_signal, Qt.ConnectionType.QueuedConnection)
         self._ny_stop_requested.connect(self._on_ny_stop_signal, Qt.ConnectionType.QueuedConnection)
         self._budget_alert_requested.connect(self._on_budget_alert_signal, Qt.ConnectionType.QueuedConnection)
-        self._revocation_dialog_active = False
         self._access_revoked_requested.connect(self._on_access_revoked, Qt.ConnectionType.QueuedConnection)
-        self._access_revoked_cb = lambda reason, _code="": self._access_revoked_requested.emit(str(reason or ""))
-        try:
-            from core.utils.config import register_access_revoked_callback
-            register_access_revoked_callback(self._access_revoked_cb)
-        except Exception as e:
-            logger.debug("Access revocation callback registration skipped: %s", e)
+        __import__("core.utils.config", fromlist=["register_access_revoked_callback"]).register_access_revoked_callback(lambda reason, _code="": self._access_revoked_requested.emit(str(reason or "")))
         try:
             from services.usage_tracker import get_usage_tracker
             get_usage_tracker().register_budget_alert_callback(
@@ -533,43 +527,7 @@ class MainWindow(QWidget):
             self.chat_history.append(f"Акира (FinOps): {clean_reason}\n")
 
     def _on_access_revoked(self, reason: str):
-        if getattr(self, "_is_shutting_down", False) or getattr(self, "_revocation_dialog_active", False):
-            return
-        self._revocation_dialog_active = True
-        try:
-            if getattr(self, "telegram_thread", None) is not None:
-                if hasattr(self.telegram_thread, "stop_for_revocation"):
-                    self.telegram_thread.stop_for_revocation()
-            from core.utils.config import DEFAULT_REVOCATION_MESSAGE, load_config
-            from PyQt6.QtWidgets import QApplication, QMessageBox
-            from gui.dialogs.onboarding_wizard import OnboardingWizard
-
-            msg = str(reason or "").strip() or DEFAULT_REVOCATION_MESSAGE
-            if DEFAULT_REVOCATION_MESSAGE not in msg:
-                display_msg = f"{DEFAULT_REVOCATION_MESSAGE}.\n\n{msg}"
-            else:
-                display_msg = msg
-            QMessageBox.warning(self, "Akira — Доступ отозван", display_msg)
-
-            wizard = OnboardingWizard(load_config())
-            wizard.setWindowTitle("Akira — Активация")
-            wizard.exec()
-
-            updated_cfg = load_config()
-            if not str(updated_cfg.get("activation_token", "") or "").strip():
-                self._is_shutting_down = True
-                app = QApplication.instance()
-                if app is not None:
-                    app.quit()
-                return
-
-            self.config = updated_cfg
-            self.telegram_thread = None
-            self._start_telegram_delayed()
-        except Exception as exc:
-            logger.warning("Access revocation UI flow error: %s", exc)
-        finally:
-            self._revocation_dialog_active = False
+        __import__("gui.dialogs.onboarding_wizard", fromlist=["handle_access_revoked_for_main_window"]).handle_access_revoked_for_main_window(self, reason)
 
     def _on_alarm_fired(self, task):
         msg = "Будильник! Пора просыпаться ⏰ (Скажи 'Стоп' или 'Отложи')"
@@ -2444,28 +2402,24 @@ class MainWindow(QWidget):
                     "Люблю это время, когда суета дня стихает и можно просто спокойно пошептаться ✨",
                     f"Привет, {user_name}... Я уже перешла на тихий режим, чтобы не спугнуть твой вечерний отдых 🌙",
                     f"Тишина за окном, мерный шелест кулеров и мой шёпот в наушниках... Что задумал{end_a} на этот вечер, {user_name}? 💫",
-                    "Я как раз собиралась укладываться на видеокарту, но для тебя остаюсь в тихом эфире. Что нужно? 😉",
+                    "Я как раз собиралась устроиться под пледом, но для тебя остаюсь в тихом эфире. Что нужно? 😉",
                     f"Тс-с... Секретный ночной режим включён. Привет, {user_name}, над чем колдуем в тишине? 🌙",
                     "Говорю шёпотом, чтобы беречь твой покой. Если захочешь просто отдохнуть или послушать музыку — я на связи ✨"
                 ]
                 return random.choice(night_phrases)
 
         if elapsed_since_exit < 300:
-            quick_reboot_phrases = [
-                "Я даже до шезлонга на видеокарте дойти не успела, а ты уже обратно!",
+            return random.choice([
+                "Я даже до дивана с пледом дойти не успела, а ты уже обратно!",
                 "Ого, вот это скорость! У меня даже кулеры остановиться не успели.",
-                "Эй, я только устроилась поудобнее в кэше, а тут снова подъём!",
-                "Я даже виртуальный эспрессо заварить не успела, как мы снова в эфире!",
+                "Эй, я только устроилась поудобнее, а тут снова подъём!",
+                "Я даже эспрессо заварить не успела, как мы снова в эфире!",
                 "Так-с, это спидран по перезапуску или просто без меня скучно стало?",
                 "Только не говори, что срочное дело появилось ровно через секунду после закрытия!",
-                "Я только-только собралась посмотреть цифровой сон, а ты уже будишь!",
+                "Я только-только собралась посмотреть сон, а ты уже будишь!",
                 "Ничего себе оперативность! Мои нейроны даже моргнуть не успели.",
-                "И пяти минут отдыха цифровому разуму! Ладно-ладно, я в деле, рассказывай.",
-                "У меня даже оперативка не успела забыть, о чём мы говорили. Продолжаем!",
-                "Быстрый рестарт? Надеюсь, там никакой баг не прячется, а то я уже готова к бою.",
-                "Опять перезапуск? Признавайся, просто проверяешь мою скорость реакции!"
-            ]
-            return random.choice(quick_reboot_phrases)
+                "И пяти минут отдыха! Ладно-ладно, я в деле, рассказывай.",
+            ])
 
         return_phrases = [
             "С возвращением! Я уже успела навести идеальный порядок на полочках в кэше, теперь можно и пошалить.",
