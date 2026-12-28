@@ -1,20 +1,95 @@
+import base64
+import hashlib
+import hmac
 import json
 import os
 import threading
 import time
+import zlib
 from pathlib import Path
 from typing import Any
 
 import httpx
 
 from core.logger import get_logger
-from core.utils.config import get_activation_token, get_hub_base_url, get_hub_client_token, get_user_data_path
+from core.utils.config import (
+    get_activation_token,
+    get_hub_base_url,
+    get_hub_client_token,
+    get_hw_fingerprint,
+    get_user_data_path,
+)
 
 logger = get_logger("persona_provider")
 
 PERSONA_CACHE_TTL_SECONDS = 600.0
 REMOTE_PERSONA_TIMEOUT_SECONDS = 2.5
 REMOTE_LORE_TIMEOUT_SECONDS = 2.0
+PERSONA_ENC_PREFIX = "AKIRA_ENC_V1:"
+
+
+def _derive_persona_keys(nonce: bytes) -> tuple[bytes, bytes]:
+    master = hashlib.sha256(f"akira-persona-v1:{get_hw_fingerprint()}".encode("utf-8")).digest()
+    enc_key = hashlib.sha256(master + b"enc" + nonce).digest()
+    mac_key = hashlib.sha256(master + b"mac" + nonce).digest()
+    return enc_key, mac_key
+
+
+def _xor_keystream(data: bytes, enc_key: bytes) -> bytes:
+    out = bytearray(len(data))
+    offset = 0
+    counter = 0
+    total = len(data)
+    while offset < total:
+        block = hashlib.sha256(enc_key + counter.to_bytes(4, "big")).digest()
+        chunk_len = min(len(block), total - offset)
+        for i in range(chunk_len):
+            out[offset + i] = data[offset + i] ^ block[i]
+        offset += chunk_len
+        counter += 1
+    return bytes(out)
+
+
+def encrypt_persona_cache(data: dict[str, Any]) -> str:
+    compressed = zlib.compress(json.dumps(data, ensure_ascii=False).encode("utf-8"), level=6)
+    nonce = os.urandom(16)
+    enc_key, mac_key = _derive_persona_keys(nonce)
+    ciphertext = _xor_keystream(compressed, enc_key)
+    tag = hmac.new(mac_key, nonce + ciphertext, hashlib.sha256).digest()
+    blob = base64.b64encode(nonce + tag + ciphertext).decode("ascii")
+    return PERSONA_ENC_PREFIX + blob
+
+
+def decrypt_persona_cache(raw_text: str) -> tuple[dict[str, Any] | None, bool]:
+    text = str(raw_text or "").strip()
+    if not text:
+        return None, False
+    if text.startswith(PERSONA_ENC_PREFIX):
+        try:
+            payload = base64.b64decode(text[len(PERSONA_ENC_PREFIX):].encode("ascii"), validate=True)
+            if len(payload) <= 48:
+                return None, True
+            nonce = payload[:16]
+            tag = payload[16:48]
+            ciphertext = payload[48:]
+            enc_key, mac_key = _derive_persona_keys(nonce)
+            expected_tag = hmac.new(mac_key, nonce + ciphertext, hashlib.sha256).digest()
+            if not hmac.compare_digest(expected_tag, tag):
+                return None, True
+            plain_bytes = zlib.decompress(_xor_keystream(ciphertext, enc_key))
+            parsed = json.loads(plain_bytes.decode("utf-8"))
+            if isinstance(parsed, dict) and parsed.get("base_system_prompt"):
+                return parsed, True
+        except Exception as exc:
+            logger.debug("Encrypted persona cache decode failed: %s", exc)
+        return None, True
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, dict) and parsed.get("base_system_prompt"):
+            return parsed, False
+    except Exception as exc:
+        logger.debug("Plaintext persona cache decode failed: %s", exc)
+    return None, False
 
 HOODIE_USER_PHRASE = "таскать у Свята его чёрное худи из мерча VK с рыжим котиком"
 HOODIE_DEV_PHRASE = "таскать у тебя чёрное худи из мерча VK с рыжим котиком"
@@ -210,9 +285,12 @@ class PersonaProvider:
         if not path.exists():
             return None
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(raw, dict) and raw.get("base_system_prompt"):
-                return raw
+            raw_text = path.read_text(encoding="utf-8")
+            parsed, was_encrypted = decrypt_persona_cache(raw_text)
+            if parsed is not None:
+                if not was_encrypted:
+                    self._write_local_cache_locked(parsed)
+                return parsed
         except Exception as exc:
             logger.debug("Private persona cache read failed (%s): %s", path, exc)
         return None
@@ -222,7 +300,13 @@ class PersonaProvider:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp_path = path.with_suffix(".json.tmp")
-            tmp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            encoded = encrypt_persona_cache(data)
+            tmp_path.write_text(encoded, encoding="utf-8")
+            if os.name == "posix":
+                try:
+                    os.chmod(tmp_path, 0o600)
+                except OSError:
+                    pass
             os.replace(tmp_path, path)
         except Exception as exc:
             logger.debug("Private persona cache write failed (%s): %s", path, exc)

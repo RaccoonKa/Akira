@@ -115,6 +115,18 @@ class TestPersonaProviderOpenCore(unittest.TestCase):
                 refreshed = provider.refresh_from_hub(force=True)
                 self.assertIsNotNone(refreshed)
                 self.assertTrue(cache_file.exists())
+                disk_text = cache_file.read_text(encoding="utf-8")
+                self.assertTrue(disk_text.startswith("AKIRA_ENC_V1:"))
+                self.assertNotIn("PRIVATE:", disk_text)
+
+                reloaded_provider = PersonaProvider(cache_path=cache_file)
+                reloaded_cfg = reloaded_provider.get_persona_config(allow_remote=False)
+                self.assertIn("PRIVATE:", reloaded_cfg.get("base_system_prompt", ""))
+
+                with patch("services.persona_provider.get_hw_fingerprint", return_value="f" * 64):
+                    other_machine = PersonaProvider(cache_path=cache_file)
+                    fallback_cfg = other_machine.get_persona_config(allow_remote=False)
+                    self.assertNotIn("PRIVATE:", fallback_cfg.get("base_system_prompt", ""))
 
                 private_prompt = provider.build_system_prompt(
                     {"user_name": "Автор", "user_gender": "male", "is_developer": True},
