@@ -468,7 +468,7 @@ class TestCreatorBond(unittest.TestCase):
     def test_08_one_way_zvezdochka_nickname_rule_and_persona_v8_sync(self):
         from core.nlp.generative.llm_provider import LLMProvider
         from services.creator_bond import CreatorBondManager
-        from services.persona_provider import PersonaProvider
+        from services.persona_provider import PERSONA_ENC_PREFIX, PersonaProvider, decrypt_persona_cache
 
         with tempfile.TemporaryDirectory(prefix="akira_bond_nick_") as tmp:
             mgr = CreatorBondManager(cache_path=Path(tmp) / "bond.json")
@@ -559,7 +559,11 @@ class TestCreatorBond(unittest.TestCase):
 
             self.assertIn("НОВЫЙ_DEV_V8_ЗВЁЗДОЧКА:Свят", rendered)
             self.assertNotIn("СТАРЫЙ_DEV_V7", rendered)
-            saved_disk = json.loads(cache_file.read_text(encoding="utf-8"))
+            raw_disk = cache_file.read_text(encoding="utf-8")
+            self.assertTrue(raw_disk.startswith(PERSONA_ENC_PREFIX))
+            saved_disk, was_encrypted = decrypt_persona_cache(raw_disk)
+            self.assertTrue(was_encrypted)
+            self.assertIsNotNone(saved_disk)
             self.assertEqual(saved_disk.get("version"), 8)
 
     def test_09_affection_defaults_hard_cap_daily_limits_and_silence_cooling(self):
