@@ -317,6 +317,96 @@ class TestStage18MusicTriviaAndSpotifyMpris(unittest.TestCase):
             self.assertFalse(svc.evaluate_dj_trigger(info, now_mono=10.0, rand_val=0.05))
             self.assertTrue(svc.evaluate_dj_trigger(info, now_mono=35.0, rand_val=0.05))
 
+    def test_09_strict_dangling_opener_wrong_artist_album_and_abbrev_splitter(self):
+        from services.music_trivia import (
+            MusicTriviaService,
+            _is_valid_standalone_fact,
+            _split_sentences_safe,
+            extract_story_facts,
+            format_trivia_speech,
+        )
+
+        bad_openers = (
+            "Затем группа отправилась в длительное турне по Европе и записала новый альбом.",
+            "Позже он переехал в Москву и основал собственную студию звукозаписи.",
+            "Однако сингл не попал в ротацию на радио из-за слишком долгого вступления.",
+            "В том же году коллектив выпустил акустический сборник своих песен.",
+            "Он также записал несколько гитарных партий для дебютного альбома.",
+            "Композиция заняла 83-е место в еженедельном чарте синглов.",
+            "Летом семья переехала в соседний район неподалёку от старого парка.",
+        )
+        for bad in bad_openers:
+            self.assertFalse(_is_valid_standalone_fact(bad), f"Should reject: {bad}")
+
+        good_fact = "Дебютный альбом группы был записан за три ночные смены в старой школьной студии."
+        self.assertTrue(_is_valid_standalone_fact(good_fact))
+
+        sents = _split_sentences_safe(
+            "В. Цой написал текст этой песни в 1988 г. во время поездки на поезде. "
+            "Затем песня вошла в альбом «Группа крови»."
+        )
+        self.assertEqual(len(sents), 2)
+        self.assertTrue(sents[0].startswith("В. Цой"))
+
+        article_with_noise = (
+            "«Звезда» — популярная рок-группа и музыкальный коллектив.\n"
+            "== Личная жизнь ==\n"
+            "Солист группы любит готовить пасту и гулять с собакой по вечерам в парке.\n"
+            "== История создания ==\n"
+            "Затем группа переехала в другую студию и переписала весь припев заново. "
+            "Песня «Север» изначально задумывалась как короткое инструментальное вступление к альбому."
+        )
+        extracted = extract_story_facts(article_with_noise, subject_hints=("Север", "Звезда"))
+        self.assertEqual(len(extracted), 1)
+        self.assertIn("Север", extracted[0])
+        self.assertFalse(extracted[0].startswith("Затем"))
+
+        wrong_song_article = (
+            "«Солнце» — песня украинской певицы Ани Лорак, выпущенная как сингл с альбома.\n"
+            "== История создания ==\n"
+            "Песня «Солнце» была записана Ани Лорак в Греции и быстро стала радиохитом."
+        )
+        album_article = (
+            "«Ночной свет» — второй студийный альбом группы «Орбита», вышедший в 2020 году.\n"
+            "== Запись ==\n"
+            "Альбом «Ночной свет» группы «Орбита» был записан на аналоговую плёнку без компьютерной обработки."
+        )
+
+        fake_wiki = MagicMock()
+
+        def _fake_fetch(q, timeout=2.5):
+            if q == "Солнце (песня)":
+                return ("Солнце (песня)", wrong_song_article)
+            if q == "Ночной свет (альбом)":
+                return ("Ночной свет (альбом)", album_article)
+            return None
+
+        fake_wiki.fetch_article_full.side_effect = _fake_fetch
+        with tempfile.TemporaryDirectory(prefix="akira_trivia_strict_") as tmp:
+            svc = MusicTriviaService(db_path=str(Path(tmp) / "strict.db"), wiki_manager=fake_wiki)
+            entity_key, facts = svc._fetch_wikipedia_facts_cascade("Солнце", "Орбита", album_name="Ночной свет")
+            self.assertEqual(entity_key, "album:орбита:ночной свет")
+            self.assertTrue(any("аналоговую плёнку" in f for f in facts))
+            self.assertFalse(any("Ани Лорак" in f for f in facts))
+
+            svc._store_facts(
+                "artist:орбита",
+                "Орбита",
+                "Солнце",
+                ["Затем группа уехала на гастроли и записала новый сингл в дороге."],
+                "wikipedia",
+                now_ts=1000.0,
+            )
+            self.assertEqual(svc._get_cached_rows("artist:орбита"), [])
+
+        proper_speech = format_trivia_speech(
+            "Виктор Цой написал эту песню за один вечер на кухне.",
+            artist_name="Кино",
+            user_gender="male",
+            rng=random.Random(0),
+        )
+        self.assertNotIn("виктор Цой", proper_speech)
+
 
 if __name__ == "__main__":
     unittest.main()

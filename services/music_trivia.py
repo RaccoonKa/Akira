@@ -34,21 +34,63 @@ MUSIC_VALIDATOR_MARKERS = (
 
 PRIORITY_SECTION_KEYWORDS = (
     "история создания",
+    "история",
     "интересные факты",
     "запись",
+    "создание",
     "критика",
     "о песне",
+    "о композиции",
+    "описание",
     "музыкальное видео",
     "видеоклип",
     "клип",
     "сюжет",
     "успех",
     "признание",
+    "значение",
+    "наследие",
+    "влияние",
+)
+
+SKIP_SECTION_KEYWORDS = (
+    "примечания",
+    "ссылки",
+    "литература",
+    "дискография",
+    "состав",
+    "участники",
+    "см. также",
+    "награды и номинации",
+    "список композиций",
+    "трек-лист",
+    "чарты",
+    "сертификац",
+    "личная жизнь",
+    "политик",
+    "общественная позиция",
+    "взгляды",
+    "скандал",
+    "судебн",
+    "фильмография",
+    "библиография",
+    "видеография",
+    "гастрол",
+    "концертные туры",
+    "инструменты",
+    "оборудование",
+    "хронология",
+    "история релиз",
+    "версии",
+    "места в чартах",
+    "позиции в чартах",
 )
 
 STORY_HOOK_KEYWORDS = (
     "изначально",
     "посвящена",
+    "посвящён",
+    "посвящен",
     "саундтрек",
     "вдохнов",
     "случайно",
@@ -57,16 +99,104 @@ STORY_HOOK_KEYWORDS = (
     "запрещ",
     "грэмми",
     "написал",
+    "написан",
     "записан",
     "впервые",
     "клип",
     "кавер",
+    "сэмпл",
+    "платинов",
+    "дебютн",
+    "легендарн",
+    "культов",
+)
+
+MUSIC_ANCHOR_KEYWORDS = (
+    "песн",
+    "трек",
+    "альбом",
+    "сингл",
+    "групп",
+    "клип",
+    "музык",
+    "запис",
+    "концерт",
+    "вокал",
+    "гитар",
+    "сэмпл",
+    "кавер",
+    "релиз",
+    "саундтрек",
+    "хит",
+    "грэмми",
+    "сцен",
+    "студи",
+    "коллектив",
+    "дуэт",
+    "солист",
+    "исполнител",
+    "композиц",
+    "мелоди",
+    "текст",
+    "припев",
+    "куплет",
+    "звучан",
+    "аранжировк",
+    "продюсер",
+    "лейбл",
+    "дебют",
+    "шлем",
+    "барабан",
+    "синтезатор",
+    "оркестр",
+    "акустич",
+    "ротац",
+    "радио",
+    "ремикс",
+    "баллад",
 )
 
 DRY_ENCYCLOPEDIC_PATTERNS = (
     r"\b(?:родился|родилась|основана|образована|сформирована)\s+в\s+\d{4}\b",
     r"\b(?:российск|советск|американск|британск|шведск|немецк)\w+\s+(?:рок-|поп-|хип-хоп-|рэп-)?(?:группа|певец|певица|музыкант|исполнитель)\b",
+    r"^[^—–]{1,70}\s+[—–]\s+(?:[а-яё\-]+\s+){0,3}(?:рок-|поп-|рэп-|хип-хоп-|метал-|инди-)?(?:группа|певец|певица|музыкант|исполнитель|коллектив|дуэт|песня|сингл|композиция|альбом)\b",
 )
+
+DANGLING_START_PATTERNS = (
+    r"^(?:затем|потом|позже|позднее|вскоре|далее|спустя|впоследствии|в\s+дальнейшем)\b",
+    r"^(?:после\s+(?:этого|чего|его|её|их|них|этой|этих))\b",
+    r"^(?:в\s+(?:том\s+же|следующем|этом\s+же|тот\s+же|предыдущем)\s+(?:году|месяце|дне|альбоме|турне|сезоне))\b",
+    r"^(?:через\s+(?:год|два|три|несколько|пару|месяц|неделю)|на\s+следующий\s+день)\b",
+    r"^(?:в\s+то\s+же\s+время|тем\s+временем|к\s+тому\s+времени|к\s+этому\s+времени|на\s+тот\s+момент)\b",
+    r"^(?:тогда\s+же|тогда|оттуда|там|здесь|туда|сюда)\b",
+    r"^(?:однако|но|а|и|также|кроме\s+того|помимо\s+этого|при\s+этом|тем\s+не\s+менее|впрочем)\b",
+    r"^(?:в\s+результате|в\s+итоге|поэтому|потому|вследствие\s+этого|благодаря\s+этому|из-за\s+этого|вместо\s+этого|несмотря\s+на\s+это)\b",
+    r"^(?:напротив|между\s+тем|более\s+того|к\s+тому\s+же|вдобавок|наконец|вместе\s+с\s+тем|в\s+свою\s+очередь|таким\s+образом)\b",
+    r"^(?:именно\s+(?:поэтому|тогда|там|так|это))\b",
+    r"^(?:по\s+(?:его|её|их)\s+словам|по\s+словам|по\s+мнению|согласно|как\s+(?:отмечал|утверждал|вспоминал|признавал|заявил))\b",
+    r"^(?:он|она|оно|они|его|её|их|ему|ей|им|ним|ней|ними)\b",
+    r"^(?:этот|эта|это|эти|тот|та|то|те|такой|такая|такое|такие|оба|обе)\b",
+    r"^(?:другой|другая|другие|остальные|следующий|следующая|предыдущий|предыдущая)\b",
+)
+
+BORING_CHART_PATTERNS = (
+    r"\b(?:занял[аи]?|достиг\w*|поднял\w*|дебютировал\w*|расположил\w*|оказал\w*)\s+(?:на\s+)?(?:[2-9]\d|\d{3})(?:-[йеяюм]|-м)?\s*(?:мест|строчк|позиц)",
+    r"\bпродержал\w*\s+в\s+чарт\w*\s+\d+\s+недел",
+)
+
+NON_BREAKING_ABBREVS = {
+    "г", "гг", "в", "вв", "т", "им", "ул", "см", "ср", "др", "пр", "напр",
+    "тыс", "млн", "млрд", "ст", "стр", "гл", "вып", "изд", "ред", "соч",
+    "пер", "англ", "фр", "нем", "исп", "итал", "лат", "греч", "рус", "яз",
+    "mr", "mrs", "ms", "dr", "st", "jr", "sr", "vs", "ft", "feat", "no",
+}
+
+SAFE_LOWERCASE_STARTERS = {
+    "песня", "трек", "альбом", "группа", "клип", "видеоклип", "сингл",
+    "композиция", "музыка", "текст", "название", "запись", "релиз",
+    "изначально", "шлемы", "коллектив", "дуэт", "дебютный", "дебютная",
+    "в", "на", "при", "во", "для", "по", "с", "у", "из", "к",
+}
 
 
 def _normalize_entity_part(text: str) -> str:
@@ -107,10 +237,28 @@ def is_music_article(article_text: str) -> bool:
     low = article_text.lower()
     if "может означать:" in low[:350] or "многозначный термин" in low[:350]:
         return False
+    intro_low = low[:900]
+    intro_hits = sum(1 for marker in MUSIC_VALIDATOR_MARKERS if marker in intro_low)
+    if intro_hits < 1:
+        return False
     hits = sum(1 for marker in MUSIC_VALIDATOR_MARKERS if marker in low)
     if len(low) < 400:
         return hits >= 1
     return hits >= 2
+
+
+def _article_mentions_entity(article_title: str, article_text: str, entity_name: str) -> bool:
+    clean_ent = re.sub(r"\([^)]*\)", "", str(entity_name or "").strip().lower())
+    tokens = [tok for tok in re.findall(r"[a-zа-яё0-9]+", clean_ent) if len(tok) >= 2]
+    if not tokens:
+        return True
+    haystack = (str(article_title or "") + " " + str(article_text or "")[:3000]).lower()
+    if clean_ent in haystack:
+        return True
+    if len(tokens) == 1:
+        return bool(re.search(rf"\b{re.escape(tokens[0])}\b", haystack))
+    matched = sum(1 for tok in tokens if tok in haystack)
+    return matched >= max(1, int(len(tokens) * 0.6))
 
 
 def _split_sections(raw_extract: str) -> list[tuple[str, str]]:
@@ -138,17 +286,41 @@ def _is_dry_bio_sentence(sentence: str) -> bool:
     return any(re.search(pat, low) for pat in DRY_ENCYCLOPEDIC_PATTERNS)
 
 
-def _score_sentence(sentence: str, section_priority: int) -> int:
+def _score_sentence(
+    sentence: str,
+    section_priority: int,
+    subject_hints: tuple[str, ...] = (),
+) -> int:
     low = sentence.lower()
     score = section_priority * 10
     for hook in STORY_HOOK_KEYWORDS:
         if hook in low:
             score += 6
+    for hint in subject_hints:
+        clean_h = str(hint or "").strip().lower()
+        if len(clean_h) >= 3 and clean_h in low:
+            score += 8
     if _is_dry_bio_sentence(sentence):
         score -= 12
     if 70 <= len(sentence) <= 190:
         score += 3
     return score
+
+
+def _is_non_breaking_dot(text: str, dot_idx: int) -> bool:
+    if dot_idx <= 0 or text[dot_idx] != ".":
+        return False
+    start = dot_idx - 1
+    while start >= 0 and text[start].isalpha():
+        start -= 1
+    word = text[start + 1:dot_idx]
+    if not word:
+        return False
+    if len(word) == 1 and word.isupper():
+        return True
+    if word.lower() in NON_BREAKING_ABBREVS:
+        return True
+    return False
 
 
 def _split_sentences_safe(text: str) -> list[str]:
@@ -169,6 +341,9 @@ def _split_sentences_safe(text: str) -> list[str]:
             in_double_quotes = not in_double_quotes
 
         if ch in ".!?" and in_guillemets == 0 and not in_double_quotes:
+            if ch == "." and _is_non_breaking_dot(text, i):
+                i += 1
+                continue
             j = i + 1
             while j < n and text[j] in "»\"')]}":
                 buf.append(text[j])
@@ -253,7 +428,17 @@ def _is_relevant_article_title(article_title: str, expected_name: str) -> bool:
     return matched >= max(1, int(len(exp_tokens) * 0.6))
 
 
-def _is_valid_standalone_fact(sent: str) -> bool:
+def _has_music_or_subject_anchor(low_sent: str, subject_hints: tuple[str, ...] = ()) -> bool:
+    if any(anchor in low_sent for anchor in MUSIC_ANCHOR_KEYWORDS):
+        return True
+    for hint in subject_hints:
+        clean_h = str(hint or "").strip().lower()
+        if len(clean_h) >= 3 and clean_h in low_sent:
+            return True
+    return False
+
+
+def _is_valid_standalone_fact(sent: str, subject_hints: tuple[str, ...] = ()) -> bool:
     if not sent:
         return False
     if sent[0] in "»\"')]},.;:-—–*•":
@@ -267,6 +452,10 @@ def _is_valid_standalone_fact(sent: str) -> bool:
     if re.search(r"[а-яё][А-ЯЁ]", sent):
         return False
     low = sent.lower()
+    if any(re.search(pat, low) for pat in DANGLING_START_PATTERNS):
+        return False
+    if any(re.search(pat, low) for pat in BORING_CHART_PATTERNS):
+        return False
     if any(marker in low for marker in JUNK_FACT_MARKERS):
         return False
     if any(re.search(pat, low) for pat in BAD_TRAILING_PATTERNS):
@@ -275,6 +464,8 @@ def _is_valid_standalone_fact(sent: str) -> bool:
         return False
     ru_words = re.findall(r"[а-яё]{2,}", low)
     if len(ru_words) < 4:
+        return False
+    if not _has_music_or_subject_anchor(low, subject_hints=subject_hints):
         return False
     return True
 
@@ -296,7 +487,11 @@ def _clean_section_paragraphs(sec_body: str) -> list[str]:
     return paragraphs
 
 
-def extract_story_facts(article_text: str, max_facts: int = 12) -> list[str]:
+def extract_story_facts(
+    article_text: str,
+    max_facts: int = 12,
+    subject_hints: tuple[str, ...] = (),
+) -> list[str]:
     if not article_text or not is_music_article(article_text):
         return []
 
@@ -305,7 +500,7 @@ def extract_story_facts(article_text: str, max_facts: int = 12) -> list[str]:
     seen_norm: set[str] = set()
 
     for sec_title, sec_body in sections:
-        if any(skip in sec_title for skip in ("примечания", "ссылки", "литература", "дискография", "состав", "см. также", "награды и номинации", "список композиций", "трек-лист", "чарты")):
+        if any(skip in sec_title for skip in SKIP_SECTION_KEYWORDS):
             continue
         is_priority = any(k in sec_title for k in PRIORITY_SECTION_KEYWORDS)
         sec_prio = 2 if is_priority else (0 if sec_title == "intro" else 1)
@@ -318,7 +513,7 @@ def extract_story_facts(article_text: str, max_facts: int = 12) -> list[str]:
         for para in paragraphs:
             raw_sentences.extend(_split_sentences_safe(para))
 
-        if sec_title == "intro" and len(raw_sentences) > 1 and _is_dry_bio_sentence(raw_sentences[0]):
+        if sec_title == "intro" and raw_sentences and _is_dry_bio_sentence(raw_sentences[0]):
             raw_sentences = raw_sentences[1:]
 
         idx = 0
@@ -335,13 +530,13 @@ def extract_story_facts(article_text: str, max_facts: int = 12) -> list[str]:
                 continue
             if not re.search(r"[а-яА-ЯёЁ]", sent):
                 continue
-            if not _is_valid_standalone_fact(sent):
+            if not _is_valid_standalone_fact(sent, subject_hints=subject_hints):
                 continue
             norm = sent.lower()
             if norm in seen_norm:
                 continue
             seen_norm.add(norm)
-            candidates.append((_score_sentence(sent, sec_prio), sent))
+            candidates.append((_score_sentence(sent, sec_prio, subject_hints=subject_hints), sent))
 
     candidates.sort(key=lambda item: item[0], reverse=True)
     return [text for _, text in candidates[:max_facts]]
@@ -385,7 +580,12 @@ def format_trivia_speech(
         fact_no_dot = fact_clean[:-1]
     else:
         fact_no_dot = fact_clean
-    fact_lower_start = fact_clean[0].lower() + fact_clean[1:] if len(fact_clean) > 1 and not fact_clean[:2].isupper() else fact_clean
+    first_word_match = re.match(r"^[А-ЯЁа-яёA-Za-z]+", fact_clean)
+    first_word = first_word_match.group(0).lower() if first_word_match else ""
+    if first_word in SAFE_LOWERCASE_STARTERS and len(fact_clean) > 1:
+        fact_clause_start = fact_clean[0].lower() + fact_clean[1:]
+    else:
+        fact_clause_start = fact_clean
 
     if source in ("spotify", "yandex_music", "metadata"):
         templates = [
@@ -396,7 +596,7 @@ def format_trivia_speech(
         return chooser.choice(templates)
 
     templates = [
-        f"О, раз уж играет {artist} — а ты знал{end_a}, что {fact_lower_start.rstrip('.!?')}?",
+        f"О, раз уж играет {artist} — а ты знал{end_a}, что {fact_clause_start.rstrip('.!?')}?",
         f"Обожаю этот трек! Кстати, факт в тему: {fact_clean} ✨",
         f"Минутка музыкального кэша: {fact_clean}",
         f"Секретная музыкальная байка про {artist}: {fact_clean} 🎧",
@@ -510,9 +710,16 @@ class MusicTriviaService:
             with self._connect() as conn:
                 conn.execute("UPDATE music_trivia_cache SET is_spoken = 1 WHERE id = ?", (int(row_id),))
 
-    def _fetch_wikipedia_facts_cascade(self, track_name: str, artist_name: str) -> tuple[str, list[str]]:
+    def _fetch_wikipedia_facts_cascade(
+        self,
+        track_name: str,
+        artist_name: str,
+        album_name: str = "",
+    ) -> tuple[str, list[str]]:
         primary_artist = _extract_primary_artist(artist_name)
         track = str(track_name or "").strip()
+        album = str(album_name or "").strip()
+        hints = tuple(h for h in (track, album, primary_artist) if h)
 
         track_queries: list[str] = []
         if track:
@@ -527,9 +734,30 @@ class MusicTriviaService:
             article_title, extract = res
             if not _is_relevant_article_title(article_title, track):
                 continue
-            facts = extract_story_facts(extract)
+            if primary_artist and not _article_mentions_entity(article_title, extract, primary_artist):
+                continue
+            facts = extract_story_facts(extract, subject_hints=hints)
             if facts:
                 return f"track:{_normalize_entity_part(primary_artist)}:{_normalize_entity_part(track)}", facts
+
+        album_queries: list[str] = []
+        if album and album.lower() != track.lower():
+            album_queries.append(f"{album} (альбом)")
+            if primary_artist:
+                album_queries.append(f"{album} (альбом {primary_artist})")
+
+        for q in album_queries:
+            res = self.wiki.fetch_article_full(q, timeout=2.5)
+            if not res:
+                continue
+            article_title, extract = res
+            if not _is_relevant_article_title(article_title, album):
+                continue
+            if primary_artist and not _article_mentions_entity(article_title, extract, primary_artist):
+                continue
+            facts = extract_story_facts(extract, subject_hints=hints)
+            if facts:
+                return f"album:{_normalize_entity_part(primary_artist)}:{_normalize_entity_part(album)}", facts
 
         artist_queries: list[str] = []
         if primary_artist:
@@ -548,7 +776,7 @@ class MusicTriviaService:
             article_title, extract = res
             if not _is_relevant_article_title(article_title, primary_artist):
                 continue
-            facts = extract_story_facts(extract)
+            facts = extract_story_facts(extract, subject_hints=hints)
             if facts:
                 return f"artist:{_normalize_entity_part(primary_artist)}", facts
 
@@ -565,6 +793,7 @@ class MusicTriviaService:
             return None
         title = str(track_info.get("title") or "").strip()
         artist = str(track_info.get("artist") or "").strip()
+        album = str(track_info.get("album") or "").strip()
         if not title and not artist:
             return None
 
@@ -574,11 +803,13 @@ class MusicTriviaService:
         user_gender = str(conf.get("user_gender") or "male").strip().lower()
 
         track_key = f"track:{_normalize_entity_part(primary_artist)}:{_normalize_entity_part(title)}"
+        album_key = f"album:{_normalize_entity_part(primary_artist)}:{_normalize_entity_part(album)}" if album else ""
         artist_key = f"artist:{_normalize_entity_part(primary_artist)}" if primary_artist else track_key
 
         all_cached: list[dict[str, Any]] = []
         latest_fetch = 0.0
-        for key in (track_key, artist_key):
+        lookup_keys = [k for k in (track_key, album_key, artist_key) if k]
+        for key in dict.fromkeys(lookup_keys):
             rows = self._get_cached_rows(key)
             for row in rows:
                 latest_fetch = max(latest_fetch, row["fetched_at"])
@@ -588,7 +819,7 @@ class MusicTriviaService:
         cache_fresh = bool(all_cached) and (now_val - latest_fetch) < CACHE_TTL_SEC
 
         if not unspoken and not cache_fresh:
-            entity_key, wiki_facts = self._fetch_wikipedia_facts_cascade(title, artist)
+            entity_key, wiki_facts = self._fetch_wikipedia_facts_cascade(title, artist, album_name=album)
             if wiki_facts and entity_key:
                 self._store_facts(entity_key, primary_artist or artist, title, wiki_facts, "wikipedia", now_ts=now_val)
                 all_cached = self._get_cached_rows(entity_key)

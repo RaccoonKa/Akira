@@ -676,7 +676,6 @@ QLabel#BentoStatusIdle {
 QPushButton#BentoActionBtn {
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #ede8db, stop:1 #d6cebe);
     color: #121008;
-    
     border: none;
     border-radius: 6px;
     padding: 4px 10px;
@@ -685,6 +684,29 @@ QPushButton#BentoActionBtn {
 }
 QPushButton#BentoActionBtn:hover {
     background: #ffffff;
+}
+QPushButton#BentoActionBtn:disabled {
+    background: rgba(237, 232, 219, 0.14);
+    color: rgba(255, 253, 231, 0.35);
+}
+QPushButton#BentoSecondaryBtn {
+    background-color: rgba(24, 21, 14, 0.90);
+    color: #ede8db;
+    border: 1px solid rgba(180, 168, 134, 0.45);
+    border-radius: 6px;
+    padding: 2px 8px;
+    font-size: 8px;
+    letter-spacing: 0.5px;
+}
+QPushButton#BentoSecondaryBtn:hover {
+    background-color: rgba(242, 201, 125, 0.16);
+    color: #ffffff;
+    border: 1px solid #f2c97d;
+}
+QPushButton#BentoSecondaryBtn:disabled {
+    background-color: rgba(24, 21, 14, 0.42);
+    color: rgba(255, 253, 231, 0.30);
+    border: 1px solid rgba(120, 115, 95, 0.22);
 }
 QWidget#TitleBtnsWidget {
     background-color: rgba(14, 12, 7, 0.55);
@@ -1380,7 +1402,6 @@ QLabel#BentoStatusIdle {
 QPushButton#BentoActionBtn {
     background-color: #111318;
     color: #ffffff;
-    
     border: none;
     border-radius: 6px;
     padding: 4px 10px;
@@ -1389,6 +1410,29 @@ QPushButton#BentoActionBtn {
 }
 QPushButton#BentoActionBtn:hover {
     background-color: #2b313d;
+}
+QPushButton#BentoActionBtn:disabled {
+    background-color: rgba(17, 19, 24, 0.18);
+    color: rgba(255, 255, 255, 0.65);
+}
+QPushButton#BentoSecondaryBtn {
+    background-color: #ffffff;
+    color: #111318;
+    border: 1.5px solid rgba(17, 19, 24, 0.35);
+    border-radius: 6px;
+    padding: 2px 8px;
+    font-size: 8px;
+    letter-spacing: 0.5px;
+}
+QPushButton#BentoSecondaryBtn:hover {
+    background-color: #111318;
+    color: #ffffff;
+    border: 1.5px solid #111318;
+}
+QPushButton#BentoSecondaryBtn:disabled {
+    background-color: rgba(17, 19, 24, 0.04);
+    color: rgba(17, 19, 24, 0.32);
+    border: 1px solid rgba(17, 19, 24, 0.14);
 }
 QWidget#TitleBtnsWidget {
     background-color: rgba(255, 255, 255, 0.82);
