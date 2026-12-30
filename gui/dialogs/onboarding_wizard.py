@@ -36,7 +36,7 @@ from core.utils.config import (
 logger = get_logger("onboarding_wizard")
 from gui.windows.settings_window import ModernToggle, NoScrollComboBox
 from gui.styles import get_main_style
-from gui.ui_helpers import handle_drag_press, handle_drag_move, handle_drag_release, open_files_dialog
+from gui.ui_helpers import handle_drag_press, handle_drag_move, handle_drag_release
 
 try:
     from gui.components.blur import enable_window_acrylic
@@ -1391,15 +1391,7 @@ class OnboardingWizard(QDialog):
         self.btn_manage_faces.setFont(QFont(self.font_family, 8))
         self.btn_manage_faces.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_manage_faces.clicked.connect(self._open_face_manager)
-        row_face_btns.addWidget(self.btn_manage_faces, 2)
-
-        self.btn_add_face = QPushButton("ИЗ ФОТО")
-        self.btn_add_face.setObjectName("WizardSecondaryBtn")
-        self.btn_add_face.setFixedHeight(26)
-        self.btn_add_face.setFont(QFont(self.font_family, 8))
-        self.btn_add_face.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_add_face.clicked.connect(self._add_owner_face)
-        row_face_btns.addWidget(self.btn_add_face, 1)
+        row_face_btns.addWidget(self.btn_manage_faces, 1)
 
         cell_face_l.addLayout(row_face_btns)
         card_layout.addWidget(cell_face)
@@ -1459,13 +1451,6 @@ class OnboardingWizard(QDialog):
             self.btn_manage_faces.setText(f"FACE ID ({stats['total_count']})")
         else:
             self.btn_manage_faces.setText("НАСТРОИТЬ FACE ID")
-
-    def _add_owner_face(self):
-        files = open_files_dialog(self, "Выбор фотографий владельца", "", "Images (*.png *.jpg *.jpeg *.webp *.bmp)")
-        if files:
-            from core.vision.face_id_engine import get_face_id_engine
-            get_face_id_engine(reload_profile=True).import_photo_files(list(files))
-            self._update_face_count_btn()
 
     def _create_step4(self):
         widget = QWidget()

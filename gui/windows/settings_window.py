@@ -45,7 +45,7 @@ from gui.dialogs.routerai_auth_dialog import RouterAiAuthDialog
 from services.spotify.spotify_manager import SpotifyManager
 from gui.dialogs.mode_config_dialog import ModeConfigDialog
 from gui.dialogs.face_manager_dialog import FaceManagerDialog
-from gui.ui_helpers import MONO_CSS_FAMILY, open_file_dialog, open_files_dialog
+from gui.ui_helpers import MONO_CSS_FAMILY, open_file_dialog
 from gui.controllers.focus_animator import FocusSnapshotMixin, is_offscreen_platform
 
 
@@ -2310,15 +2310,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         self.btn_manage_faces.setFont(QFont(self.font_family, 8, ))
         self.btn_manage_faces.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_manage_faces.clicked.connect(self._open_face_manager)
-        row_face_btns.addWidget(self.btn_manage_faces, 2)
-
-        self.btn_add_face = QPushButton("ИЗ ФОТО", cell_face)
-        self.btn_add_face.setObjectName("BentoSecondaryBtn")
-        self.btn_add_face.setFixedHeight(22)
-        self.btn_add_face.setFont(QFont(self.font_family, 8, ))
-        self.btn_add_face.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_add_face.clicked.connect(self._add_owner_face)
-        row_face_btns.addWidget(self.btn_add_face, 1)
+        row_face_btns.addWidget(self.btn_manage_faces, 1)
 
         cell_face_l.addLayout(row_face_btns)
         self.card_bio.add_widget(cell_face)
@@ -2647,7 +2639,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         scroll_layout.addWidget(self.card_finops)
 
         self.card_support = BentoCard("ПОДДЕРЖКА", self.font_family, self, expanded=False)
-        lbl_support_desc = QLabel("Если есть вопросы, идеи или нашли баг — напишите автору:")
+        lbl_support_desc = QLabel("Если есть вопросы, идеи или найден баг — напиши автору:")
         lbl_support_desc.setObjectName("ToggleLabel")
         lbl_support_desc.setFont(QFont(self.font_family, 9))
         lbl_support_desc.setWordWrap(True)
@@ -2912,24 +2904,6 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
             self.window().activateWindow()
             self.window().raise_()
             self.window().setFocus()
-
-    def _add_owner_face(self):
-        files = open_files_dialog(self, "Выбор фотографий владельца", "", "Images (*.png *.jpg *.jpeg *.webp *.bmp)")
-        if files:
-            from core.vision.face_id_engine import get_face_id_engine
-            engine = get_face_id_engine(reload_profile=True)
-            added = engine.import_photo_files(list(files))
-            active_col, _ = self._get_status_colors()
-            if added > 0:
-                self.status_label.setText(f"✓ FACE ID: +{added}")
-            else:
-                self.status_label.setText("ЛИЦО НЕ НАЙДЕНО")
-            self.status_label.setStyleSheet(f"color: {active_col}; font-size: 8px")
-            self._update_face_count_ui()
-            if self.window() and getattr(self.window(), "presence_manager", None):
-                self.window().presence_manager.load_owner_faces()
-            self.auto_save()
-            QTimer.singleShot(2000, lambda: self.status_label.setText(""))
 
     def _apply_autostart(self, enabled: bool):
         if sys.platform == "win32":
@@ -3938,7 +3912,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
                 btn.setStyleSheet(action_css)
 
             secondary_buttons = [
-                self.btn_add_friend, self.btn_add_face, self.btn_preview_alarm,
+                self.btn_add_friend, self.btn_preview_alarm,
                 self.btn_choose_custom_alarm, self.btn_portrait_refresh,
                 self.btn_portrait_edit_summary, self.btn_portrait_cancel_summary,
                 self.btn_finops_reset_session, self.btn_finops_refresh,
@@ -3997,7 +3971,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
                 btn.setStyleSheet(action_css)
 
             secondary_buttons = [
-                self.btn_add_friend, self.btn_add_face, self.btn_preview_alarm,
+                self.btn_add_friend, self.btn_preview_alarm,
                 self.btn_choose_custom_alarm, self.btn_portrait_refresh,
                 self.btn_portrait_edit_summary, self.btn_portrait_cancel_summary,
                 self.btn_finops_reset_session, self.btn_finops_refresh,

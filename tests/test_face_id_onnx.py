@@ -178,7 +178,7 @@ class TestFaceIDOnnxSystem(unittest.TestCase):
                 self.assertIsNotNone(dlg.scanner_orb)
                 self.assertIsNotNone(dlg.btn_start_scan)
                 self.assertIsNotNone(dlg.btn_alt_appearance)
-                self.assertIsNotNone(dlg.btn_import_photo)
+                self.assertFalse(hasattr(dlg, "btn_import_photo"))
 
                 fake_img = QImage(320, 240, QImage.Format.Format_RGB888)
                 fake_img.fill(40)

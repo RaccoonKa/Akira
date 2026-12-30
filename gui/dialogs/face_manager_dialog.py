@@ -37,16 +37,15 @@ from core.vision.face_id_engine import (
     get_face_id_engine,
 )
 from gui.styles import get_main_style
-from gui.ui_helpers import open_files_dialog
 
 logger = get_logger("face_manager")
 
 SECTOR_PROMPTS = {
-    "center": "Смотрите прямо в камеру",
-    "left": "Плавно поверните голову влево",
-    "right": "Плавно поверните голову вправо",
-    "up": "Слегка поднимите подбородок вверх",
-    "down": "Слегка наклоните голову вниз",
+    "center": "Смотри прямо в камеру",
+    "left": "Плавно поверни голову влево",
+    "right": "Плавно поверни голову вправо",
+    "up": "Слегка подними подбородок вверх",
+    "down": "Слегка наклони голову вниз",
 }
 
 SECTOR_LABELS = {
@@ -112,7 +111,7 @@ class _FaceScanWorker(QThread):
         if not use_shared_vision:
             cap = open_video_capture(self.camera_index)
             if cap is None or not cap.isOpened():
-                self.camera_error.emit("Камера недоступна. Подключите веб-камеру или добавьте фото из файла.")
+                self.camera_error.emit("Камера недоступна. Подключи веб-камеру и попробуй снова.")
                 return
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
@@ -144,7 +143,7 @@ class _FaceScanWorker(QThread):
                 face, is_live, live_prob, emb = engine.analyze_frame_for_enrollment(mirrored_bgr)
                 now_m = time.monotonic()
                 state_code = "searching"
-                hint = "Поместите лицо в центр круга"
+                hint = "Помести лицо в центр круга"
                 active_sector = self._next_target_sector(sector_counts) if not self.append_alt else "center"
                 yaw_val = 0.0
                 pitch_val = 0.0
@@ -155,14 +154,14 @@ class _FaceScanWorker(QThread):
                     cur_sector = classify_pose_sector(face.yaw, face.pitch)
                     if not is_live:
                         state_code = "spoof"
-                        hint = "Обнаружен экран или фото — покажите живое лицо"
+                        hint = "Покажи живое лицо, а не фото или экран"
                     elif face.sharpness < MIN_ENROLL_SHARPNESS:
                         state_code = "blur"
-                        hint = "Слишком смазано — двигайтесь чуть плавнее"
+                        hint = "Слишком смазано — двигайся чуть плавнее"
                     elif emb is not None:
                         if self.append_alt:
                             state_code = "capturing"
-                            hint = "Поверните голову чуть влево и вправо в новом образе"
+                            hint = "Поверни голову чуть влево и вправо в новом образе"
                             if (now_m - last_capture_ts) >= MIN_CAPTURE_INTERVAL_SEC:
                                 captured_embeddings.append(emb)
                                 captured_poses.append(cur_sector)
@@ -173,7 +172,7 @@ class _FaceScanWorker(QThread):
                                 last_capture_ts = now_m
                         else:
                             active_sector = self._next_target_sector(sector_counts)
-                            hint = SECTOR_PROMPTS.get(active_sector, "Медленно поверните голову по кругу")
+                            hint = SECTOR_PROMPTS.get(active_sector, "Медленно поверни голову по кругу")
                             if sector_counts.get(cur_sector, 0) < PRIMARY_TARGET_PER_SECTOR:
                                 state_code = "capturing"
                                 if (now_m - last_capture_ts) >= MIN_CAPTURE_INTERVAL_SEC:
@@ -559,15 +558,10 @@ class FaceManagerDialog(QDialog):
         title_col = QVBoxLayout()
         title_col.setSpacing(2)
 
-        title_lbl = QLabel("FACE ID · БИОМЕТРИЯ АКИРЫ")
+        title_lbl = QLabel("FACE ID")
         title_lbl.setFont(QFont(self.font_family, 11, QFont.Weight.Bold))
         title_lbl.setStyleSheet(f"color: {primary_col}; letter-spacing: 1px;")
         title_col.addWidget(title_lbl)
-
-        sub_title = QLabel("ONNX ARCFACE • АДАПТИВНАЯ ПАМЯТЬ • АНТИСПУФИНГ")
-        sub_title.setFont(QFont(self.font_family, 7))
-        sub_title.setStyleSheet(f"color: {sub_col}; letter-spacing: 0.7px;")
-        title_col.addWidget(sub_title)
 
         header.addLayout(title_col)
         header.addStretch()
@@ -587,14 +581,14 @@ class FaceManagerDialog(QDialog):
         orb_row.addStretch()
         layout.addLayout(orb_row)
 
-        self.lbl_instruction = QLabel("Настройте Face ID за 5 секунд")
+        self.lbl_instruction = QLabel("Настрой Face ID")
         self.lbl_instruction.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_instruction.setWordWrap(True)
         self.lbl_instruction.setFont(QFont(self.font_family, 11, QFont.Weight.Bold))
         self.lbl_instruction.setStyleSheet(f"color: {primary_col};")
         layout.addWidget(self.lbl_instruction)
 
-        self.lbl_sub_hint = QLabel("Акира запомнит ваши ракурсы, наушники и освещение с защитой от фото и экранов")
+        self.lbl_sub_hint = QLabel("Акира запомнит твоё лицо")
         self.lbl_sub_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_sub_hint.setWordWrap(True)
         self.lbl_sub_hint.setFont(QFont(self.font_family, 8))
@@ -625,18 +619,14 @@ class FaceManagerDialog(QDialog):
         self.lbl_profile_status = QLabel("ПРОФИЛЬ НЕ НАСТРОЕН")
         self.lbl_profile_status.setObjectName("BentoStatusIdle")
         self.lbl_profile_status.setFont(QFont(self.font_family, 8, QFont.Weight.Bold))
+        self.lbl_profile_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
         stats_l.addWidget(self.lbl_profile_status, 1)
-
-        self.lbl_antispoof_badge = QLabel("🛡 АНТИСПУФИНГ ВКЛ")
-        self.lbl_antispoof_badge.setObjectName("BentoStatusActive")
-        self.lbl_antispoof_badge.setFont(QFont(self.font_family, 7, QFont.Weight.Bold))
-        stats_l.addWidget(self.lbl_antispoof_badge)
         layout.addWidget(stats_frame)
 
         btn_primary_row = QHBoxLayout()
         btn_primary_row.setSpacing(8)
 
-        self.btn_start_scan = QPushButton("НАЧАТЬ 3D-СКАН FACE ID")
+        self.btn_start_scan = QPushButton("НАЧАТЬ СКАНИРОВАНИЕ")
         self.btn_start_scan.setObjectName("BentoActionBtn")
         self.btn_start_scan.setFixedHeight(32)
         self.btn_start_scan.setFont(QFont(self.font_family, 9, QFont.Weight.Bold))
@@ -655,14 +645,6 @@ class FaceManagerDialog(QDialog):
         self.btn_alt_appearance.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_alt_appearance.clicked.connect(lambda: self._start_scan(append_alt=True))
         btn_secondary_row.addWidget(self.btn_alt_appearance, 2)
-
-        self.btn_import_photo = QPushButton("ИЗ ФОТО")
-        self.btn_import_photo.setObjectName("BentoSecondaryBtn")
-        self.btn_import_photo.setFixedHeight(26)
-        self.btn_import_photo.setFont(QFont(self.font_family, 8))
-        self.btn_import_photo.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_import_photo.clicked.connect(self._import_from_photos)
-        btn_secondary_row.addWidget(self.btn_import_photo, 1)
 
         self.btn_reset_profile = QPushButton("СБРОС")
         self.btn_reset_profile.setObjectName("BentoSecondaryBtn")
@@ -698,8 +680,6 @@ class FaceManagerDialog(QDialog):
     def _refresh_profile_ui(self):
         stats = self.engine.get_profile_stats()
         enrolled = stats["enrolled"]
-        anchors = stats["anchor_count"]
-        adaptive = stats["adaptive_count"]
         poses = set(stats["poses"])
 
         if not self._is_scanning:
@@ -709,11 +689,11 @@ class FaceManagerDialog(QDialog):
             self._style_sector_badge(sec, done=(sec in poses or (enrolled and not poses)), active=False)
 
         if enrolled:
-            self.lbl_profile_status.setText(f"АКТИВЕН • {anchors} баз. + {adaptive} адапт.")
+            self.lbl_profile_status.setText("ПРОФИЛЬ НАСТРОЕН")
             self.lbl_profile_status.setObjectName("BentoStatusActive")
-            self.lbl_instruction.setText("Face ID настроен и защищён")
+            self.lbl_instruction.setText("Face ID настроен")
             self.lbl_sub_hint.setText(
-                "Акира автоматически адаптируется к свету и аксессуарам. Можете добавить доп. образ в наушниках или очках."
+                "Акира автоматически адаптируется к свету и аксессуарам. Можешь добавить доп. образ в наушниках или очках."
             )
             self.btn_start_scan.setText("ПЕРЕСКАНИРОВАТЬ FACE ID")
             self.btn_alt_appearance.setEnabled(True)
@@ -721,11 +701,11 @@ class FaceManagerDialog(QDialog):
         else:
             self.lbl_profile_status.setText("ПРОФИЛЬ НЕ НАСТРОЕН")
             self.lbl_profile_status.setObjectName("BentoStatusIdle")
-            self.lbl_instruction.setText("Настройте Face ID за 5 секунд")
+            self.lbl_instruction.setText("Настрой Face ID")
             self.lbl_sub_hint.setText(
-                "Нажмите «Начать», посмотрите в камеру и плавно поверните голову по подсказкам — как в Apple Face ID."
+                "Нажми «Начать», посмотри в камеру и плавно поверни голову по подсказкам."
             )
-            self.btn_start_scan.setText("НАЧАТЬ 3D-СКАН FACE ID")
+            self.btn_start_scan.setText("НАЧАТЬ СКАНИРОВАНИЕ")
             self.btn_alt_appearance.setEnabled(False)
             self.btn_reset_profile.setEnabled(False)
 
@@ -744,13 +724,12 @@ class FaceManagerDialog(QDialog):
         self._is_scanning = True
         self.btn_start_scan.setText("ОСТАНОВИТЬ СКАН")
         self.btn_alt_appearance.setEnabled(False)
-        self.btn_import_photo.setEnabled(False)
         self.btn_reset_profile.setEnabled(False)
 
         self.lbl_instruction.setText(
-            "Наденьте наушники / очки и посмотрите в камеру" if append_alt else "Смотрите прямо в камеру"
+            "Надень наушники / очки и посмотри в камеру" if append_alt else "Смотри прямо в камеру"
         )
-        self.lbl_sub_hint.setText("Инициализация камеры и ONNX-детектора...")
+        self.lbl_sub_hint.setText("Инициализация камеры...")
         for sec in POSE_SECTORS:
             self._style_sector_badge(sec, done=False, active=(sec == "center"))
 
@@ -772,7 +751,6 @@ class FaceManagerDialog(QDialog):
             except Exception as exc:
                 logger.debug("FaceScanWorker stop skipped: %s", exc)
             self._scan_worker = None
-        self.btn_import_photo.setEnabled(True)
 
     def _on_scan_frame(self, image: QImage, telemetry: dict):
         if not self._is_scanning:
@@ -783,9 +761,8 @@ class FaceManagerDialog(QDialog):
             self.lbl_instruction.setText(hint)
         captured = int(telemetry.get("captured", 0))
         target = max(1, int(telemetry.get("target_total", 10)))
-        live_prob = float(telemetry.get("live_prob", 0.0))
         pct = int(round((captured / float(target)) * 100.0))
-        self.lbl_sub_hint.setText(f"Прогресс: {pct}% ({captured}/{target}) • Антиспуфинг: {int(round(live_prob * 100))}%")
+        self.lbl_sub_hint.setText(f"Прогресс: {pct}% ({captured}/{target})")
 
         sec_counts = telemetry.get("sector_counts", {})
         active_sec = str(telemetry.get("active_sector", "center"))
@@ -802,7 +779,7 @@ class FaceManagerDialog(QDialog):
         )
         self.scanner_orb.set_scan_complete()
         self.lbl_instruction.setText("Face ID успешно настроен!" if not append_alt else "Дополнительный образ добавлен!")
-        self.lbl_sub_hint.setText(f"Сохранено эталонных шаблонов: {saved}. Акира теперь узнаёт вас с защитой от фото.")
+        self.lbl_sub_hint.setText(f"Сохранено образов: {saved}. Акира теперь будет узнавать тебя по лицу.")
         self._notify_presence_reload()
         QTimer.singleShot(1400, self._refresh_profile_ui)
 
@@ -811,26 +788,6 @@ class FaceManagerDialog(QDialog):
         self._refresh_profile_ui()
         self.lbl_instruction.setText("Камера не обнаружена")
         self.lbl_sub_hint.setText(message)
-
-    def _import_from_photos(self):
-        files = open_files_dialog(
-            self,
-            "Выбор фотографий владельца",
-            "",
-            "Изображения (*.png *.jpg *.jpeg *.webp *.bmp);;Все файлы (*)",
-        )
-        if not files:
-            return
-        added = self.engine.import_photo_files(list(files))
-        if added > 0:
-            self.scanner_orb.set_scan_complete()
-            self.lbl_instruction.setText(f"Импортировано шаблонов: +{added}")
-            self.lbl_sub_hint.setText("Эмбеддинги ArcFace успешно добавлены в профиль Face ID.")
-            self._notify_presence_reload()
-            QTimer.singleShot(1200, self._refresh_profile_ui)
-        else:
-            self.lbl_instruction.setText("Лицо на выбранных фото не найдено")
-            self.lbl_sub_hint.setText("Выберите более чёткие фото анфас или используйте 3D-скан с камеры.")
 
     def _reset_profile(self):
         self._stop_scan()
