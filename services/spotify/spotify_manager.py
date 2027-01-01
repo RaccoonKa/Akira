@@ -1192,9 +1192,45 @@ class SpotifyManager:
             logger.error("[Spotify Queue Error]: %s", e)
             return self._format_api_error(e)
 
+    @staticmethod
+    def _is_premium_required_error(exc: Exception) -> bool:
+        status = getattr(exc, "http_status", None)
+        low = str(exc or "").lower()
+        if status == 403 and ("premium" in low or "subscription" in low):
+            return True
+        if "403" in low and ("premium" in low or "active premium subscription" in low):
+            return True
+        return False
+
+    def _mark_premium_blocked(self, exc: Exception) -> None:
+        import logging
+
+        self._premium_blocked_until = time.monotonic() + 1800.0
+        if not getattr(self, "_premium_warned", False):
+            self._premium_warned = True
+            logger.warning(
+                "[Spotify]: Требуется активная подписка Premium для Web API плеера — "
+                "приостанавливаю опрос /v1/me/player на 30 мин и использую локальный режим (%s)",
+                str(exc)[:140],
+            )
+            try:
+                logging.getLogger("spotipy.client").setLevel(logging.CRITICAL)
+            except Exception:
+                pass
+
+    def _is_premium_polling_blocked(self) -> bool:
+        until = float(getattr(self, "_premium_blocked_until", 0.0) or 0.0)
+        if until <= 0.0:
+            return False
+        if time.monotonic() >= until:
+            self._premium_blocked_until = 0.0
+            self._premium_warned = False
+            return False
+        return True
+
     def get_currently_playing(self) -> dict | None:
         api_info = None
-        if self._init_client():
+        if not self._is_premium_polling_blocked() and self._init_client():
             try:
                 pb = self.sp.current_playback()
                 item = pb.get("item") if isinstance(pb, dict) else None
@@ -1220,7 +1256,10 @@ class SpotifyManager:
                     if api_info["is_playing"] and api_info["title"]:
                         return api_info
             except Exception as e:
-                logger.debug("Spotify current_playback failed, trying local fallback: %s", e)
+                if self._is_premium_required_error(e):
+                    self._mark_premium_blocked(e)
+                else:
+                    logger.debug("Spotify current_playback failed, trying local fallback: %s", e)
         local_info = self._local_now_playing()
         if local_info and local_info.get("is_playing") and local_info.get("title"):
             return local_info

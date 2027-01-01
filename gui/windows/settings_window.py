@@ -239,7 +239,7 @@ def render_svg_icon(svg_xml: str, color: str, size: int = 14) -> QIcon:
 
 
 class PortraitWrappedLabel(QLabel):
-    def __init__(self, text: str = "", parent=None, extra_bottom: int = 6):
+    def __init__(self, text: str = "", parent=None, extra_bottom: int = 8):
         super().__init__(text, parent)
         self._extra_bottom = extra_bottom
         self.setWordWrap(True)
@@ -249,16 +249,27 @@ class PortraitWrappedLabel(QLabel):
     def hasHeightForWidth(self) -> bool:
         return True
 
+    def setText(self, text: str):
+        super().setText(text)
+        self.updateGeometry()
+
     def heightForWidth(self, w: int) -> int:
         m = self.contentsMargins()
-        eff_w = max(80, int(w) - m.left() - m.right() - 4)
+        eff_w = max(80, int(w) - m.left() - m.right() - 8)
         fm = QFontMetrics(self.font())
         rect = fm.boundingRect(
             QRect(0, 0, eff_w, 100000),
-            int(Qt.TextFlag.TextWordWrap | Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop),
+            int(
+                Qt.TextFlag.TextWordWrap
+                | Qt.TextFlag.TextWrapAnywhere
+                | Qt.AlignmentFlag.AlignLeft
+                | Qt.AlignmentFlag.AlignTop
+            ),
             self.text() or " ",
         )
-        return max(fm.lineSpacing(), rect.height()) + m.top() + m.bottom() + self._extra_bottom + 4
+        super_h = super().heightForWidth(int(w))
+        fm_h = max(fm.lineSpacing(), rect.height()) + m.top() + m.bottom() + self._extra_bottom + 6
+        return max(fm_h, int(super_h) + self._extra_bottom)
 
     def sizeHint(self) -> QSize:
         w = self.width() if self.width() > 60 else 220
@@ -266,7 +277,7 @@ class PortraitWrappedLabel(QLabel):
 
     def minimumSizeHint(self) -> QSize:
         fm = QFontMetrics(self.font())
-        return QSize(0, fm.lineSpacing() + self._extra_bottom)
+        return QSize(0, fm.lineSpacing() + self._extra_bottom + 4)
 
 
 class BentoCard(QFrame):
@@ -403,7 +414,7 @@ class BentoCard(QFrame):
                 max_b = max(max_b, it.geometry().bottom() + 1)
             bottom_m = self.content_layout.contentsMargins().bottom()
             if max_b > 0:
-                h_final = int(max_b + bottom_m)
+                h_final = int(max_b + bottom_m + 6)
             else:
                 h_final = max(0, int(self.content_layout.sizeHint().height() or 0))
             self.content_widget.setFixedHeight(max(1, h_final))
@@ -1936,7 +1947,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         ps_hdr_row.addWidget(self.lbl_portrait_count)
         ps_l.addLayout(ps_hdr_row)
 
-        self.lbl_portrait_summary = PortraitWrappedLabel("Пока нет сохранённых фактов о пользователе.", portrait_summary_cell, extra_bottom=4)
+        self.lbl_portrait_summary = PortraitWrappedLabel("Пока нет сохранённых фактов о пользователе.", portrait_summary_cell, extra_bottom=10)
         self.lbl_portrait_summary.setObjectName("ToggleLabel")
         self.lbl_portrait_summary.setFont(QFont(self.font_family, 9))
         ps_l.addWidget(self.lbl_portrait_summary)
@@ -1948,8 +1959,10 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         self.edit_portrait_summary = QTextEdit(self.portrait_summary_editor_box)
         self.edit_portrait_summary.setObjectName("SettingInput")
         self.edit_portrait_summary.setFont(QFont(self.font_family, 9))
-        self.edit_portrait_summary.setFixedHeight(76)
+        self.edit_portrait_summary.setMinimumHeight(96)
+        self.edit_portrait_summary.setMaximumHeight(260)
         self.edit_portrait_summary.setPlaceholderText("Напиши связный портрет о себе (кем работаешь, интересы, предпочтения)...")
+        self.edit_portrait_summary.textChanged.connect(self._auto_resize_portrait_summary_editor)
         ps_edit_l.addWidget(self.edit_portrait_summary)
 
         ps_edit_btns = QHBoxLayout()
@@ -2304,7 +2317,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         row_face_btns = QHBoxLayout()
         row_face_btns.setSpacing(6)
 
-        self.btn_manage_faces = QPushButton("НАСТРОИТЬ FACE ID", cell_face)
+        self.btn_manage_faces = QPushButton("ПОДКЛЮЧИТЬ", cell_face)
         self.btn_manage_faces.setObjectName("BentoActionBtn")
         self.btn_manage_faces.setFixedHeight(22)
         self.btn_manage_faces.setFont(QFont(self.font_family, 8, ))
@@ -2891,9 +2904,9 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         from core.vision.face_id_engine import get_face_id_engine
         stats = get_face_id_engine(reload_profile=False).get_profile_stats()
         if stats["enrolled"]:
-            self.btn_manage_faces.setText(f"FACE ID ({stats['total_count']})")
+            self.btn_manage_faces.setText("ПОДКЛЮЧИТЬ")
         else:
-            self.btn_manage_faces.setText("НАСТРОИТЬ FACE ID")
+            self.btn_manage_faces.setText("ПОДКЛЮЧИТЬ")
 
     def _open_face_manager(self):
         dialog = FaceManagerDialog(font_family=self.font_family, parent=self.window())
@@ -3447,11 +3460,11 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
             bullet_lbl.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
             item_row.addWidget(bullet_lbl, 0, Qt.AlignmentFlag.AlignTop)
 
-            txt_lbl = PortraitWrappedLabel(row_text, item_w, extra_bottom=5)
+            txt_lbl = PortraitWrappedLabel(row_text, item_w, extra_bottom=8)
             txt_lbl.setObjectName("ToggleLabel")
             txt_lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
             txt_lbl.setFont(QFont(self.font_family, 9))
-            txt_lbl.setStyleSheet("padding-top: 1px; padding-bottom: 3px; background: transparent;")
+            txt_lbl.setStyleSheet("padding-top: 2px; padding-bottom: 4px; background: transparent;")
             item_row.addWidget(txt_lbl, 1)
 
             if on_edit is not None:
@@ -3502,9 +3515,11 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
                     cb.show()
                     inp.setFocus()
                     inp.selectAll()
-                    if hasattr(self, "card_portrait"):
-                        self.card_portrait._sync_target_height()
-                        self.card_portrait._schedule_sync()
+                    for card_attr in ("card_user", "card_portrait"):
+                        card = getattr(self, card_attr, None)
+                        if card is not None:
+                            card._sync_target_height()
+                            card._schedule_sync()
 
                 def _exit_edit(_chk=False, lbl=txt_lbl, inp=edit_input, eb=edit_btn, sb=save_btn, cb=cancel_btn, db=del_btn):
                     inp.hide()
@@ -3514,9 +3529,11 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
                     eb.show()
                     if db is not None:
                         db.show()
-                    if hasattr(self, "card_portrait"):
-                        self.card_portrait._sync_target_height()
-                        self.card_portrait._schedule_sync()
+                    for card_attr in ("card_user", "card_portrait"):
+                        card = getattr(self, card_attr, None)
+                        if card is not None:
+                            card._sync_target_height()
+                            card._schedule_sync()
 
                 def _commit_edit(_chk=False, inp=edit_input, cb_edit=on_edit, close_fn=_exit_edit):
                     val = inp.text().strip()
@@ -3540,6 +3557,23 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
 
         self.portrait_items_layout.addWidget(group_cell)
 
+    def _auto_resize_portrait_summary_editor(self):
+        if not hasattr(self, "edit_portrait_summary"):
+            return
+        doc = self.edit_portrait_summary.document()
+        vp_w = self.edit_portrait_summary.viewport().width()
+        if vp_w > 40:
+            doc.setTextWidth(float(vp_w))
+        doc_h = int(doc.size().height()) + 20
+        target_h = max(96, min(260, doc_h))
+        if self.edit_portrait_summary.height() != target_h:
+            self.edit_portrait_summary.setFixedHeight(target_h)
+            for card_attr in ("card_user", "card_portrait"):
+                card = getattr(self, card_attr, None)
+                if card is not None:
+                    card._sync_target_height()
+                    card._schedule_sync()
+
     def _on_edit_portrait_summary_clicked(self):
         if not hasattr(self, "portrait_summary_editor_box"):
             return
@@ -3549,6 +3583,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         self.edit_portrait_summary.setPlainText(current_summary)
         self.lbl_portrait_summary.hide()
         self.portrait_summary_editor_box.show()
+        self._auto_resize_portrait_summary_editor()
         self.edit_portrait_summary.setFocus()
         for card_attr in ("card_user", "card_portrait"):
             card = getattr(self, card_attr, None)

@@ -1385,7 +1385,7 @@ class OnboardingWizard(QDialog):
         row_face_btns = QHBoxLayout()
         row_face_btns.setSpacing(8)
 
-        self.btn_manage_faces = QPushButton("НАСТРОИТЬ FACE ID")
+        self.btn_manage_faces = QPushButton("ПОДКЛЮЧИТЬ")
         self.btn_manage_faces.setObjectName("WizardActionBtn")
         self.btn_manage_faces.setFixedHeight(26)
         self.btn_manage_faces.setFont(QFont(self.font_family, 8))
@@ -1448,9 +1448,9 @@ class OnboardingWizard(QDialog):
         from core.vision.face_id_engine import get_face_id_engine
         stats = get_face_id_engine(reload_profile=False).get_profile_stats()
         if stats["enrolled"]:
-            self.btn_manage_faces.setText(f"FACE ID ({stats['total_count']})")
+            self.btn_manage_faces.setText("ПОДКЛЮЧИТЬ")
         else:
-            self.btn_manage_faces.setText("НАСТРОИТЬ FACE ID")
+            self.btn_manage_faces.setText("ПОДКЛЮЧИТЬ")
 
     def _create_step4(self):
         widget = QWidget()
