@@ -1,0 +1,12 @@
+{
+  "projects_root": "~/Projects/akira-auto",
+  "default_agent": "antigravity",
+  "vscode_cmd": "",
+  "antigravity_focus_hotkey": "",
+  "trust_strategy": "parent_folder",
+  "auto_accept_trust_dialog": false,
+  "auto_submit": false,
+  "startup_wait_sec": 3.5,
+  "trust_wait_sec": 1.5,
+  "brief_max_tokens": 1400
+}

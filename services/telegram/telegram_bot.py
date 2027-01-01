@@ -15,7 +15,7 @@ from urllib.parse import urlparse, urlunparse
 import cv2
 import psutil
 import websockets
-from PyQt6.QtCore import QThread, pyqtSignal
+from PyQt6.QtCore import QThread, Qt, pyqtSignal
 
 from core.logger import get_logger
 
@@ -903,6 +903,7 @@ class TelegramBotThread(QThread):
     care_checkin_requested = pyqtSignal(dict)
     proactive_dispatch_received = pyqtSignal(dict)
     access_revoked = pyqtSignal(str)
+    clipboard_copy_requested = pyqtSignal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -915,6 +916,27 @@ class TelegramBotThread(QThread):
         self._running = True
         self._revoked = False
         self.download_watcher = DownloadWatcher()
+        self.clipboard_copy_requested.connect(
+            self._copy_to_qt_clipboard_on_main_thread,
+            Qt.ConnectionType.QueuedConnection,
+        )
+
+    @staticmethod
+    def _copy_to_qt_clipboard_on_main_thread(text: str) -> None:
+        clean = str(text or "")
+        if not clean:
+            return
+        try:
+            from PyQt6.QtWidgets import QApplication
+
+            app = QApplication.instance()
+            if app is None or QThread.currentThread() != app.thread():
+                return
+            cb = app.clipboard()
+            if cb is not None:
+                cb.setText(clean)
+        except Exception as exc:
+            logger.debug("Main-thread Qt clipboard copy skipped: %s", exc)
 
     def stop_for_revocation(self) -> None:
         self._revoked = True
@@ -1422,6 +1444,57 @@ class TelegramBotThread(QThread):
             resp_payload = await asyncio.to_thread(_handle_play_music_command, payload)
             if isinstance(resp_payload, dict) and "text" in resp_payload:
                 await self._sync_now_playing_if_changed(force=False)
+        elif action == "dispatch_project":
+            pl = payload if isinstance(payload, dict) else {}
+            idea = str(pl.get("idea") or "").strip()
+            if not idea:
+                resp_payload = {"ok": False, "error": "Пустая идея проекта"}
+            else:
+                notes = str(pl.get("notes") or "")
+                raw_agent = pl.get("agent")
+                agent = str(raw_agent).strip() if raw_agent is not None and str(raw_agent).strip() else None
+                raw_auto_submit = pl.get("auto_submit")
+                auto_submit = None if raw_auto_submit is None else bool(raw_auto_submit)
+                raw_slug = pl.get("slug_override")
+                slug_override = str(raw_slug).strip() if raw_slug is not None and str(raw_slug).strip() else None
+                dry_run = bool(pl.get("dry_run", False))
+                allow_suffix = bool(pl.get("allow_suffix_on_conflict", True))
+
+                def _run_dispatch_project():
+                    from services.project_dispatcher import dispatch_project_task
+
+                    return dispatch_project_task(
+                        idea=idea,
+                        notes=notes,
+                        agent=agent,
+                        auto_submit=auto_submit,
+                        slug_override=slug_override,
+                        dry_run=dry_run,
+                        allow_overwrite=False,
+                        allow_suffix_on_conflict=allow_suffix,
+                    )
+
+                try:
+                    dispatch_res = await asyncio.to_thread(_run_dispatch_project)
+                    res_dict = dispatch_res.to_dict() if hasattr(dispatch_res, "to_dict") else dict(dispatch_res)
+                    res_status = str(res_dict.get("status") or "")
+                    res_prompt = str(res_dict.get("prompt") or "")
+                    if not dry_run and res_prompt and res_status in ("opened", "clipboard_ready", "needs_trust"):
+                        try:
+                            self.clipboard_copy_requested.emit(res_prompt)
+                        except Exception as clip_exc:
+                            logger.debug("Queued clipboard copy emit skipped: %s", clip_exc)
+                    if res_status == "error":
+                        resp_payload = {
+                            "ok": False,
+                            **res_dict,
+                            "error": str(res_dict.get("detail") or "Ошибка диспетчера проектов"),
+                        }
+                    else:
+                        resp_payload = {"ok": True, **res_dict}
+                except Exception as exc:
+                    logger.warning("Remote dispatch_project failed: %s", exc)
+                    resp_payload = {"ok": False, "status": "error", "error": str(exc)}
         elif action == "chat":
             text = payload.get("text", "")
             parser = get_command_parser()

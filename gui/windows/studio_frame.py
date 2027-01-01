@@ -3821,6 +3821,11 @@ class StudioFrame(QFrame):
         )
         self.feed_layout.addWidget(u_msg)
 
+        if text and not attached_file:
+            from gui.widgets.project_dispatch_card import try_handle_studio_project_dispatch
+            if try_handle_studio_project_dispatch(self, text):
+                return
+
         media_intent = detect_media_generation_intent(text)
         if media_intent in ("image", "music"):
             phrase = "Синтезирую кадр..." if media_intent == "image" else "Сочиняю мелодию..."

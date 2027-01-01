@@ -3166,7 +3166,6 @@ class MainWindow(QWidget):
 
         if text or attached_file:
             user_msg = text if text else "Изучи прикрепленный файл"
-
             if hasattr(self.chat_history, "add_user_message"):
                 self.chat_history.add_user_message(user_msg, attached_file=attached_file, is_voice=False)
             elif attached_file:
@@ -3174,22 +3173,22 @@ class MainWindow(QWidget):
                 self.chat_history.append(f"Вы: {user_msg} [📎 {filename}]")
             else:
                 self.chat_history.append(f"Вы: {user_msg}")
-
+            if text and not attached_file:
+                from gui.widgets.project_dispatch_card import try_handle_chat_project_dispatch
+                if try_handle_chat_project_dispatch(self, text):
+                    self.input_field.clear()
+                    return
             text_low = text.lower()
             if any(w in text_low for w in ["заблокируй", "залочь", "заблокировать", "залочить"]):
                 self.absence_start_time = time.time()
                 if self.presence_manager:
                     self.presence_manager.set_manual_absence(grace_period=10)
-
             self.input_field.clear()
             self.input_field.setEnabled(False)
             self.send_button.setEnabled(False)
             self.right_panel.clear_attachment()
-
             self.right_panel.start_thinking(has_file=bool(attached_file))
-            
-            self.text_worker = CommandWorker(self.command_parser, text, is_voice=False, attached_file=attached_file,
-                                             parent=self)
+            self.text_worker = CommandWorker(self.command_parser, text, is_voice=False, attached_file=attached_file, parent=self)
             self.text_worker.result_ready.connect(self.on_text_command_finished)
             self.text_worker.start()
 
