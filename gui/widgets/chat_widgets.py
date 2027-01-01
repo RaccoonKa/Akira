@@ -7,7 +7,6 @@ import time
 from PyQt6.QtCore import (
     QByteArray,
     QEasingCurve,
-    QEvent,
     QPointF,
     QRect,
     QRectF,
