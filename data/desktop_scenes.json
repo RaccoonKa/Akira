@@ -1,0 +1,47 @@
+{
+  "scenes": {
+    "coding": {
+      "label": "Режим кодинга",
+      "left": [
+        "Visual Studio Code",
+        "Code",
+        "Cursor",
+        "PyCharm"
+      ],
+      "right": [
+        "Google Chrome",
+        "Firefox",
+        "Chromium",
+        "Brave",
+        "Microsoft Edge",
+        "Opera"
+      ],
+      "minimize_others": true,
+      "keep_titles": [
+        "Akira",
+        "Акира"
+      ],
+      "mute_mic": false
+    },
+    "clean_desk": {
+      "label": "Чистый стол",
+      "minimize_others": true,
+      "keep_titles": [
+        "Akira",
+        "Акира"
+      ],
+      "mute_mic": false
+    },
+    "focus": {
+      "label": "Режим фокуса",
+      "minimize_others": true,
+      "keep_titles": [
+        "Akira",
+        "Акира",
+        "Visual Studio Code",
+        "Code"
+      ],
+      "mute_mic": false
+    }
+  }
+}

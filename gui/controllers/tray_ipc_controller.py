@@ -36,6 +36,12 @@ def _raise_win32_hwnd(widget) -> None:
 class TrayIpcController(QObject):
     """Coordinates system tray, global hotkey lifecycle, and single-instance IPC."""
 
+    _active_main_window = None
+
+    @classmethod
+    def get_active_window(cls):
+        return cls._active_main_window
+
     def __init__(
         self,
         main_window=None,
@@ -50,15 +56,27 @@ class TrayIpcController(QObject):
         self.tray_icon = None
         self.ipc_server = None
         self._registered_hotkeys = []
+        if main_window is not None:
+            TrayIpcController._active_main_window = main_window
+            self._attach_desktop_clipboard(app)
+
+    def _attach_desktop_clipboard(self, app=None) -> None:
+        try:
+            from services.desktop_control.clipboard_tools import desktop_clipboard
+            desktop_clipboard.attach_qt_clipboard(app or self.app or QApplication.instance())
+        except Exception as exc:
+            logger.debug("Desktop clipboard hook skipped: %s", exc)
 
     def attach_window(self, main_window, app=None) -> None:
         self.main_window = main_window
         if app is not None:
             self.app = app
         if main_window is not None:
+            TrayIpcController._active_main_window = main_window
             main_window.tray_ipc_controller = self
             if not hasattr(main_window, "tray_icon") or main_window.tray_icon is None:
                 main_window.tray_icon = self.tray_icon
+        self._attach_desktop_clipboard(app)
 
     def setup_tray(self, app=None):
         if self.main_window is None:
@@ -238,6 +256,13 @@ class TrayIpcController(QObject):
             self.handle_window_close_event(self.main_window, event)
 
     def shutdown(self) -> None:
+        try:
+            from services.desktop_control.dispatcher import shutdown_desktop_control
+            shutdown_desktop_control()
+        except Exception as exc:
+            logger.debug("Desktop control shutdown skipped: %s", exc)
+        if TrayIpcController._active_main_window is self.main_window:
+            TrayIpcController._active_main_window = None
         self.unregister_hotkeys()
         self.stop_ipc_server()
         self.hide_tray()

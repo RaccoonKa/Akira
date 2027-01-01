@@ -1,0 +1,32 @@
+{
+  "allowed_organize_dirs": [
+    "~/Downloads",
+    "~/Desktop"
+  ],
+  "audio_device_aliases": {
+    "headphones": [
+      "headphone",
+      "headset",
+      "earphone",
+      "airpods",
+      "buds",
+      "usb audio",
+      "наушник",
+      "гарнитур"
+    ],
+    "speakers": [
+      "speaker",
+      "analog",
+      "hdmi",
+      "line out",
+      "built-in",
+      "колонк",
+      "динамик"
+    ]
+  },
+  "clipboard_history_limit": 15,
+  "clipboard_max_chars": 50000,
+  "default_caffeine_minutes": 120,
+  "log_tail_lines": 80,
+  "confirmation_ttl_sec": 300
+}

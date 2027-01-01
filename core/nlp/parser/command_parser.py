@@ -1940,6 +1940,39 @@ class CommandParser:
             else:
                 self.waiting_for_recycle_bin = False
 
+        if text and not attached_file:
+            from services.desktop_control.dispatcher import handle_desktop_control
+            from services.desktop_control.models import ConfirmationPlan
+
+            dc_res = handle_desktop_control(text)
+            if dc_res is not None:
+                if isinstance(dc_res, ConfirmationPlan):
+                    try:
+                        from PyQt6.QtCore import QTimer
+                        from gui.controllers.tray_ipc_controller import TrayIpcController
+                        from gui.widgets.desktop_action_card import attach_desktop_action_card_to_chat
+
+                        active_win = TrayIpcController.get_active_window()
+                        if active_win is not None:
+                            QTimer.singleShot(0, lambda w=active_win, p=dc_res: attach_desktop_action_card_to_chat(w, p))
+                    except Exception as exc:
+                        logger.debug("Voice desktop confirmation card skipped: %s", exc)
+                    ans = f"{dc_res.title} Подтверди действие в карточке чата."
+                    return {
+                        "user_display": user_display,
+                        "chat": "" if is_voice else ans,
+                        "voice": ans,
+                        "emotion": "neutral",
+                        "is_whisper": is_whisper,
+                    }
+                return {
+                    "user_display": user_display,
+                    "chat": dc_res.summary,
+                    "voice": dc_res.speak_text or dc_res.summary,
+                    "emotion": "happy" if dc_res.ok else "neutral",
+                    "is_whisper": is_whisper,
+                }
+
         open_match = re.match(r'^(?:(?:акира|аки),?\s*)?(?:открой|запусти|вруби|подруби|включи)\s+(.+)$', text_low)
         if open_match:
             candidate_app = open_match.group(1).strip()

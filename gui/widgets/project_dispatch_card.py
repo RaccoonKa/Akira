@@ -263,7 +263,8 @@ def _build_preview_or_error(intent: dict) -> tuple[dict | None, str]:
 def try_handle_chat_project_dispatch(main_window, text: str) -> bool:
     intent = detect_project_dispatch_intent(text)
     if not intent:
-        return False
+        from gui.widgets.desktop_action_card import try_handle_chat_desktop_control
+        return try_handle_chat_desktop_control(main_window, text)
 
     preview, err = _build_preview_or_error(intent)
     chat_history = getattr(main_window, "chat_history", None)
@@ -299,7 +300,8 @@ def try_handle_chat_project_dispatch(main_window, text: str) -> bool:
 def try_handle_studio_project_dispatch(studio_frame, text: str) -> bool:
     intent = detect_project_dispatch_intent(text)
     if not intent:
-        return False
+        from gui.widgets.desktop_action_card import try_handle_studio_desktop_control
+        return try_handle_studio_desktop_control(studio_frame, text)
 
     preview, err = _build_preview_or_error(intent)
     if err or preview is None:
