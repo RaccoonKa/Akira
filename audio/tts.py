@@ -363,8 +363,6 @@ def normalize_russian_tts_quirks(text: str) -> str:
     res = _HYPHEN_S_PARTICLE_RE.sub(r"\1с", text)
     res = _HYPHEN_SINGLE_REPEAT_RE.sub(lambda m: m.group(1) * 2, res)
     res = _HYPHEN_STRETCH_RE.sub(lambda m: m.group(1) + m.group(2) * 2, res)
-    res = _HARD_R_DOUBLE_CLUSTER_RE.sub(r"\1рр", res)
-    res = re.sub(r"р{3,}", "рр", res, flags=re.IGNORECASE)
     return res
 
 
@@ -379,6 +377,7 @@ def apply_pronunciation_and_translit(text: str) -> str:
             key = match.group(0).lower()
             return CUSTOM_DICTIONARY.get(key, match.group(0))
         text = COMPILED_DICT_REGEX.sub(dict_sub, text)
+    text = _HARD_R_DOUBLE_CLUSTER_RE.sub(r"\1рр", text)
     text = re.sub(r"р{3,}", "рр", text, flags=re.IGNORECASE)
 
     def translit_fallback(match):
