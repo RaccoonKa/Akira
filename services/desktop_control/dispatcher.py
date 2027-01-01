@@ -13,6 +13,13 @@ from services.desktop_control.file_manager import (
     search_files,
     undo_last_organize,
 )
+from services.desktop_control.file_tools import (
+    convert_images,
+    find_duplicate_files,
+    merge_images_to_pdf,
+    pack_archive,
+    unpack_archive,
+)
 from services.desktop_control.intent_parser import DesktopIntent, parse_desktop_intent
 from services.desktop_control.models import (
     ConfirmationPlan,
@@ -39,8 +46,10 @@ from services.desktop_control.system_toggles import (
     stop_caffeine,
     switch_audio_output,
 )
+from services.desktop_control.window_hotkeys import send_active_window_hotkey
 from services.desktop_control.window_scenes import (
     apply_scene,
+    create_new_workspace,
     focus_window,
     list_windows,
     minimize_others,
@@ -226,6 +235,41 @@ class DesktopControlDispatcher:
             return self.register_plan(res) if isinstance(res, ConfirmationPlan) else res
         if act == "undo_organize":
             return undo_last_organize(journal_path=self._undo_journal_path)
+        if act == "pack_archive":
+            return pack_archive(
+                source=str(p.get("source", "")),
+                archive_format=str(p.get("archive_format", "zip")),
+                config_path=self._config_path,
+            )
+        if act == "unpack_archive":
+            return unpack_archive(
+                archive_source=str(p.get("source", "")),
+                config_path=self._config_path,
+            )
+        if act == "find_duplicates":
+            return find_duplicate_files(
+                target=str(p.get("target", "")),
+                config_path=self._config_path,
+            )
+        if act == "convert_images":
+            return convert_images(
+                source=str(p.get("source", "")),
+                target_format=str(p.get("target_format", "png")),
+                config_path=self._config_path,
+            )
+        if act == "merge_images_pdf":
+            return merge_images_to_pdf(
+                sources=p.get("sources", ""),
+                config_path=self._config_path,
+            )
+
+        if act == "new_workspace":
+            return create_new_workspace()
+        if act == "active_hotkey":
+            return send_active_window_hotkey(
+                hotkey_action=str(p.get("hotkey", "")),
+                steps=int(p.get("steps", 1)),
+            )
 
         if act == "list_windows":
             return list_windows()

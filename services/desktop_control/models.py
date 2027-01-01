@@ -17,6 +17,12 @@ DEFAULT_SCENES_CONFIG_PATH = Path(ROOT_DIR) / "data" / "desktop_scenes.json"
 
 DEFAULT_DESKTOP_CONTROL_CONFIG: dict[str, Any] = {
     "allowed_organize_dirs": ["~/Downloads", "~/Desktop"],
+    "allowed_file_tool_dirs": ["~/Downloads", "~/Desktop", "~/Documents", "~/Pictures", "~/Projects"],
+    "duplicate_scan_dirs": ["~/Downloads", "~/Desktop"],
+    "archive_max_bytes": 2 * 1024 * 1024 * 1024,
+    "archive_max_files": 10000,
+    "archive_max_compression_ratio": 100.0,
+    "pdf_max_images": 200,
     "audio_device_aliases": {
         "headphones": ["headphone", "headset", "earphone", "airpods", "buds", "usb audio", "наушник", "гарнитур"],
         "speakers": ["speaker", "analog", "hdmi", "line out", "built-in", "колонк", "динамик"],

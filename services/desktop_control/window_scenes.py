@@ -751,3 +751,225 @@ def apply_scene(
         status="done",
         speak_text=f"Включила сцену {label}.",
     )
+
+
+MAX_WORKSPACES = 12
+
+
+def _parse_wmctrl_desktops(output: str) -> list[dict[str, Any]]:
+    desktops: list[dict[str, Any]] = []
+    for line in str(output or "").splitlines():
+        parts = line.split()
+        if len(parts) < 2 or not parts[0].isdigit():
+            continue
+        idx = int(parts[0])
+        is_current = parts[1] == "*"
+        desktops.append({"index": idx, "current": is_current, "raw": line.strip()})
+    desktops.sort(key=lambda d: d["index"])
+    return desktops
+
+
+def _parse_wmctrl_window_desktops(output: str) -> set[int]:
+    occupied: set[int] = set()
+    for line in str(output or "").splitlines():
+        parts = line.split(None, 3)
+        if len(parts) < 2:
+            continue
+        try:
+            desk = int(parts[1])
+        except ValueError:
+            continue
+        if desk >= 0:
+            occupied.add(desk)
+    return occupied
+
+
+def _is_dynamic_workspaces_gnome(
+    env: Mapping[str, str],
+    which_fn: Callable[[str], str | None],
+    run_fn: Callable[..., Any],
+) -> bool:
+    gsettings = which_fn("gsettings")
+    if not gsettings:
+        return False
+    desktop_hint = " ".join([
+        str(env.get("XDG_CURRENT_DESKTOP", "") or ""),
+        str(env.get("DESKTOP_SESSION", "") or ""),
+    ]).lower()
+    if "cinnamon" in desktop_hint or "xfce" in desktop_hint or "kde" in desktop_hint or "plasma" in desktop_hint:
+        return False
+    rc, out, _ = _run_cmd([gsettings, "get", "org.gnome.mutter", "dynamic-workspaces"], run_fn=run_fn, timeout=2.0)
+    return rc == 0 and out.strip().lower() == "true"
+
+
+def create_new_workspace(
+    os_platform: str | None = None,
+    env: Mapping[str, str] | None = None,
+    which_fn: Callable[[str], str | None] = shutil.which,
+    run_fn: Callable[..., Any] = subprocess.run,
+    win_key_event_fn: Callable[[int, int, int, int], Any] | None = None,
+) -> DesktopActionResult:
+    plat = detect_os_platform(os_platform)
+    environ = env if env is not None else os.environ
+
+    if plat == "win32":
+        from services.desktop_control.window_hotkeys import (
+            VK_CONTROL,
+            VK_D,
+            VK_LWIN,
+            send_win32_key_combo,
+        )
+
+        ok = send_win32_key_combo((VK_CONTROL, VK_LWIN, VK_D), key_event_fn=win_key_event_fn)
+        if not ok:
+            return DesktopActionResult(
+                ok=False,
+                action="new_workspace",
+                risk_level=RiskLevel.YELLOW,
+                summary="Не удалось создать новый виртуальный рабочий стол через Ctrl+Win+D.",
+                os_platform=plat,
+                status="error",
+            )
+        return DesktopActionResult(
+            ok=True,
+            action="new_workspace",
+            risk_level=RiskLevel.YELLOW,
+            summary="Создала новый рабочий стол и переключилась на него.",
+            details={"method": "win32_ctrl_win_d"},
+            os_platform=plat,
+            status="done",
+            speak_text="Создала новый рабочий стол и переключилась на него.",
+        )
+
+    if plat == "linux":
+        session = detect_linux_session_type(env=environ)
+        if session == "wayland":
+            return _wayland_unavailable("new_workspace")
+
+        wmctrl_bin = which_fn("wmctrl")
+        if not wmctrl_bin:
+            return DesktopActionResult(
+                ok=False,
+                action="new_workspace",
+                risk_level=RiskLevel.YELLOW,
+                summary="Для создания рабочего стола на Linux X11 установи wmctrl (sudo apt install -y wmctrl).",
+                os_platform=plat,
+                status="unavailable",
+                speak_text="На компьютере не установлен wmctrl.",
+            )
+
+        rc_d, out_d, err_d = _run_cmd([wmctrl_bin, "-d"], run_fn=run_fn)
+        desktops = _parse_wmctrl_desktops(out_d) if rc_d == 0 else []
+        if not desktops:
+            return DesktopActionResult(
+                ok=False,
+                action="new_workspace",
+                risk_level=RiskLevel.YELLOW,
+                summary=f"Не удалось получить список рабочих столов через wmctrl: {err_d or 'пустой ответ'}",
+                os_platform=plat,
+                status="error",
+            )
+
+        rc_l, out_l, _ = _run_cmd([wmctrl_bin, "-l"], run_fn=run_fn)
+        occupied = _parse_wmctrl_window_desktops(out_l) if rc_l == 0 else set()
+        dynamic_mode = _is_dynamic_workspaces_gnome(environ, which_fn, run_fn)
+
+        if dynamic_mode:
+            last_idx = desktops[-1]["index"]
+            if last_idx not in occupied:
+                rc_s, _, err_s = _run_cmd([wmctrl_bin, "-s", str(last_idx)], run_fn=run_fn)
+                if rc_s == 0:
+                    return DesktopActionResult(
+                        ok=True,
+                        action="new_workspace",
+                        risk_level=RiskLevel.YELLOW,
+                        summary="Создала новый рабочий стол и переключилась на него.",
+                        details={
+                            "workspace_index": last_idx,
+                            "workspace_count": len(desktops),
+                            "dynamic": True,
+                            "reused_empty_tail": True,
+                        },
+                        os_platform=plat,
+                        status="done",
+                        speak_text="Создала новый рабочий стол и переключилась на него.",
+                    )
+                return DesktopActionResult(
+                    ok=False,
+                    action="new_workspace",
+                    risk_level=RiskLevel.YELLOW,
+                    summary=f"Не удалось переключиться на рабочий стол №{last_idx + 1}: {err_s}",
+                    os_platform=plat,
+                    status="error",
+                )
+
+        if len(desktops) >= MAX_WORKSPACES:
+            return DesktopActionResult(
+                ok=False,
+                action="new_workspace",
+                risk_level=RiskLevel.YELLOW,
+                summary=f"Достигнут лимит рабочих столов ({MAX_WORKSPACES}).",
+                details={"workspace_count": len(desktops), "limit": MAX_WORKSPACES},
+                os_platform=plat,
+                status="error",
+                speak_text=f"Уже открыто максимум рабочих столов — {MAX_WORKSPACES}.",
+            )
+
+        target_count = len(desktops) + 1
+        _run_cmd([wmctrl_bin, "-n", str(target_count)], run_fn=run_fn)
+        rc_after, out_after, _ = _run_cmd([wmctrl_bin, "-d"], run_fn=run_fn)
+        after_desktops = _parse_wmctrl_desktops(out_after) if rc_after == 0 else []
+
+        if len(after_desktops) <= len(desktops):
+            hint = (
+                "Оконный менеджер GNOME/Mutter в динамическом режиме отклонил ручное добавление стола."
+                if dynamic_mode
+                else "Оконный менеджер не увеличил число рабочих столов по запросу wmctrl."
+            )
+            return DesktopActionResult(
+                ok=False,
+                action="new_workspace",
+                risk_level=RiskLevel.YELLOW,
+                summary=hint,
+                details={"before_count": len(desktops), "after_count": len(after_desktops), "dynamic": dynamic_mode},
+                os_platform=plat,
+                status="unavailable" if dynamic_mode else "error",
+                speak_text="Оконный менеджер не позволил добавить новый рабочий стол.",
+            )
+
+        new_idx = after_desktops[-1]["index"]
+        rc_sw, _, err_sw = _run_cmd([wmctrl_bin, "-s", str(new_idx)], run_fn=run_fn)
+        if rc_sw != 0:
+            return DesktopActionResult(
+                ok=False,
+                action="new_workspace",
+                risk_level=RiskLevel.YELLOW,
+                summary=f"Рабочий стол №{new_idx + 1} создан, но переключиться на него не удалось: {err_sw}",
+                details={"workspace_index": new_idx, "workspace_count": len(after_desktops)},
+                os_platform=plat,
+                status="error",
+            )
+
+        return DesktopActionResult(
+            ok=True,
+            action="new_workspace",
+            risk_level=RiskLevel.YELLOW,
+            summary="Создала новый рабочий стол и переключилась на него.",
+            details={
+                "workspace_index": new_idx,
+                "workspace_count": len(after_desktops),
+                "dynamic": dynamic_mode,
+            },
+            os_platform=plat,
+            status="done",
+            speak_text="Создала новый рабочий стол и переключилась на него.",
+        )
+
+    return DesktopActionResult(
+        ok=False,
+        action="new_workspace",
+        risk_level=RiskLevel.YELLOW,
+        summary=f"Создание виртуальных рабочих столов на платформе {plat} не поддерживается.",
+        os_platform=plat,
+        status="unavailable",
+    )

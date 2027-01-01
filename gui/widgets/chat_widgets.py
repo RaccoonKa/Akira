@@ -1335,7 +1335,7 @@ class CompactModelChipButton(QPushButton):
         super().__init__("Hikari", parent)
         self.setObjectName("ChatModelSwitchBtn")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedHeight(26)
+        self.setFixedHeight(24)
         self.setFlat(True)
         self.setStyleSheet("QPushButton#ChatModelSwitchBtn { background: transparent; border: none; padding: 0px; }")
         self._slot = "hikari"
@@ -1517,7 +1517,7 @@ class ChatFrame(QFrame):
         self.reset_emotion_timer.timeout.connect(self._reset_to_neutral)
 
         self.content_widget = QWidget(self)
-        self.content_widget.setFixedHeight(280)
+        self.content_widget.setFixedHeight(244)
         self.content_widget.setStyleSheet("background: transparent;")
 
         self.content_opacity_effect = QGraphicsOpacityEffect(self.content_widget)
@@ -1567,19 +1567,25 @@ class ChatFrame(QFrame):
         self.thinking_cycle_timer.setInterval(2800)
         self.thinking_cycle_timer.timeout.connect(self._cycle_thinking_phrase)
 
-        self.input_container = QWidget()
-        self.input_container.setObjectName("InputContainer")
-        self.input_container.setStyleSheet("background: transparent;")
+        self.input_container = QFrame()
+        self.input_container.setObjectName("ChatComposerDock")
+        self.input_container.setFixedHeight(38)
         input_layout = QHBoxLayout(self.input_container)
-        input_layout.setContentsMargins(0, 0, 0, 0)
-        input_layout.setSpacing(6)
+        input_layout.setContentsMargins(5, 4, 5, 4)
+        input_layout.setSpacing(4)
 
         self.attach_button = QPushButton()
-        self.attach_button.setObjectName("AttachBtn")
+        self.attach_button.setObjectName("ChatComposerAttachBtn")
         self.attach_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.attach_button.setFixedSize(32, 32)
+        self.attach_button.setFixedSize(28, 28)
         self.attach_button.clicked.connect(self.select_file)
-        input_layout.addWidget(self.attach_button)
+        input_layout.addWidget(self.attach_button, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.input_field = QLineEdit()
+        self.input_field.setObjectName("ChatComposerInput")
+        self.input_field.setFixedHeight(30)
+        self.randomize_placeholder()
+        input_layout.addWidget(self.input_field, 1, Qt.AlignmentFlag.AlignVCenter)
 
         self._active_chat_model = "hikari"
         self._last_hover_emotion = ""
@@ -1589,17 +1595,11 @@ class ChatFrame(QFrame):
         self.model_switch_btn.hide()
         input_layout.addWidget(self.model_switch_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        self.input_field = QLineEdit()
-        self.input_field.setObjectName("InputField")
-        self.input_field.setFixedHeight(35)
-        self.randomize_placeholder()
-        input_layout.addWidget(self.input_field, 1)
-
         self.send_button = QPushButton()
-        self.send_button.setObjectName("AttachBtn")
+        self.send_button.setObjectName("ChatComposerSendBtn")
         self.send_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.send_button.setFixedSize(32, 32)
-        input_layout.addWidget(self.send_button)
+        self.send_button.setFixedSize(28, 28)
+        input_layout.addWidget(self.send_button, 0, Qt.AlignmentFlag.AlignVCenter)
 
         layout.addWidget(self.input_container, 0)
 
@@ -1616,15 +1616,49 @@ class ChatFrame(QFrame):
         self.border_opacity = max(0.0, min(1.0, opacity))
         self.update()
 
+    def _style_composer_dock(self):
+        is_light = str(self.current_theme or "").lower() == "light"
+        if is_light:
+            dock_bg = "rgba(255, 255, 255, 0.90)"
+            dock_border = "rgba(15, 23, 42, 0.16)"
+            input_fg = "#0f172a"
+            attach_hover = "rgba(15, 23, 42, 0.08)"
+            send_bg = "#0f172a"
+            send_hover = "#1e293b"
+        else:
+            dock_bg = "rgba(18, 20, 26, 0.88)"
+            dock_border = "rgba(222, 215, 196, 0.24)"
+            input_fg = "#f4f1ea"
+            attach_hover = "rgba(222, 215, 196, 0.12)"
+            send_bg = "#ded7c4"
+            send_hover = "#efe9d8"
+
+        self.input_container.setStyleSheet(
+            f"QFrame#ChatComposerDock {{ "
+            f"background: {dock_bg}; border: 1px solid {dock_border}; border-radius: 19px; }}"
+            f"QLineEdit#ChatComposerInput {{ "
+            f"background: transparent; border: none; color: {input_fg}; padding: 0px 4px; font-size: 13px; }}"
+            f"QPushButton#ChatComposerAttachBtn {{ "
+            f"background: transparent; border: none; border-radius: 14px; padding: 0px; }}"
+            f"QPushButton#ChatComposerAttachBtn:hover {{ background: {attach_hover}; }}"
+            f"QPushButton#ChatComposerSendBtn {{ "
+            f"background: {send_bg}; border: none; border-radius: 14px; padding: 0px; }}"
+            f"QPushButton#ChatComposerSendBtn:hover {{ background: {send_hover}; }}"
+            f"QPushButton#ChatComposerSendBtn:disabled {{ opacity: 0.45; }}"
+        )
+
     def update_icons(self):
-        icon_color = "#111318" if self.current_theme == "light" else "#ded7c4"
+        is_light = str(self.current_theme or "").lower() == "light"
+        attach_color = "#334155" if is_light else "#cfc8b6"
+        send_color = "#ffffff" if is_light else "#111318"
         self.attach_button.setText("")
-        self.attach_button.setIcon(render_svg_icon(SVG_PAPERCLIP, icon_color, 16))
-        self.attach_button.setIconSize(QSize(16, 16))
+        self.attach_button.setIcon(render_svg_icon(SVG_PAPERCLIP, attach_color, 15))
+        self.attach_button.setIconSize(QSize(15, 15))
 
         self.send_button.setText("")
-        self.send_button.setIcon(render_svg_icon(SVG_SEND, icon_color, 16))
-        self.send_button.setIconSize(QSize(16, 16))
+        self.send_button.setIcon(render_svg_icon(SVG_SEND, send_color, 14))
+        self.send_button.setIconSize(QSize(14, 14))
+        self._style_composer_dock()
         self._style_model_switch_btn()
 
     def _style_model_switch_btn(self):
@@ -1670,13 +1704,18 @@ class ChatFrame(QFrame):
         new_model = "hikari" if self._active_chat_model == "kasumi" else "kasumi"
         self._active_chat_model = new_model
         self._update_model_switch_label()
-        try:
-            cfg = load_config()
-            cfg["chat_model"] = new_model
-            save_config(cfg)
-        except Exception as e:
-            logger.debug("Chat model save skipped: %s", e)
         self.chat_model_changed.emit(new_model)
+
+        def _persist_chat_model(selected: str):
+            try:
+                cfg = load_config()
+                cfg["chat_model"] = selected
+                save_config(cfg)
+            except Exception as e:
+                logger.debug("Chat model save skipped: %s", e)
+
+        import threading
+        threading.Thread(target=_persist_chat_model, args=(new_model,), daemon=True).start()
 
     def set_fonts(self, font_family: str, chat_font_family: str = None):
         if hasattr(self, "model_switch_btn") and hasattr(self.model_switch_btn, "set_chip_font"):
@@ -1720,7 +1759,7 @@ class ChatFrame(QFrame):
         if hasattr(self, "theme_overlay"):
             self.theme_overlay.setGeometry(self.rect())
         w = self.width()
-        self.content_widget.setGeometry(0, 0, w, 280)
+        self.content_widget.setGeometry(0, 0, w, 244)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -1892,7 +1931,7 @@ class ChatFrame(QFrame):
 
         if self.border_opacity > 0.01:
             cx, cy = w / 2.0, h / 2.0
-            diag = math.hypot(w, 280) / 2.0
+            diag = math.hypot(w, 244) / 2.0
             dx = math.cos(self.border_phase) * diag
             dy = math.sin(self.border_phase) * diag
 

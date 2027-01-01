@@ -134,7 +134,7 @@ class FloatingModelLensOverlay(QWidget):
 
         self._timer = QTimer(self)
         self._timer.setTimerType(Qt.TimerType.PreciseTimer)
-        self._timer.setInterval(16)
+        self._timer.setInterval(8)
         self._timer.timeout.connect(self._on_tick)
 
         self.setObjectName("ModelSelectorPopup")
@@ -600,8 +600,8 @@ class FloatingModelLensOverlay(QWidget):
                         cap.vx += (dx_m / dist_m) * pull * dt * 2.5
                         cap.vy += (dy_m / dist_m) * pull * dt * 2.5
             else:
-                drift_ax = math.sin(self._sim_time * cap.drift_freq + cap.phase) * 14.0
-                drift_ay = math.cos(self._sim_time * (cap.drift_freq * 0.85) + cap.phase * 1.3) * 11.0
+                drift_ax = math.sin(self._sim_time * cap.drift_freq + cap.phase) * 10.5
+                drift_ay = math.cos(self._sim_time * (cap.drift_freq * 0.85) + cap.phase * 1.3) * 8.5
                 cap.vx += drift_ax * dt
                 cap.vy += drift_ay * dt
 
@@ -614,7 +614,7 @@ class FloatingModelLensOverlay(QWidget):
                         cap.vx += (dx_h / dist_h) * repel * dt
                         cap.vy += (dy_h / dist_h) * repel * dt
 
-                drag = math.exp(-dt * (2.6 if is_burst else 0.95))
+                drag = math.exp(-dt * (2.6 if is_burst else 0.78))
                 cap.vx *= drag
                 cap.vy *= drag
 
@@ -624,10 +624,15 @@ class FloatingModelLensOverlay(QWidget):
                     ratio = max_spd / speed
                     cap.vx *= ratio
                     cap.vy *= ratio
-                elif not is_burst and speed < 7.0:
-                    ang = self._sim_time * 0.7 + cap.phase
-                    cap.vx += math.cos(ang) * 9.0 * dt
-                    cap.vy += math.sin(ang) * 9.0 * dt
+                elif not is_burst and speed < 11.0:
+                    if speed > 0.5:
+                        boost = (11.0 - speed) * min(1.0, dt * 1.6)
+                        cap.vx += (cap.vx / speed) * boost
+                        cap.vy += (cap.vy / speed) * boost
+                    else:
+                        ang = self._sim_time * 0.55 + cap.phase
+                        cap.vx += math.cos(ang) * 6.0 * dt
+                        cap.vy += math.sin(ang) * 6.0 * dt
 
             cap.x += cap.vx * dt
             cap.y += cap.vy * dt
@@ -747,11 +752,7 @@ class FloatingModelLensOverlay(QWidget):
         accent = QColor(meta["light_accent"] if is_light else meta["dark_accent"])
 
         cw, ch = cap.current_size()
-        rw = float(round(cw))
-        rh = float(round(ch))
-        rx = float(round(cap.x - rw * 0.5))
-        ry = float(round(cap.y - rh * 0.5))
-        rect = QRectF(rx, ry, rw, rh)
+        rect = QRectF(cap.x - cw * 0.5, cap.y - ch * 0.5, cw, ch)
         radius = min(rect.height() * 0.5, 18.0)
         is_active = cap.index == self._selected_index
         hov = cap.hover_t

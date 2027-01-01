@@ -3256,7 +3256,7 @@ class MainWindow(QWidget):
         self.chat_anim.stop()
 
         start_h = self.right_panel.height() if self.right_panel.isVisible() else 0
-        target_h = 280 if is_opening else 0
+        target_h = 244 if is_opening else 0
 
         if is_opening:
             self.right_panel.setFixedHeight(start_h)
@@ -3273,7 +3273,7 @@ class MainWindow(QWidget):
     def _on_chat_anim_step(self, val):
         h = int(val)
         self.right_panel.setFixedHeight(h)
-        prog = max(0.0, min(1.0, (val - 35) / 245.0))
+        prog = max(0.0, min(1.0, (val - 35) / 209.0))
         self.right_panel.set_content_opacity(prog)
         self.right_panel.set_border_opacity(prog)
 
@@ -3287,7 +3287,7 @@ class MainWindow(QWidget):
                 self._pending_action = None
                 self._do_toggle_settings()
         else:
-            self.right_panel.setFixedHeight(280)
+            self.right_panel.setFixedHeight(244)
             self.right_panel.set_content_opacity(1.0)
             self.right_panel.set_border_opacity(1.0)
             self.input_field.setFocus()

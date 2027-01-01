@@ -26,8 +26,9 @@ _PROJECT_DISPATCH_VERB_RE = re.compile(
 
 _THEORY_QUESTION_RE = re.compile(
     r"^\s*(?:что\s+такое|что\s+значит|сколько\s+стоит|сколько\s+стоят|как\s+работает|как\s+устроен\w*|"
+    r"как\s+(?:склеить|объединить|конвертировать|перевести|распаковать|упаковать|сжать|создать|найти|сделать|проверить|удалить|увеличить|уменьшить|сбросить|вернуть)\b|"
     r"зачем\s+нуж\w+|расскажи\s+(?:про|о|об)|объясни|чем\s+отлича\w+|стоит\s+ли|почему\s+называ\w+|"
-    r"какой\s+лучше\s+купить|what\s+is|how\s+does|how\s+much\s+does)\b",
+    r"какой\s+лучше\s+купить|what\s+is|how\s+does|how\s+to\b|how\s+much\s+does)\b",
     re.IGNORECASE,
 )
 
@@ -48,9 +49,63 @@ def _normalize(text: str) -> str:
 def _is_project_dispatch_phrase(text: str) -> bool:
     if _PROJECT_DISPATCH_AGENT_RE.search(text) and _PROJECT_DISPATCH_VERB_RE.search(text) and _PROJECT_DISPATCH_NOUN_RE.search(text):
         return True
-    if re.search(r"\b(?:создай|сделай|разверни)\s+проект\b", text, re.IGNORECASE):
+    if re.search(r"\b(?:создай|сделай|разверни)\s+(?:новый\s+)?проект\b", text, re.IGNORECASE):
         return True
     return False
+
+
+def _extract_zoom_steps(low: str) -> int:
+    m = re.search(r"\b(?:на\s+)?([1-9]\d?)\s*(?:шаг\w*|раз\w*|пункт\w*)?\b", low)
+    if m:
+        return max(1, min(5, int(m.group(1))))
+    return 1
+
+
+def _extract_path_or_alias(text: str) -> str:
+    quoted = re.search(r"[\"«']([^\"»'\n]{1,260})[\"»']", text)
+    if quoted:
+        return quoted.group(1).strip()
+    explicit = re.search(r"((?:~|[A-Za-z]:\\|/)[^\s\"'«»,;]+)", text)
+    if explicit:
+        return explicit.group(1).strip().rstrip(".!?,;:")
+    low = text.lower()
+    if re.search(r"\b(?:в\s+загрузках|загрузк\w*|downloads)\b", low):
+        return "downloads"
+    if re.search(r"\b(?:на\s+рабочем\s+столе|рабоч\w*\s+стол\w*|desktop)\b", low):
+        return "desktop"
+    if re.search(r"\b(?:в\s+документах|документ\w*|documents)\b", low):
+        return "documents"
+    if re.search(r"\b(?:в\s+картинках|в\s+изображениях|картинк\w*|изображени\w*|pictures)\b", low):
+        return "pictures"
+    if re.search(r"\b(?:в\s+проектах|проекты|projects)\b", low):
+        return "projects"
+    return ""
+
+
+def _extract_named_file_or_folder(text: str, ext_regex: str = "") -> str:
+    quoted = re.search(r"[\"«']([^\"»'\n]{1,260})[\"»']", text)
+    if quoted:
+        return quoted.group(1).strip()
+    explicit = re.search(r"((?:~|[A-Za-z]:\\|/)[^\s\"'«»,;]+)", text)
+    if explicit:
+        return explicit.group(1).strip().rstrip(".!?,;:")
+    if ext_regex:
+        m_ext = re.search(r"([^\s\"'«»,;]+(?:" + ext_regex + r"))\b", text, re.IGNORECASE)
+        if m_ext:
+            return m_ext.group(1).strip().rstrip(".!?,;:")
+    m_folder = re.search(
+        r"\b(?:папк\w*|директори\w*|каталог\w*|архив\w*|файл\w*)\s+([^\s\"'«»,;!?]{2,120})",
+        text,
+        re.IGNORECASE,
+    )
+    if m_folder:
+        cand = m_folder.group(1).strip().rstrip(".!?,;:")
+        if cand.lower() not in (
+            "в", "из", "на", "по", "для", "pdf", "пдф", "zip", "tar", "png", "jpg", "jpeg", "webp",
+            "папка", "папки", "папку", "папке", "файл", "файла", "архив", "архива",
+        ):
+            return cand
+    return _extract_path_or_alias(text)
 
 
 def _extract_minutes(low: str) -> int | None:
@@ -118,6 +173,95 @@ def parse_desktop_intent(text: str) -> DesktopIntent | None:
         return None
 
     low = cleaned.lower()
+
+    if re.search(
+        r"\b(?:(?:созда\w*|добав\w*|сдела\w*|открой)\s+(?:новый\s+)?(?:виртуальн\w+\s+)?рабоч\w*\s+стол\w*|"
+        r"новый\s+(?:виртуальн\w+\s+)?рабоч\w*\s+стол\w*|"
+        r"(?:create\s+(?:a\s+)?)?new\s+(?:virtual\s+)?(?:workspace|desktop))\b",
+        low,
+    ):
+        return DesktopIntent(action="new_workspace", raw_text=cleaned)
+
+    if re.search(r"\b(?:верн\w*|открой|восстанов\w*|reopen)\s+(?:закрыту\w*\s+|последню\w*\s+)?вкладк\w*\b", low):
+        return DesktopIntent(action="active_hotkey", params={"hotkey": "reopen_tab", "steps": 1}, raw_text=cleaned)
+
+    if (
+        re.search(r"\b(?:на\s+весь\s+экран|во\s+весь\s+экран|полноэкранн\w+\s+режим\w*|выйди\s+из\s+полноэкранн\w+|toggle\s+fullscreen)\b", low)
+        and not re.search(r"\b(?:видео|ролик\w*|фильм\w*|vlc)\b", low)
+    ):
+        return DesktopIntent(action="active_hotkey", params={"hotkey": "fullscreen", "steps": 1}, raw_text=cleaned)
+
+    if re.search(r"\b(?:сброс\w*\s+масштаб\w*|обычн\w*\s+масштаб\w*|масштаб\w*\s+(?:100\s*%?|по\s+умолчанию|сброс\w*)|reset\s+zoom)\b", low):
+        return DesktopIntent(action="active_hotkey", params={"hotkey": "zoom_reset", "steps": 1}, raw_text=cleaned)
+
+    if not re.search(r"\b(?:громк\w*|звук\w*|ярк\w*|экран\w*|монитор\w*|видео)\b", low):
+        if re.search(r"\b(?:увелич\w*\s+масштаб\w*|масштаб\w*\s+(?:побольше|больше|плюс|\+)|приблиз\w*|сделай\s+крупнее|zoom\s+in)\b", low):
+            return DesktopIntent(
+                action="active_hotkey",
+                params={"hotkey": "zoom_in", "steps": _extract_zoom_steps(low)},
+                raw_text=cleaned,
+            )
+        if re.search(r"\b(?:уменьш\w*\s+масштаб\w*|масштаб\w*\s+(?:поменьше|меньше|минус|-)|отдал\w*|сделай\s+мельче|zoom\s+out)\b", low):
+            return DesktopIntent(
+                action="active_hotkey",
+                params={"hotkey": "zoom_out", "steps": _extract_zoom_steps(low)},
+                raw_text=cleaned,
+            )
+
+    if re.search(r"\b(?:найд\w*|поищ\w*|провер\w*|покажи|ищи|find)\s+(?:точные\s+|одинаковые\s+)?дубликат\w*\b", low) or re.search(
+        r"\bдубликат\w*\s+(?:файл\w*|в\s+загрузках|на\s+рабочем\s+столе|по\s+sha)\b", low
+    ):
+        dup_target = _extract_path_or_alias(cleaned)
+        if re.search(r"\bзагрузк\w*\b", low) and re.search(r"\bрабоч\w*\s+стол\w*\b", low):
+            dup_target = ""
+        return DesktopIntent(action="find_duplicates", params={"target": dup_target}, raw_text=cleaned)
+
+    if re.search(r"\b(?:склей|объедин\w*|собери|сделай|merge)\b", low) and re.search(r"\b(?:pdf|пдф)\b", low) and re.search(
+        r"\b(?:картинк\w*|фото\w*|изображени\w*|скан\w*|страниц\w*|webp|png|jpe?g|images?|папк\w*)\b", low
+    ):
+        img_tokens = re.findall(r"([^\s\"'«»,;]+\.(?:webp|png|jpe?g))\b", cleaned, re.IGNORECASE)
+        if len(img_tokens) >= 2:
+            return DesktopIntent(action="merge_images_pdf", params={"sources": img_tokens}, raw_text=cleaned)
+        src_pdf = _extract_named_file_or_folder(cleaned, ext_regex=r"\.(?:webp|png|jpe?g)")
+        if src_pdf:
+            return DesktopIntent(action="merge_images_pdf", params={"sources": src_pdf}, raw_text=cleaned)
+
+    m_conv = re.search(r"\b(?:конверт\w*|перевед\w*|преобразу\w*|переконверт\w*|convert)\b", low)
+    m_conv_fmt = re.search(r"(?:\bв\b|\bto\b|->|→)\s*\.?(webp|png|jpe?g)\b", low)
+    if m_conv and m_conv_fmt:
+        target_fmt = m_conv_fmt.group(1).lower()
+        src_conv = _extract_named_file_or_folder(cleaned, ext_regex=r"\.(?:webp|png|jpe?g)")
+        if src_conv:
+            return DesktopIntent(
+                action="convert_images",
+                params={"source": src_conv, "target_format": target_fmt},
+                raw_text=cleaned,
+            )
+
+    if re.search(r"\b(?:распаку\w*|разархивиру\w*|извлек\w*|unpack|extract|unzip|untar)\b", low):
+        arc_src = _extract_named_file_or_folder(cleaned, ext_regex=r"\.(?:tar\.gz|tar\.bz2|tar\.xz|tgz|tar|zip)")
+        if arc_src:
+            return DesktopIntent(action="unpack_archive", params={"source": arc_src}, raw_text=cleaned)
+
+    if re.search(r"\b(?:упаку\w*|заархивиру\w*|архивиру\w*|запаку\w*|сожм\w*|pack|archive)\b", low) and not re.search(
+        r"\b(?:распаку\w*|дубликат\w*)\b", low
+    ):
+        arc_fmt = "zip"
+        if re.search(r"\b(?:tar\.gz|tgz|тар\.?гз)\b", low):
+            arc_fmt = "tar.gz"
+        elif re.search(r"\btar\.bz2\b", low):
+            arc_fmt = "tar.bz2"
+        elif re.search(r"\btar\.xz\b", low):
+            arc_fmt = "tar.xz"
+        elif re.search(r"\btar\b", low):
+            arc_fmt = "tar"
+        pack_src = _extract_named_file_or_folder(cleaned)
+        if pack_src:
+            return DesktopIntent(
+                action="pack_archive",
+                params={"source": pack_src, "archive_format": arc_fmt},
+                raw_text=cleaned,
+            )
 
     if re.search(r"\b(?:отформатируй|форматируй|красивый|причеши|format|pretty)\s+json\b", low) and any(
         w in low for w in ("буфер", "clipboard", "буфере")
