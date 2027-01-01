@@ -348,15 +348,38 @@ def load_piper_voice(model_path, config_path, espeak_data_dir=None):
     return voice
 
 
+_HARD_R_DOUBLE_CLUSTER_RE = re.compile(
+    r"(ст|зд|ск|шк|нт|нд|кт|пт|вт|фтр)р(?=[аоуыэАОУЫЭ])",
+    re.IGNORECASE,
+)
+_HYPHEN_S_PARTICLE_RE = re.compile(r"\b([а-яё]{2,})[-–—]с\b", re.IGNORECASE)
+_HYPHEN_STRETCH_RE = re.compile(r"\b([а-яё]+?)([а-яё])(?:[-–—]\2){1,4}\b", re.IGNORECASE)
+_HYPHEN_SINGLE_REPEAT_RE = re.compile(r"\b([а-яё])(?:[-–—]\1){1,4}\b", re.IGNORECASE)
+
+
+def normalize_russian_tts_quirks(text: str) -> str:
+    if not text:
+        return ""
+    res = _HYPHEN_S_PARTICLE_RE.sub(r"\1с", text)
+    res = _HYPHEN_SINGLE_REPEAT_RE.sub(lambda m: m.group(1) * 2, res)
+    res = _HYPHEN_STRETCH_RE.sub(lambda m: m.group(1) + m.group(2) * 2, res)
+    res = _HARD_R_DOUBLE_CLUSTER_RE.sub(r"\1рр", res)
+    res = re.sub(r"р{3,}", "рр", res, flags=re.IGNORECASE)
+    return res
+
+
 def apply_pronunciation_and_translit(text: str) -> str:
     if not text:
         return ""
+
+    text = normalize_russian_tts_quirks(text)
 
     if COMPILED_DICT_REGEX:
         def dict_sub(match):
             key = match.group(0).lower()
             return CUSTOM_DICTIONARY.get(key, match.group(0))
         text = COMPILED_DICT_REGEX.sub(dict_sub, text)
+    text = re.sub(r"р{3,}", "рр", text, flags=re.IGNORECASE)
 
     def translit_fallback(match):
         w = match.group(0).lower()

@@ -22,6 +22,7 @@ from PyQt6.QtGui import (
     QBrush,
     QColor,
     QFont,
+    QFontMetrics,
     QGradient,
     QIcon,
     QLinearGradient,
@@ -1330,6 +1331,126 @@ class ChatHistoryFeed(SmoothScrollArea):
                 w.deleteLater()
 
 
+class CompactModelChipButton(QPushButton):
+    def __init__(self, parent=None):
+        super().__init__("Hikari", parent)
+        self.setObjectName("ChatModelSwitchBtn")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedHeight(26)
+        self.setFlat(True)
+        self.setStyleSheet("QPushButton#ChatModelSwitchBtn { background: transparent; border: none; padding: 0px; }")
+        self._slot = "hikari"
+        self._theme = "dark"
+        self._hovered = False
+        self._hover_t = 0.0
+        self._font = QFont("Segoe UI", 9, QFont.Weight.DemiBold)
+        self._font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
+        self._hover_anim = QVariantAnimation(self)
+        self._hover_anim.setDuration(150)
+        self._hover_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._hover_anim.valueChanged.connect(self._on_hover_step)
+        self._sync_width()
+
+    def _on_hover_step(self, val):
+        self._hover_t = float(val)
+        self.update()
+
+    def _animate_hover(self, active: bool):
+        target = 1.0 if active else 0.0
+        if abs(self._hover_t - target) < 0.01:
+            self._hover_t = target
+            self.update()
+            return
+        self._hover_anim.stop()
+        self._hover_anim.setStartValue(self._hover_t)
+        self._hover_anim.setEndValue(target)
+        self._hover_anim.start()
+
+    def set_chip_font(self, font_family: str):
+        self._font = QFont(font_family, 9, QFont.Weight.DemiBold)
+        self._font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
+        self._sync_width()
+
+    def set_slot(self, slot: str):
+        key = str(slot or "").strip().lower()
+        self._slot = "kasumi" if key == "kasumi" else "hikari"
+        label = "Kasumi" if self._slot == "kasumi" else "Hikari"
+        self.setText(label)
+        self._sync_width()
+        self.update()
+
+    def set_theme(self, theme: str):
+        self._theme = "light" if str(theme or "").lower() == "light" else "dark"
+        self.update()
+
+    def _sync_width(self):
+        fm = QFontMetrics(self._font)
+        w = max(56, min(80, fm.horizontalAdvance(self.text() or "Kaze") + 26))
+        self.setFixedWidth(w)
+
+    def _accent_color(self) -> QColor:
+        from gui.widgets.floating_model_lens import DEFAULT_SLOT_META, SLOT_VISUAL_META
+
+        meta = SLOT_VISUAL_META.get(self._slot, DEFAULT_SLOT_META)
+        key = "light_accent" if self._theme == "light" else "dark_accent"
+        return QColor(meta[key])
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self._animate_hover(True)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self._animate_hover(False)
+        super().leaveEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+
+        is_light = self._theme == "light"
+        accent = self._accent_color()
+        hov = self._hover_t
+
+        rect = QRectF(0.75, 0.75, float(self.width()) - 1.5, float(self.height()) - 1.5)
+        radius = rect.height() * 0.5
+        path = QPainterPath()
+        path.addRoundedRect(rect, radius, radius)
+
+        base_bg = (
+            QColor(15, 23, 42, int(12 + 12 * hov))
+            if is_light
+            else QColor(255, 255, 255, int(10 + 14 * hov))
+        )
+        painter.fillPath(path, base_bg)
+
+        if hov > 0.01:
+            tint = QColor(accent)
+            tint.setAlpha(int((26 if is_light else 38) * hov))
+            painter.fillPath(path, tint)
+
+        border_col = QColor(accent)
+        border_col.setAlpha(int((85 if is_light else 95) + (140 if is_light else 135) * hov))
+        painter.setPen(QPen(border_col, 1.05 + 0.3 * hov))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(path)
+
+        dot_r = 2.8 + 0.5 * hov
+        dot_center = QPointF(11.0, rect.center().y())
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(accent)
+        painter.drawEllipse(dot_center, dot_r, dot_r)
+
+        painter.setFont(self._font)
+        txt_col = QColor("#0f172a") if is_light else (QColor("#ffffff") if hov > 0.4 else QColor("#e5dfd0"))
+        painter.setPen(txt_col)
+        text_rect = QRectF(19.0, 0.0, float(self.width()) - 25.0, float(self.height()))
+        painter.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.text())
+        painter.end()
+
+
 class ChatFrame(QFrame):
     chat_model_changed = pyqtSignal(str)
 
@@ -1464,14 +1585,10 @@ class ChatFrame(QFrame):
         self._active_chat_model = "hikari"
         self._last_hover_emotion = ""
         self._hover_emotion_key = "happy"
-        self.model_switch_btn = QPushButton("Hikari")
-        self.model_switch_btn.setObjectName("ChatModelSwitchBtn")
-        self.model_switch_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.model_switch_btn.setFixedSize(56, 32)
+        self.model_switch_btn = CompactModelChipButton(self.input_container)
         self.model_switch_btn.clicked.connect(self._toggle_chat_model)
-        self.model_switch_btn.installEventFilter(self)
         self.model_switch_btn.hide()
-        input_layout.addWidget(self.model_switch_btn)
+        input_layout.addWidget(self.model_switch_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.input_field = QLineEdit()
         self.input_field.setObjectName("InputField")
@@ -1511,60 +1628,9 @@ class ChatFrame(QFrame):
         self.send_button.setIconSize(QSize(16, 16))
         self._style_model_switch_btn()
 
-    def _pick_next_hover_emotion(self):
-        pool = ["happy", "sad", "angry", "surprise"]
-        candidates = [e for e in pool if e != getattr(self, "_last_hover_emotion", "")]
-        chosen = random.choice(candidates) if candidates else "happy"
-        self._last_hover_emotion = chosen
-        self._hover_emotion_key = chosen
-        self._style_model_switch_btn()
-
-    def eventFilter(self, obj, event):
-        if obj is getattr(self, "model_switch_btn", None) and event.type() == QEvent.Type.Enter:
-            self._pick_next_hover_emotion()
-        return super().eventFilter(obj, event)
-
     def _style_model_switch_btn(self):
-        if not hasattr(self, "model_switch_btn"):
-            return
-        palette = self.light_palette if self.current_theme == "light" else self.dark_palette
-        emo_key = getattr(self, "_hover_emotion_key", "happy")
-        h, s, v = palette.get(emo_key, palette["happy"])
-        col = QColor.fromHsv(int(h) % 360, int(s), int(v))
-        r, g, b = col.red(), col.green(), col.blue()
-        if self.current_theme == "light":
-            css = (
-                "QPushButton#ChatModelSwitchBtn {"
-                " background-color: rgba(255, 255, 255, 0.92);"
-                " color: #111318;"
-                " border: 1.2px solid rgba(17, 19, 24, 0.35);"
-                " border-radius: 10px;"
-                " padding: 0px 4px;"
-                " font-size: 10px;"
-                "}"
-                "QPushButton#ChatModelSwitchBtn:hover {"
-                f" background-color: rgba({r}, {g}, {b}, 0.16);"
-                f" color: rgb({r}, {g}, {b});"
-                f" border: 1.4px solid rgb({r}, {g}, {b});"
-                "}"
-            )
-        else:
-            css = (
-                "QPushButton#ChatModelSwitchBtn {"
-                " background-color: rgba(20, 18, 14, 0.85);"
-                " color: #ded7c4;"
-                " border: 1px solid rgba(120, 115, 95, 0.55);"
-                " border-radius: 10px;"
-                " padding: 0px 4px;"
-                " font-size: 10px;"
-                "}"
-                "QPushButton#ChatModelSwitchBtn:hover {"
-                f" background-color: rgba({r}, {g}, {b}, 0.22);"
-                " color: #ffffff;"
-                f" border: 1.2px solid rgb({r}, {g}, {b});"
-                "}"
-            )
-        self.model_switch_btn.setStyleSheet(css)
+        if hasattr(self, "model_switch_btn") and hasattr(self.model_switch_btn, "set_theme"):
+            self.model_switch_btn.set_theme(self.current_theme)
 
     def _update_model_switch_label(self):
         if not hasattr(self, "model_switch_btn"):
@@ -1572,7 +1638,10 @@ class ChatFrame(QFrame):
         is_kasumi = self._active_chat_model == "kasumi"
         label = "Kasumi" if is_kasumi else "Hikari"
         other = "Hikari" if is_kasumi else "Kasumi"
-        self.model_switch_btn.setText(label)
+        if hasattr(self.model_switch_btn, "set_slot"):
+            self.model_switch_btn.set_slot(self._active_chat_model)
+        else:
+            self.model_switch_btn.setText(label)
         self.model_switch_btn.setToolTip(f"Модель чата: {label} (нажми для переключения на {other})")
 
     def refresh_model_selector(self) -> str:
@@ -1611,6 +1680,8 @@ class ChatFrame(QFrame):
         self.chat_model_changed.emit(new_model)
 
     def set_fonts(self, font_family: str, chat_font_family: str = None):
+        if hasattr(self, "model_switch_btn") and hasattr(self.model_switch_btn, "set_chip_font"):
+            self.model_switch_btn.set_chip_font(font_family)
         if hasattr(self, "chat_history"):
             self.chat_history.set_fonts(font_family, chat_font_family)
         if hasattr(self, "thinking_label") and font_family:
@@ -1775,11 +1846,12 @@ class ChatFrame(QFrame):
             if cw_mod is not None
             else open_file_dialog
         )
+        from core.nlp.generative.document_parser import build_supported_file_dialog_filter
         path = dialog_fn(
             self,
             "Выберите файл для Акиры",
             "",
-            "Все поддерживаемые файлы (*.txt *.pdf *.docx *.png *.jpg *.jpeg *.bmp *.webp *.md *.py *.pas *.dpr *.dfm *.inc *.cs *.js *.ts *.cpp *.c *.h *.json *.csv *.log);;Изображения (*.png *.jpg *.jpeg *.bmp *.webp);;Тексты и Код (*.txt *.pdf *.docx *.md *.py *.pas *.dpr *.dfm *.inc *.cs *.js *.ts *.cpp *.c *.h *.json *.csv *.log);;Все файлы (*)",
+            build_supported_file_dialog_filter(include_images_group=True),
         )
         if path:
             self.attached_file = path
@@ -1926,7 +1998,6 @@ class BackgroundFrame(QFrame):
             })
 
     def set_reveal_width(self, width: int | None, anchor_right: bool = True):
-        """Ограничивает отрисовку корпуса шириной `width` без перестановки дочерних виджетов."""
         self._reveal_width = None if width is None else int(width)
         self._reveal_anchor_right = bool(anchor_right)
         self.update()
@@ -1988,24 +2059,33 @@ class BackgroundFrame(QFrame):
             if self.current_theme == "light"
             else ("#ffe082", "#80deea", "#ffab91", "#ffffff")
         )
-        main_hex = random.choice(palette)
-        accent_hex = random.choice(palette)
+        main_col = QColor(random.choice(palette))
+        accent_col = QColor(random.choice(palette))
         sparks = []
-        count = 26
+        count = 24
         for idx in range(count):
-            angle = (2.0 * math.pi * idx / count) + random.uniform(-0.12, 0.12)
-            speed = random.uniform(1.4, 3.6)
+            angle = (2.0 * math.pi * idx / count) + random.uniform(-0.14, 0.14)
+            speed = random.uniform(1.3, 3.8)
             sparks.append({
                 "x": cx,
                 "y": cy,
+                "px": cx,
+                "py": cy,
                 "vx": math.cos(angle) * speed,
                 "vy": math.sin(angle) * speed,
                 "life": 1.0,
-                "decay": random.uniform(0.014, 0.024),
-                "size": random.uniform(1.6, 3.0),
-                "color": main_hex if idx % 2 == 0 else accent_hex,
+                "decay": random.uniform(0.013, 0.023),
+                "size": random.uniform(1.7, 3.1),
+                "twinkle": random.uniform(0.0, math.tau),
+                "qcolor": QColor(main_col if idx % 2 == 0 else accent_col),
             })
-        self._ny_fireworks.append(sparks)
+        self._ny_fireworks.append({
+            "cx": cx,
+            "cy": cy,
+            "flash": 1.0,
+            "color": QColor(main_col),
+            "sparks": sparks,
+        })
 
     def start_new_year_effect(self, duration_sec: float = 22.0):
         now_m = time.monotonic()
@@ -2016,6 +2096,9 @@ class BackgroundFrame(QFrame):
         self._ny_next_burst_time = now_m + 1.15
         self._ny_fireworks.clear()
         self._ny_snowflakes.clear()
+        self._last_bg_mono = now_m
+        if hasattr(self, "timer"):
+            self.timer.setTimerType(Qt.TimerType.PreciseTimer)
 
         vr = self.visible_rect()
         vw = max(160, vr.width())
@@ -2040,13 +2123,16 @@ class BackgroundFrame(QFrame):
         self._ny_bursts_left = 0
         self._ny_fireworks.clear()
         self._ny_snowflakes.clear()
+        if hasattr(self, "timer"):
+            self.timer.setTimerType(Qt.TimerType.CoarseTimer)
         self.update()
 
     def animate_bg(self):
         now_m = time.monotonic()
         dt = now_m - self._last_bg_mono
         self._last_bg_mono = now_m
-        step_mult = min(3.0, max(0.05, dt * 60.0)) if dt > 0.0 else self.speed_mult
+        max_step = 1.6 if self._ny_active else 3.0
+        step_mult = min(max_step, max(0.05, dt * 60.0)) if dt > 0.0 else self.speed_mult
 
         self.wave_phase += 0.005 * step_mult
         for star in self.stars:
@@ -2081,24 +2167,31 @@ class BackgroundFrame(QFrame):
             self._ny_snowflakes = alive_flakes
 
             alive_bursts = []
-            drag_factor = math.pow(0.975, step_mult)
+            drag_factor = math.pow(0.972, step_mult)
             for burst in self._ny_fireworks:
+                burst["flash"] = max(0.0, burst["flash"] - 0.055 * step_mult)
                 alive_sparks = []
-                for sp in burst:
+                for sp in burst["sparks"]:
+                    sp["px"] = sp["x"]
+                    sp["py"] = sp["y"]
                     sp["x"] += sp["vx"] * step_mult
                     sp["y"] += sp["vy"] * step_mult
                     sp["vx"] *= drag_factor
-                    sp["vy"] = sp["vy"] * drag_factor + 0.032 * step_mult
+                    sp["vy"] = sp["vy"] * drag_factor + 0.034 * step_mult
                     sp["life"] -= sp["decay"] * step_mult
+                    sp["twinkle"] += 0.28 * step_mult
                     if sp["life"] > 0.02:
                         alive_sparks.append(sp)
-                if alive_sparks:
-                    alive_bursts.append(alive_sparks)
+                if alive_sparks or burst["flash"] > 0.02:
+                    burst["sparks"] = alive_sparks
+                    alive_bursts.append(burst)
             self._ny_fireworks = alive_bursts
 
             if now_m >= self._ny_end_time and not self._ny_fireworks:
                 self._ny_active = False
                 self._ny_snowflakes.clear()
+                if hasattr(self, "timer"):
+                    self.timer.setTimerType(Qt.TimerType.CoarseTimer)
 
         self.update()
 
@@ -2231,30 +2324,64 @@ class BackgroundFrame(QFrame):
             if now_m > (self._ny_end_time - 2.5):
                 fade_mult = max(0.0, min(1.0, (self._ny_end_time - now_m) / 2.5))
 
+            snow_r, snow_g, snow_b = (96, 165, 250) if is_light else (240, 249, 255)
             for fl in self._ny_snowflakes:
                 if fl["x"] < vr_x - 8 or fl["x"] > vr_x + vr_w + 8:
                     continue
                 alpha = int(fl["alpha"] * fade_mult)
                 if alpha <= 2:
                     continue
-                snow_col = (
-                    QColor(96, 165, 250, alpha)
-                    if self.current_theme == "light"
-                    else QColor(240, 249, 255, alpha)
-                )
-                painter.setBrush(QBrush(snow_col))
-                s = fl["size"]
-                painter.drawEllipse(QRectF(fl["x"] - s / 2.0, fl["y"] - s / 2.0, s, s))
+                r = fl["size"] * 0.5
+                if r >= 1.3:
+                    paint_col.setRgb(snow_r, snow_g, snow_b, int(alpha * 0.32))
+                    paint_brush.setColor(paint_col)
+                    set_brush(paint_brush)
+                    draw_ellipse(QPointF(fl["x"], fl["y"]), r * 1.8, r * 1.8)
+                paint_col.setRgb(snow_r, snow_g, snow_b, alpha)
+                paint_brush.setColor(paint_col)
+                set_brush(paint_brush)
+                draw_ellipse(QPointF(fl["x"], fl["y"]), r, r)
 
+            tail_pen = QPen()
+            tail_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             for burst in self._ny_fireworks:
-                for sp in burst:
+                flash = burst["flash"]
+                if flash > 0.02:
+                    bc = burst["color"]
+                    bloom_r = 22.0 + (1.0 - flash) * 44.0
+                    bloom = QRadialGradient(QPointF(burst["cx"], burst["cy"]), bloom_r)
+                    b_in = QColor(bc)
+                    b_in.setAlpha(int((110 if is_light else 135) * flash * fade_mult))
+                    b_out = QColor(bc)
+                    b_out.setAlpha(0)
+                    bloom.setColorAt(0.0, b_in)
+                    bloom.setColorAt(1.0, b_out)
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    painter.setBrush(bloom)
+                    draw_ellipse(QPointF(burst["cx"], burst["cy"]), bloom_r, bloom_r)
+
+                for sp in burst["sparks"]:
                     if sp["x"] < vr_x - 8 or sp["x"] > vr_x + vr_w + 8:
                         continue
-                    sp_col = QColor(sp["color"])
-                    sp_col.setAlpha(int(max(0, min(255, 245 * sp["life"] * fade_mult))))
-                    painter.setBrush(QBrush(sp_col))
-                    sz_s = sp["size"] * (0.55 + 0.45 * sp["life"])
-                    painter.drawEllipse(QRectF(sp["x"] - sz_s / 2.0, sp["y"] - sz_s / 2.0, sz_s, sz_s))
+                    life = sp["life"]
+                    shimmer = 1.0 if life > 0.45 else (0.55 + 0.45 * math.sin(sp["twinkle"]))
+                    base_alpha = int(max(0, min(255, 250 * life * shimmer * fade_mult)))
+                    if base_alpha <= 2:
+                        continue
+                    sp_col = sp["qcolor"]
+                    tail_x = sp["x"] - (sp["x"] - sp["px"]) * 2.8
+                    tail_y = sp["y"] - (sp["y"] - sp["py"]) * 2.8
+                    sp_col.setAlpha(int(base_alpha * 0.52))
+                    tail_pen.setColor(sp_col)
+                    tail_pen.setWidthF(max(0.8, sp["size"] * 0.48 * life))
+                    painter.setPen(tail_pen)
+                    painter.drawLine(QPointF(tail_x, tail_y), QPointF(sp["x"], sp["y"]))
+
+                    sp_col.setAlpha(base_alpha)
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    painter.setBrush(sp_col)
+                    r_s = sp["size"] * (0.45 + 0.55 * life) * 0.5
+                    draw_ellipse(QPointF(sp["x"], sp["y"]), r_s, r_s)
 
         glass_pen = QPen(
             QColor(255, 255, 255, 140) if self.current_theme == "light" else QColor(222, 215, 196, 35),

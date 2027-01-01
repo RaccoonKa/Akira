@@ -40,6 +40,11 @@ from gui.widgets.code_formatter import (
     markdown_to_rich_html,
     print_markdown_console,
 )
+from gui.widgets.floating_model_lens import (
+    DEFAULT_SLOT_META,
+    SLOT_VISUAL_META,
+    FloatingModelLensOverlay,
+)
 
 from core.utils.text_cleaner import clean_chat_display_text, clean_voice_text
 
@@ -2407,7 +2412,6 @@ class ModelSelectorPopup(QFrame):
 
 
 class StudioModelSelector(QPushButton):
-    """Кастомный селектор модели с динамическим фильтром по активным ключам."""
     currentIndexChanged = pyqtSignal(int)
 
     def __init__(self, font_family: str, studio_frame, parent=None):
@@ -2416,18 +2420,28 @@ class StudioModelSelector(QPushButton):
         self.studio_frame = studio_frame
         self.setObjectName("StudioModelSelectorBtn")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedHeight(28)
-        self.setFixedWidth(104)
+        self.setFixedHeight(24)
+        self.setFlat(True)
+        self.setStyleSheet("QPushButton#StudioModelSelectorBtn { background: transparent; border: none; padding: 0px; }")
+
+        self._chip_font = QFont(self.font_family, 9, QFont.Weight.DemiBold)
+        self._chip_font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
+        self._hovered = False
+        self._hover_t = 0.0
+        self._hover_anim = QVariantAnimation(self)
+        self._hover_anim.setDuration(150)
+        self._hover_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._hover_anim.valueChanged.connect(self._on_hover_step)
 
         self.models = _get_available_studio_models()
         self._current_index = 0
         self.current_theme = "dark"
 
-        self.popup = ModelSelectorPopup(self.font_family, self.studio_frame, models=self.models)
+        self.popup = FloatingModelLensOverlay(self.font_family, self.studio_frame, models=self.models)
         self.popup.model_selected.connect(self.setCurrentIndex)
         if self.studio_frame and hasattr(self.studio_frame, "set_emotion"):
             self.popup.emotion_triggered.connect(self.studio_frame.set_emotion)
-        self.popup.closed.connect(self.update)
+        self.popup.closed.connect(self._on_popup_closed)
         self.popup.set_selected_index(0)
 
         self.clicked.connect(self._toggle_popup)
@@ -2436,6 +2450,31 @@ class StudioModelSelector(QPushButton):
 
         if self.studio_frame:
             self.studio_frame.installEventFilter(self)
+
+    def _on_hover_step(self, val):
+        self._hover_t = float(val)
+        self.update()
+
+    def _animate_hover(self, active: bool):
+        target = 1.0 if active else 0.0
+        if abs(self._hover_t - target) < 0.01:
+            self._hover_t = target
+            self.update()
+            return
+        self._hover_anim.stop()
+        self._hover_anim.setStartValue(self._hover_t)
+        self._hover_anim.setEndValue(target)
+        self._hover_anim.start()
+
+    def _on_popup_closed(self):
+        self._animate_hover(self._hovered)
+        self.update()
+
+    def _slot_accent_color(self) -> QColor:
+        code = str(self.currentData() or "").strip().lower()
+        meta = SLOT_VISUAL_META.get(code, DEFAULT_SLOT_META)
+        key = "light_accent" if self.current_theme == "light" else "dark_accent"
+        return QColor(meta[key])
 
     def refresh_models(self):
         new_models = _get_available_studio_models()
@@ -2455,13 +2494,14 @@ class StudioModelSelector(QPushButton):
         self.popup.set_selected_index(new_idx)
 
     def _toggle_popup(self):
-        self.refresh_models()
+        if not self.models:
+            self.refresh_models()
         if self.popup.is_open:
             self.popup.close_animated()
         else:
             pos = self.mapTo(self.studio_frame, QPoint(0, 0))
-            popup_x = max(6, pos.x() - 9)
-            self.popup.open_animated(popup_x, pos.y())
+            self.popup.open_animated(pos.x(), pos.y(), btn_w=self.width())
+            self._animate_hover(True)
 
     def eventFilter(self, obj, event):
         if obj == self.studio_frame:
@@ -2476,8 +2516,16 @@ class StudioModelSelector(QPushButton):
         return super().eventFilter(obj, event)
 
     def enterEvent(self, event):
+        self._hovered = True
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._animate_hover(True)
         super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        if not self.popup.is_open:
+            self._animate_hover(False)
+        super().leaveEvent(event)
 
     def mouseMoveEvent(self, event):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -2517,39 +2565,63 @@ class StudioModelSelector(QPushButton):
 
     def _update_button_text(self):
         name = self.currentText()
-        self.setText(f"{name}  ▾")
+        self.setText(name)
+        fm = QFontMetrics(self._chip_font)
+        text_w = fm.horizontalAdvance(name)
+        target_w = max(56, min(102, text_w + 26))
+        self.setFixedWidth(target_w)
+        self.setToolTip(f"Модель: {name}")
+        self.update()
 
     def update_style(self):
-        is_light = (self.current_theme == "light")
-        if is_light:
-            bg_col = "rgba(15, 23, 42, 0.05)"
-            bg_hover = "rgba(15, 23, 42, 0.09)"
-            border_col = "rgba(15, 23, 42, 0.10)"
-            border_hover = "rgba(15, 23, 42, 0.22)"
-            text_col = "#111318"
-        else:
-            bg_col = "rgba(255, 255, 255, 0.05)"
-            bg_hover = "rgba(255, 255, 255, 0.10)"
-            border_col = "rgba(120, 115, 95, 0.35)"
-            border_hover = "rgba(222, 215, 196, 0.55)"
-            text_col = "#ded7c4"
+        self.update()
 
-        self.setStyleSheet(f"""
-            QPushButton#StudioModelSelectorBtn {{
-                background-color: {bg_col};
-                border: 1px solid {border_col};
-                border-radius: 7px;
-                color: {text_col};
-                font-family: '{self.font_family}';
-                font-size: 11px;
-                padding: 0px 8px;
-            }}
-            QPushButton#StudioModelSelectorBtn:hover {{
-                background-color: {bg_hover};
-                border: 1px solid {border_hover};
-                color: {'#000000' if is_light else '#ffffff'};
-            }}
-        """)
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+
+        is_light = self.current_theme == "light"
+        accent = self._slot_accent_color()
+        hov = max(self._hover_t, 1.0 if self.popup.is_open else 0.0)
+
+        rect = QRectF(0.75, 0.75, float(self.width()) - 1.5, float(self.height()) - 1.5)
+        radius = rect.height() * 0.5
+        path = QPainterPath()
+        path.addRoundedRect(rect, radius, radius)
+
+        if is_light:
+            base_bg = QColor(15, 23, 42, int(12 + 12 * hov))
+        else:
+            base_bg = QColor(255, 255, 255, int(10 + 12 * hov))
+        painter.fillPath(path, base_bg)
+
+        if hov > 0.01:
+            tint = QColor(accent)
+            tint.setAlpha(int((26 if is_light else 36) * hov))
+            painter.fillPath(path, tint)
+
+        border_col = QColor(accent)
+        border_col.setAlpha(int((70 if is_light else 88) + (145 if is_light else 135) * hov))
+        painter.setPen(QPen(border_col, 1.0 + 0.3 * hov))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(path)
+
+        dot_r = 2.8 + 0.5 * hov
+        dot_center = QPointF(11.0, rect.center().y())
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(accent)
+        painter.drawEllipse(dot_center, dot_r, dot_r)
+
+        painter.setFont(self._chip_font)
+        if is_light:
+            txt_col = QColor("#0f172a")
+        else:
+            txt_col = QColor("#ffffff") if hov > 0.4 else QColor("#e5dfd0")
+        painter.setPen(txt_col)
+        text_rect = QRectF(19.0, 0.0, float(self.width()) - 26.0, float(self.height()))
+        painter.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.currentText())
+        painter.end()
 
 
 class StudioFloatingDock(QFrame):
@@ -2739,11 +2811,12 @@ class StudioFloatingDock(QFrame):
         if len(self.attached_files) >= self.MAX_ATTACHED_FILES:
             self._show_limit_notice()
             return
+        from core.nlp.generative.document_parser import build_supported_file_dialog_filter
         paths = open_files_dialog(
             self,
             f"Выберите файлы для Студии (до {self.MAX_ATTACHED_FILES} шт.)",
             "",
-            "Все поддерживаемые (*.py *.pas *.dpr *.dfm *.inc *.cs *.js *.ts *.cpp *.c *.h *.txt *.md *.json *.yaml *.yml *.log *.pdf *.docx *.png *.jpg *.jpeg *.webp);;Все файлы (*)"
+            build_supported_file_dialog_filter(include_images_group=True),
         )
         if paths:
             self.add_attachments(paths)
@@ -3494,12 +3567,18 @@ class StudioFrame(QFrame):
         super().showEvent(event)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAutoFillBackground(False)
-        if hasattr(self, "anim_timer") and not self.anim_timer.isActive():
-            self.anim_timer.start()
         if hasattr(self, 'dock') and hasattr(self.dock, 'model_combo'):
-            self.dock.model_combo.refresh_models()
+            if hasattr(self.dock.model_combo.popup, "close_immediately"):
+                self.dock.model_combo.popup.close_immediately()
+            if not self.dock.model_combo.models:
+                self.dock.model_combo.refresh_models()
 
     def hideEvent(self, event):
+        if hasattr(self, 'dock') and hasattr(self.dock, 'model_combo'):
+            if hasattr(self.dock.model_combo.popup, "close_immediately"):
+                self.dock.model_combo.popup.close_immediately()
+            elif self.dock.model_combo.popup.is_open:
+                self.dock.model_combo.popup.close_animated()
         super().hideEvent(event)
         if hasattr(self, "anim_timer") and self.anim_timer.isActive():
             self.anim_timer.stop()
@@ -3666,6 +3745,9 @@ class StudioFrame(QFrame):
         s_diff = self.target_s - self.cur_s
         v_diff = self.target_v - self.cur_v
         if abs(h_diff) < 0.05 and abs(s_diff) < 0.05 and abs(v_diff) < 0.05:
+            self.cur_h, self.cur_s, self.cur_v = self.target_h, self.target_s, self.target_v
+            if hasattr(self, "anim_timer") and self.anim_timer.isActive():
+                self.anim_timer.stop()
             return
         self.cur_h = (self.cur_h + h_diff * rate) % 360.0
         self.cur_s += s_diff * rate
@@ -3679,11 +3761,15 @@ class StudioFrame(QFrame):
     def set_emotion(self, emotion: str):
         emo = emotion if emotion in self.palette else "neutral"
         self.target_h, self.target_s, self.target_v = self.palette[emo]
+        if self.isVisible() and hasattr(self, "anim_timer") and not self.anim_timer.isActive():
+            self.anim_timer.start()
 
     def set_theme(self, theme: str):
         self.current_theme = theme
         self.palette = self.light_palette if theme == "light" else self.dark_palette
         self.target_h, self.target_s, self.target_v = self.palette["neutral"]
+        if self.isVisible() and hasattr(self, "anim_timer") and not self.anim_timer.isActive():
+            self.anim_timer.start()
 
         icon_col = "#111318" if theme == "light" else "#ded7c4"
         self.btn_history.setIcon(_render_svg(SVG_SIDEBAR, icon_col, 15))
@@ -4060,14 +4146,14 @@ class StudioFrame(QFrame):
         clip_path.addRoundedRect(QRectF(0.0, 0.0, float(w), float(h)), 14.0, 14.0)
         painter.setClipPath(clip_path)
 
-        aura = QRadialGradient(w * 0.5, 0, w * 0.72)
+        aura = QRadialGradient(w * 0.5, 0.0, w * 0.46)
         is_light = (self.current_theme == "light")
-        c_glow = QColor.fromHsv(int(self.cur_h), int(self.cur_s), int(self.cur_v), 85 if is_light else 36)
-        c_mid = QColor.fromHsv(int(self.cur_h), int(self.cur_s), int(self.cur_v), 34 if is_light else 14)
+        c_glow = QColor.fromHsv(int(self.cur_h), int(self.cur_s), int(self.cur_v), 80 if is_light else 34)
+        c_mid = QColor.fromHsv(int(self.cur_h), int(self.cur_s), int(self.cur_v), 30 if is_light else 13)
         c_fade = QColor.fromHsv(int(self.cur_h), int(self.cur_s), int(self.cur_v), 0)
         aura.setColorAt(0.0, c_glow)
-        aura.setColorAt(0.4, c_mid)
-        aura.setColorAt(0.85, c_fade)
+        aura.setColorAt(0.38, c_mid)
+        aura.setColorAt(0.82, c_fade)
         aura.setColorAt(1.0, c_fade)
         painter.fillRect(self.rect(), aura)
 

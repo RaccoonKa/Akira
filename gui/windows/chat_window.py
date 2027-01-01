@@ -55,13 +55,8 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import (
     Qt, QPoint, QRect, QRectF, QTimer, QPropertyAnimation, QVariantAnimation,
     QEasingCurve, QThread, pyqtSignal, QEvent,
-    QAbstractNativeEventFilter, QCoreApplication, QUrl
+    QAbstractNativeEventFilter, QCoreApplication
 )
-try:
-    from PyQt6.QtMultimedia import QMediaPlayer, QAudioOutput
-except Exception as e:
-    logger.debug("QtMultimedia unavailable for holiday players: %s", e)
-    QMediaPlayer = QAudioOutput = None
 from PyQt6.QtGui import (
     QPainterPath, QFont, QFontDatabase, QGuiApplication
 )
@@ -77,7 +72,6 @@ from core.vision.vision_provider import VisionThread
 from core.vision.presence_manager import PresenceManager
 from core.utils.config import get_resource_path, load_config, save_config, is_creator_key_valid
 from core.utils.holidays import (
-    get_holiday_sound_path,
     evaluate_new_year_trigger,
     compute_new_year_poll_interval_ms,
     build_new_year_greeting,
@@ -168,12 +162,11 @@ warnings.filterwarnings("ignore", message="data discontinuity in recording")
 
 
 class _XcbConfigureNotifyGate(QAbstractNativeEventFilter):
-    """Одноразовый фильтр XCB_CONFIGURE_NOTIFY для синхронной перерисовки после смены размера X11-окна."""
-
-    def __init__(self, wid: int, expected_width: int, on_matched):
+    def __init__(self, wid: int, expected_width: int, on_matched, dpr: float = 1.0):
         super().__init__()
         self.wid = int(wid)
         self.expected_width = int(expected_width)
+        self.expected_phys_width = int(round(float(expected_width) * max(1.0, float(dpr or 1.0))))
         self.on_matched = on_matched
         self.triggered = False
 
@@ -184,9 +177,12 @@ class _XcbConfigureNotifyGate(QAbstractNativeEventFilter):
             if bytes(eventType) != b"xcb_generic_event_t":
                 return False, 0
             raw = ctypes.string_at(int(message), 24)
-            if (raw[0] & 0x7F) == 22:  # XCB_CONFIGURE_NOTIFY
+            if (raw[0] & 0x7F) == 22:
                 _, _, _, _, win_id, _, _, _, width, _ = struct.unpack_from("<BBHIIIhhHH", raw)
-                if win_id == self.wid and width == self.expected_width:
+                if win_id == self.wid and (
+                    abs(width - self.expected_width) <= 2
+                    or abs(width - self.expected_phys_width) <= 2
+                ):
                     self.triggered = True
                     QTimer.singleShot(0, self.on_matched)
         except Exception as e:
@@ -638,6 +634,8 @@ class MainWindow(QWidget):
             logger.debug("X11 NorthEastGravity hint skipped: %s", e)
 
     def _cancel_x11_handoff(self, restore_updates: bool = True):
+        self._x11_handoff_complete_cb = None
+        self._x11_handoff_target_w = None
         timer = getattr(self, "_x11_handoff_timer", None)
         if timer is not None:
             try:
@@ -699,7 +697,8 @@ class MainWindow(QWidget):
                 on_done()
 
         wid = int(self.winId())
-        gate = _XcbConfigureNotifyGate(wid, target_w, _complete)
+        dpr = float(self.devicePixelRatioF() or 1.0) if hasattr(self, "devicePixelRatioF") else 1.0
+        gate = _XcbConfigureNotifyGate(wid, target_w, _complete, dpr=dpr)
         timer = QTimer(self)
         timer.setSingleShot(True)
         timer.timeout.connect(_complete)
@@ -1094,8 +1093,7 @@ class MainWindow(QWidget):
         self.setMask(self._build_rounded_window_region(x_local, 0, w, self.WINDOW_HEIGHT, radius=16.0))
 
     def _prepare_linux_expand_window(self, on_ready=None):
-        """Единоразово расширяет единое окно X11 до EXTENDED_WIDTH без сдвига правой панели перед плавным reveal."""
-        screen = QGuiApplication.primaryScreen()
+        screen = self.screen() or QGuiApplication.primaryScreen()
         avail = screen.availableGeometry() if screen else QRect(0, 0, 1920, 1080)
         cur_right = self.x() + self.width()
         target_x = max(avail.left(), cur_right - self.EXTENDED_WIDTH)
@@ -1131,7 +1129,6 @@ class MainWindow(QWidget):
                 self.bg_frame.update()
         elif self._uses_stationary_expand_linux():
             self.bg_frame.set_reveal_width(w, anchor_right=True)
-            self.clearMask()
         else:
             target_w = max(self.NORMAL_WIDTH, min(self.EXTENDED_WIDTH, w))
             self.bg_frame.set_reveal_width(None)
@@ -1227,8 +1224,8 @@ class MainWindow(QWidget):
                 logger.debug("expand_anim finished disconnect skipped: %s", e)
 
             self.expand_anim.stop()
-            self.expand_anim.setDuration(620)
-            self.expand_anim.setEasingCurve(QEasingCurve.Type.InOutCubic)
+            self.expand_anim.setDuration(460)
+            self.expand_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
             self.expand_anim.setStartValue(start_w)
             self.expand_anim.setEndValue(end_w)
 
@@ -1241,7 +1238,7 @@ class MainWindow(QWidget):
                 except Exception as e:
                     logger.debug("studio_fade_anim expand disconnect skipped: %s", e)
                 self.studio_fade_anim.stop()
-                self.studio_fade_anim.setDuration(280)
+                self.studio_fade_anim.setDuration(220)
                 self.studio_fade_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
                 self.studio_fade_anim.setStartValue(0.0)
                 self.studio_fade_anim.setEndValue(1.0)
@@ -1261,8 +1258,6 @@ class MainWindow(QWidget):
                 self.expand_anim.start()
 
         else:
-            self.command_parser.llm.set_model(self._get_preferred_chat_model())
-
             try:
                 self.studio_fade_anim.finished.disconnect()
             except Exception as e:
@@ -1274,7 +1269,7 @@ class MainWindow(QWidget):
                 else 1.0
             )
             self._ensure_studio_opacity_effect(cur_op)
-            self.studio_fade_anim.setDuration(200)
+            self.studio_fade_anim.setDuration(160)
             self.studio_fade_anim.setEasingCurve(QEasingCurve.Type.InQuad)
             self.studio_fade_anim.setStartValue(cur_op)
             self.studio_fade_anim.setEndValue(0.0)
@@ -1289,7 +1284,7 @@ class MainWindow(QWidget):
                 except Exception as e:
                     logger.debug("expand_anim collapse disconnect skipped: %s", e)
                 self.expand_anim.stop()
-                self.expand_anim.setDuration(580)
+                self.expand_anim.setDuration(420)
                 self.expand_anim.setEasingCurve(QEasingCurve.Type.InOutCubic)
                 self.expand_anim.setStartValue(end_w)
                 self.expand_anim.setEndValue(start_w)
@@ -1298,6 +1293,7 @@ class MainWindow(QWidget):
                     def _done():
                         self._is_mode_animating = False
                         self.invalidate_taskbar_thumbnail()
+                        QTimer.singleShot(0, lambda: self.command_parser.llm.set_model(self._get_preferred_chat_model()))
 
                     self._apply_collapsed_geometry(on_done=_done)
 
@@ -1712,10 +1708,7 @@ class MainWindow(QWidget):
             2, 2, self.EXTENDED_WIDTH - self.NORMAL_WIDTH - 2, self.WINDOW_HEIGHT - 4
         )
         self.studio_panel.hide()
-
-        self.studio_opacity = QGraphicsOpacityEffect(self.studio_panel)
-        self.studio_opacity.setOpacity(0.0)
-        self.studio_panel.setGraphicsEffect(self.studio_opacity)
+        self.studio_opacity = QGraphicsOpacityEffect(self)
 
         self.right_area = QWidget(self.bg_frame)
         self.right_area.setGeometry(right_x, 2, self.NORMAL_WIDTH - 4, self.WINDOW_HEIGHT - 4)
@@ -2646,131 +2639,32 @@ class MainWindow(QWidget):
         return True
 
     def _init_holiday_players(self):
-        if QMediaPlayer is None or QAudioOutput is None:
-            return
-        if self._ny_chime_player is None:
-            try:
-                self._ny_chime_audio = QAudioOutput(self)
-                self._ny_chime_player = QMediaPlayer(self)
-                self._ny_chime_player.setAudioOutput(self._ny_chime_audio)
-            except Exception as e:
-                logger.warning("Holiday chime player init failed: %s", e)
-                self._ny_chime_player = None
-                self._ny_chime_audio = None
+        from gui.controllers.holiday_controller import init_holiday_players
+        init_holiday_players(self)
 
-        if self._ny_song_player is None:
-            try:
-                self._ny_song_audio = QAudioOutput(self)
-                self._ny_song_player = QMediaPlayer(self)
-                self._ny_song_player.setAudioOutput(self._ny_song_audio)
-                self._ny_song_player.mediaStatusChanged.connect(self._on_ny_song_media_status)
-            except Exception as e:
-                logger.warning("Holiday song player init failed: %s", e)
-                self._ny_song_player = None
-                self._ny_song_audio = None
+    def _on_ny_chime_media_status(self, status):
+        from gui.controllers.holiday_controller import on_ny_chime_media_status
+        on_ny_chime_media_status(self, status)
 
     def _on_ny_song_media_status(self, status):
-        if QMediaPlayer is not None and status == QMediaPlayer.MediaStatus.EndOfMedia:
-            self.stop_new_year_song(fade_sec=0.0)
+        from gui.controllers.holiday_controller import on_ny_song_media_status
+        on_ny_song_media_status(self, status)
 
     def _release_ny_ducks(self):
-        if getattr(self, "_ny_ducked_audio", False):
-            self._ny_ducked_audio = False
-            try:
-                from core.system.actions import ym_manager
-                ym_manager.unduck()
-            except Exception as e:
-                logger.debug("Holiday ym_manager unduck skipped: %s", e)
-            try:
-                volume_ducker.restore()
-            except Exception as e:
-                logger.debug("Holiday volume_ducker restore skipped: %s", e)
+        from gui.controllers.holiday_controller import release_ny_ducks
+        release_ny_ducks(self)
 
     def _step_new_year_song_fade(self):
-        if self._ny_song_audio is None or self._ny_song_player is None:
-            self._ny_song_fade_timer.stop()
-            return
-        cur = float(self._ny_song_audio.volume())
-        if self._ny_song_fading_out:
-            nxt = max(0.0, cur - 0.075)
-            self._ny_song_audio.setVolume(nxt)
-            if nxt <= 0.005:
-                self._ny_song_fade_timer.stop()
-                try:
-                    self._ny_song_player.stop()
-                except Exception as e:
-                    logger.debug("Holiday song fade-out stop skipped: %s", e)
-                self._ny_song_playing = False
-                self._ny_song_fading_out = False
-                self._release_ny_ducks()
-        else:
-            nxt = min(self._ny_song_target_vol, cur + 0.015)
-            self._ny_song_audio.setVolume(nxt)
-            if nxt >= self._ny_song_target_vol - 0.002:
-                self._ny_song_fade_timer.stop()
+        from gui.controllers.holiday_controller import step_new_year_song_fade
+        step_new_year_song_fade(self)
 
     def _start_new_year_song(self):
-        if getattr(self, "_is_shutting_down", False) or getattr(self, "is_muted", False):
-            self._release_ny_ducks()
-            return
-
-        song_path = get_holiday_sound_path("new_year_song")
-        if not song_path:
-            self._release_ny_ducks()
-            return
-
-        self._init_holiday_players()
-        if self._ny_song_player is None or self._ny_song_audio is None:
-            self._release_ny_ducks()
-            return
-
-        try:
-            from core.system.actions import ym_manager
-            ym_manager.duck(factor=0.08)
-        except Exception as e:
-            logger.debug("Holiday song ym_manager duck skipped: %s", e)
-        try:
-            volume_ducker.duck(factor=0.12)
-            self._ny_ducked_audio = True
-        except Exception as e:
-            logger.debug("Holiday song volume_ducker duck skipped: %s", e)
-
-        self._ny_song_fading_out = False
-        self._ny_song_playing = True
-        self._ny_song_audio.setVolume(0.0)
-        self._ny_song_player.setSource(QUrl.fromLocalFile(song_path))
-        self._ny_song_player.play()
-        self._ny_song_fade_timer.start()
+        from gui.controllers.holiday_controller import start_new_year_song
+        start_new_year_song(self)
 
     def stop_new_year_song(self, fade_sec: float = 0.55) -> bool:
-        was_playing = bool(getattr(self, "_ny_song_playing", False))
-        self._awaiting_ny_speech_end = False
-
-        chime_player = getattr(self, "_ny_chime_player", None)
-        if chime_player is not None:
-            try:
-                chime_player.stop()
-            except Exception as e:
-                logger.debug("Holiday chime player stop skipped: %s", e)
-
-        if not was_playing:
-            self._release_ny_ducks()
-            return False
-
-        if fade_sec <= 0 or self._ny_song_audio is None or self._ny_song_player is None:
-            self._ny_song_fade_timer.stop()
-            if self._ny_song_player is not None:
-                try:
-                    self._ny_song_player.stop()
-                except Exception as e:
-                    logger.debug("Holiday song player stop skipped: %s", e)
-            self._ny_song_playing = False
-            self._ny_song_fading_out = False
-            self._release_ny_ducks()
-        else:
-            self._ny_song_fading_out = True
-            self._ny_song_fade_timer.start()
-        return True
+        from gui.controllers.holiday_controller import stop_new_year_song
+        return stop_new_year_song(self, fade_sec=fade_sec)
 
     def _check_live_new_year(self):
         if getattr(self, "_is_shutting_down", False) or getattr(self, "_ny_celebrating", False):
@@ -2793,100 +2687,15 @@ class MainWindow(QWidget):
         save_year: bool = True,
         is_preview: bool = False,
     ):
-        if getattr(self, "_is_shutting_down", False):
-            return
-
-        now = datetime.datetime.now()
-        cfg = load_config()
-        if save_year and not is_preview:
-            cfg["new_year_greeted_year"] = now.year
-            save_config(cfg)
-            if isinstance(self.config, dict):
-                self.config.update(cfg)
-
-        self._ny_seq += 1
-        my_seq = self._ny_seq
-        self._ny_celebrating = True
-        self._awaiting_ny_speech_end = False
-
-        # Акт 1: Приглушаем фоновую музыку и синхронно запускаем салют, снег и бой курантов
-        try:
-            from core.system.actions import ym_manager
-            ym_manager.duck(factor=0.18)
-        except Exception as e:
-            logger.debug("Holiday celebration ym_manager duck skipped: %s", e)
-        try:
-            volume_ducker.duck(factor=0.22)
-            self._ny_ducked_audio = True
-        except Exception as e:
-            logger.debug("Holiday celebration volume_ducker duck skipped: %s", e)
-
-        if hasattr(self, "bg_frame"):
-            self.bg_frame.start_new_year_effect(duration_sec=22.0)
-        if hasattr(self, "left_panel"):
-            self.left_panel.set_new_year_mode(True, duration_sec=22.0)
-            self.left_panel.set_emotion("happy")
-        if hasattr(self, "mini_window"):
-            self.mini_window.mini_mic.set_new_year_mode(True, duration_sec=22.0)
-            self.mini_window.mini_mic.set_emotion("happy")
-
-        chime_path = get_holiday_sound_path("new_year_chime")
-        chime_delay_ms = 650
-        if chime_path and not getattr(self, "is_muted", False):
-            self._init_holiday_players()
-            if self._ny_chime_player is not None and self._ny_chime_audio is not None:
-                try:
-                    self._ny_chime_audio.setVolume(0.78)
-                    self._ny_chime_player.setSource(QUrl.fromLocalFile(chime_path))
-                    self._ny_chime_player.play()
-                    chime_delay_ms = 2600
-                except Exception as e:
-                    logger.warning("Holiday chime playback failed: %s", e)
-                    chime_delay_ms = 650
-
-        if greeting_override:
-            greeting_text = greeting_override
-        else:
-            act_summary = ""
-            try:
-                act_summary = activity_tracker.get_recent_summary_text()
-            except Exception as e:
-                logger.debug("Holiday celebration activity summary unavailable: %s", e)
-                act_summary = ""
-            greeting_text = build_new_year_greeting(
-                user_name=cfg.get("user_name", "друг"),
-                user_gender=cfg.get("user_gender", "male"),
-                mode=mode,
-                year=now.year,
-                activity_summary=act_summary,
-                is_creator=is_creator_key_valid(),
-            )
-
-        def _act2_speak():
-            if my_seq != self._ny_seq or getattr(self, "_is_shutting_down", False):
-                return
-            self._ny_celebrating = False
-
-            if hasattr(self, "chat_history"):
-                if hasattr(self.chat_history, "stream_message"):
-                    self.chat_history.stream_message(greeting_text, emotion="happy")
-                    self.chat_history.finish_active_stream()
-                else:
-                    self.chat_history.append(f"Акира: {greeting_text}\n")
-
-            if not getattr(self, "is_muted", False):
-                self._awaiting_ny_speech_end = True
-                if (
-                    use_cached_speech
-                    and getattr(self.tts_thread, "cached_greeting_audio", None) is not None
-                ):
-                    self.tts_thread.play_cached_greeting()
-                else:
-                    self.speak_reply(greeting_text)
-            else:
-                self._release_ny_ducks()
-
-        QTimer.singleShot(chime_delay_ms, _act2_speak)
+        from gui.controllers.holiday_controller import trigger_new_year_celebration
+        trigger_new_year_celebration(
+            self,
+            mode=mode,
+            greeting_override=greeting_override,
+            use_cached_speech=use_cached_speech,
+            save_year=save_year,
+            is_preview=is_preview,
+        )
 
     def start_vision(self):
         if getattr(self, "_is_shutting_down", False):

@@ -49,6 +49,7 @@ class SecretStore:
         self._explicit_fallback_path = fallback_path
         self._lock = threading.RLock()
         self._warned_fallback = False
+        self._cache: dict[tuple[str, int, str], str] = {}
 
     def _resolve_fallback_path(self) -> str:
         if self._explicit_fallback_path:
@@ -116,11 +117,16 @@ class SecretStore:
         if not clean_key:
             return default
         with self._lock:
+            cache_key = (self._resolve_fallback_path(), id(keyring.get_password), clean_key)
+            if cache_key in self._cache:
+                cached_val = self._cache[cache_key]
+                return cached_val if cached_val else default
             try:
                 val = keyring.get_password(self.service_name, clean_key)
                 if val is not None:
                     text = str(val)
                     register_sensitive_value(text)
+                    self._cache[cache_key] = text
                     return text
             except (NoKeyringError, KeyringError, RuntimeError, Exception) as exc:
                 self._log_fallback_warning_once(exc)
@@ -129,7 +135,9 @@ class SecretStore:
             if clean_key in fallback:
                 text = str(fallback[clean_key])
                 register_sensitive_value(text)
+                self._cache[cache_key] = text
                 return text
+            self._cache[cache_key] = ""
             return default
 
     def set_secret(self, key_name: str, value: str) -> str:
@@ -143,14 +151,17 @@ class SecretStore:
 
         register_sensitive_value(clean_val)
         with self._lock:
+            self._cache = {k: v for k, v in self._cache.items() if k[2] != clean_key}
             try:
                 keyring.set_password(self.service_name, clean_key, clean_val)
+                self._cache[(self._resolve_fallback_path(), id(keyring.get_password), clean_key)] = clean_val
                 return "keyring"
             except (NoKeyringError, KeyringError, RuntimeError, Exception) as exc:
                 self._log_fallback_warning_once(exc)
                 fallback = self._read_fallback_dict()
                 fallback[clean_key] = clean_val
                 self._write_fallback_dict(fallback)
+                self._cache[(self._resolve_fallback_path(), id(keyring.get_password), clean_key)] = clean_val
                 return "fallback"
 
     def delete_secret(self, key_name: str) -> bool:
@@ -159,6 +170,7 @@ class SecretStore:
             return False
         removed = False
         with self._lock:
+            self._cache = {k: v for k, v in self._cache.items() if k[2] != clean_key}
             try:
                 old_val = keyring.get_password(self.service_name, clean_key)
                 if old_val:
