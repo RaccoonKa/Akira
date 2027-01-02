@@ -7,7 +7,7 @@ import time
 from typing import Any
 
 from core.logger import get_logger
-from core.utils.config import get_user_data_path, load_config
+from core.utils.config import load_config, resolve_user_data_file
 from services.wikipedia.wikipedia_manager import WikipediaManager
 
 logger = get_logger("music_trivia")
@@ -606,7 +606,7 @@ def format_trivia_speech(
 
 class MusicTriviaService:
     def __init__(self, db_path: str | None = None, wiki_manager: WikipediaManager | None = None):
-        self.db_path = db_path or get_user_data_path("music_trivia.db")
+        self.db_path = db_path or resolve_user_data_file("music_trivia.db", "sql", sqlite_sidecars=True)
         self.wiki = wiki_manager if wiki_manager is not None else WikipediaManager(lang="ru")
         self._lock = threading.RLock()
         self._last_dj_ts = 0.0

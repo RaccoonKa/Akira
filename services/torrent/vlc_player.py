@@ -499,6 +499,26 @@ class VLCPlayer:
         if pag:
             pag.press('space')
 
+    def pause(self):
+        if sys.platform != "win32" and self._mpris_call("Pause"):
+            return
+        self.toggle_pause()
+
+    def resume(self):
+        if sys.platform != "win32" and self._mpris_call("Play"):
+            return
+        self.toggle_pause()
+
+    def restart(self):
+        if sys.platform != "win32" and self._mpris_call("Seek", "int64:-86400000000"):
+            return
+        self._focus_vlc()
+        pag = get_pyautogui()
+        if pag:
+            pag.press('s')
+            time.sleep(0.15)
+            pag.press('space')
+
     def toggle_fullscreen(self):
         if sys.platform != "win32" and self._mpris_toggle_fullscreen():
             return

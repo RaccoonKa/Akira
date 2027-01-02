@@ -293,7 +293,7 @@ qInstallMessageHandler(_qt_message_handler)
 
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtGui import QIcon
-from core.utils.config import load_config, get_resource_path
+from core.utils.config import load_config, get_resource_path, migrate_legacy_user_data_files
 from gui.controllers.tray_ipc_controller import TrayIpcController
 from gui.windows.chat_window import MainWindow
 from gui.dialogs.onboarding_wizard import OnboardingWizard
@@ -491,6 +491,7 @@ def main():
     app_icon = _build_multi_size_icon(ico_path)
     app.setWindowIcon(app_icon)
 
+    migrate_legacy_user_data_files()
     config = load_config()
 
     needs_activation = not bool(str(config.get("activation_token", "") or "").strip())

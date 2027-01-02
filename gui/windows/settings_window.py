@@ -138,6 +138,7 @@ SPEECH_HINTS = {
     "theme": "Выбирай комфортное оформление интерфейса: тёплая тёмная ночь или светлый шёлковый фарфор.",
     "framerate": "Выбирай частоту кадров, сбалансированный режим на шестьдесят кадров подходит для слабого компьютера, а ультра-режим на сто двадцать кадров делает частицы и анимации идеально мягкими.",
     "voice_volume": "Ползунок регулирует громкость моей речи относительно системного звука!",
+    "cinema_voice_control": "Пока открыт фильм в кинотеатре, ты можешь управлять плеером голосом без моего имени — просто скажи «пауза», «дальше», «тише», «назад», «пропусти заставку» или «смени озвучку». Я всё сделаю тихо, чтобы не перебивать кино.",
     "alarm_sound": "Здесь ты можешь выбрать одну из трёх моих мелодий для будильника или загрузить свой собственный трек с компьютера. Кнопкой рядом можно сразу послушать, как он звучит!",
     "user_gender": "Выбери свой пол, чтобы я правильно обращалась к тебе и никогда не путала окончания слов!",
     "city": "Укажи свой город, чтобы я могла точно сообщать текущую погоду и прогноз без лишних уточнений.",
@@ -2145,6 +2146,21 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         row_vol_l.addWidget(self.voice_slider)
         self.card_sys.add_widget(row_vol)
 
+        row_cinema = QFrame(self.card_sys.content_widget)
+        row_cinema.setObjectName("BentoCell")
+        row_cinema_l = QHBoxLayout(row_cinema)
+        row_cinema_l.setContentsMargins(8, 6, 8, 6)
+        row_cinema_l.setSpacing(6)
+        lbl_cinema = QLabel("Управление кинотеатром")
+        lbl_cinema.setObjectName("ToggleLabel")
+        lbl_cinema.setFont(QFont(self.font_family, 10))
+        row_cinema_l.addWidget(lbl_cinema)
+        row_cinema_l.addStretch()
+        row_cinema_l.addWidget(self._create_hint_button("cinema_voice_control"))
+        self.cinema_voice_toggle = ModernToggle(parent=row_cinema)
+        row_cinema_l.addWidget(self.cinema_voice_toggle)
+        self.card_sys.add_widget(row_cinema)
+
         row_alarm = QFrame(self.card_sys.content_widget)
         row_alarm.setObjectName("BentoCell")
         row_alarm_l = QHBoxLayout(row_alarm)
@@ -2802,6 +2818,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         self.name_input.editingFinished.connect(self.auto_save)
         self.gender_combo.currentIndexChanged.connect(self.auto_save)
         self.autostart_toggle.toggled.connect(self.auto_save)
+        self.cinema_voice_toggle.toggled.connect(self.auto_save)
         self.theme_combo.currentIndexChanged.connect(self.auto_save)
         self.voice_slider.sliderReleased.connect(self.auto_save)
         self.alarm_sound_combo.currentIndexChanged.connect(self.auto_save)
@@ -4025,6 +4042,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
     def _update_theme_ui(self):
         for tog in (
             self.autostart_toggle,
+            self.cinema_voice_toggle,
             self.face_rec_toggle,
             self.eye_tracking_toggle,
             self.gestures_toggle,
@@ -4061,6 +4079,9 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         modules = cfg.get("modules", {})
 
         self.autostart_toggle.setChecked(cfg.get("autostart", False))
+        self.cinema_voice_toggle.blockSignals(True)
+        self.cinema_voice_toggle.setChecked(bool(cfg.get("cinema_voice_control", True)))
+        self.cinema_voice_toggle.blockSignals(False)
         self._refresh_voiceprint_ui()
 
         theme_val = cfg.get("theme", "dark").lower()
@@ -4201,6 +4222,7 @@ class SettingsFrame(QFrame, FocusSnapshotMixin):
         autostart_val = self.autostart_toggle.isChecked()
         config_data["autostart"] = autostart_val
         self._apply_autostart(autostart_val)
+        config_data["cinema_voice_control"] = bool(self.cinema_voice_toggle.isChecked())
 
         theme_val = self.theme_combo.currentData()
         config_data["theme"] = theme_val

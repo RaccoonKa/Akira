@@ -7,7 +7,7 @@ import time
 from typing import Any
 
 from core.logger import get_logger
-from core.utils.config import get_user_data_path, load_config
+from core.utils.config import load_config, resolve_user_data_file
 
 logger = get_logger("care_state")
 
@@ -30,7 +30,7 @@ def _is_night_whisper(now=None) -> bool:
 
 class CareStateManager:
     def __init__(self, db_path: str | None = None):
-        self.db_path = db_path or get_user_data_path("care_state.db")
+        self.db_path = db_path or resolve_user_data_file("care_state.db", "sql", sqlite_sidecars=True)
         self._lock = threading.RLock()
         self._init_db()
 

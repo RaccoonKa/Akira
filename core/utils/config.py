@@ -3,6 +3,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import sys
 import hashlib
 import tempfile
@@ -205,6 +206,7 @@ DEFAULT_CONFIG = {
     "is_mini_mode": False,
     "is_whisper_mode": False,
     "is_ambient_chatter_enabled": False,
+    "cinema_voice_control": True,
     "live_vision_enabled": False,
     "live_vision_ambient_enabled": False,
     "telegram_cloud_chat_enabled": True,
@@ -280,6 +282,48 @@ def get_user_data_path(*subpaths) -> str:
         except Exception as e:
             logger.warning("Fallback user data dir creation failed (%s): %s", path, e)
     return path
+
+
+LEGACY_USER_DATA_MIGRATIONS: tuple[tuple[str, str, bool], ...] = (
+    ("care_state.db", "sql", True),
+    ("music_trivia.db", "sql", True),
+)
+
+
+def resolve_user_data_file(
+    filename: str,
+    subdir: str,
+    *,
+    sqlite_sidecars: bool = False,
+) -> str:
+    new_path = get_user_data_path(subdir, filename)
+    old_path = get_user_data_path(filename)
+    if os.path.isfile(old_path) and not os.path.exists(new_path):
+        try:
+            os.makedirs(os.path.dirname(new_path), exist_ok=True)
+            shutil.move(old_path, new_path)
+            if sqlite_sidecars:
+                for suffix in ("-wal", "-shm", "-journal"):
+                    old_sidecar = old_path + suffix
+                    new_sidecar = new_path + suffix
+                    if os.path.isfile(old_sidecar) and not os.path.exists(new_sidecar):
+                        shutil.move(old_sidecar, new_sidecar)
+            logger.info("Migrated legacy user data file %s -> %s", filename, os.path.join(subdir, filename))
+        except Exception as exc:
+            logger.warning("Failed to migrate %s to %s: %s", old_path, new_path, exc)
+            return old_path
+    return new_path
+
+
+def migrate_legacy_user_data_files() -> dict[str, str]:
+    migrated: dict[str, str] = {}
+    for filename, subdir, sqlite_sidecars in LEGACY_USER_DATA_MIGRATIONS:
+        old_path = get_user_data_path(filename)
+        if os.path.isfile(old_path):
+            target_path = resolve_user_data_file(filename, subdir, sqlite_sidecars=sqlite_sidecars)
+            if os.path.normpath(target_path) != os.path.normpath(old_path):
+                migrated[filename] = target_path
+    return migrated
 
 
 def _deep_merge(default: dict, custom: dict) -> dict:

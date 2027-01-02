@@ -422,6 +422,20 @@ class STTThread(QThread):
             self.listening_state_changed.emit(False)
             return False, 0.0
 
+        try:
+            from services.cinema_voice_control import get_cinema_voice_controller
+            verifier = getattr(getattr(main_win, "command_parser", None), "speaker_verifier", None)
+            if get_cinema_voice_controller().try_handle_phrase(
+                text,
+                phrase_audio,
+                speaker_verifier=verifier,
+                blocking=False,
+            ):
+                logger.info("stage=stt duration_ms=%.2f mode=cinema_silent", stt_ms)
+                return False, 0.0
+        except Exception as exc:
+            logger.debug("Cinema voice control dispatch skipped: %s", exc)
+
         return active_mode, 0.0
 
     def run(self):
