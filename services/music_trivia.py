@@ -542,6 +542,34 @@ def extract_story_facts(
     return [text for _, text in candidates[:max_facts]]
 
 
+def extract_yandex_editorial_facts(
+    raw_text: str,
+    subject_hints: list[str] | None = None,
+    max_facts: int = 6,
+) -> list[str]:
+    cleaned = re.sub(r"https?:[/]{2}\S+", " ", str(raw_text or ""))
+    cleaned = clean_wiki_for_tts(cleaned)
+    if not cleaned:
+        return []
+
+    hints = tuple(str(h).strip().lower() for h in (subject_hints or []) if str(h).strip())
+    facts: list[str] = []
+    seen: set[str] = set()
+    for sent in _split_sentences_safe(cleaned):
+        if len(sent) < 40 or len(sent) > 280:
+            continue
+        if not _is_valid_standalone_fact(sent, subject_hints=hints):
+            continue
+        norm = sent.lower()
+        if norm in seen:
+            continue
+        seen.add(norm)
+        facts.append(sent)
+        if len(facts) >= max_facts:
+            break
+    return facts
+
+
 def build_spotify_metadata_facts(track_info: dict[str, Any]) -> list[str]:
     facts: list[str] = []
     title = str(track_info.get("title") or "").strip()
@@ -605,9 +633,15 @@ def format_trivia_speech(
 
 
 class MusicTriviaService:
-    def __init__(self, db_path: str | None = None, wiki_manager: WikipediaManager | None = None):
+    def __init__(
+        self,
+        db_path: str | None = None,
+        wiki_manager: WikipediaManager | None = None,
+        yandex_client=None,
+    ):
         self.db_path = db_path or resolve_user_data_file("music_trivia.db", "sql", sqlite_sidecars=True)
         self.wiki = wiki_manager if wiki_manager is not None else WikipediaManager(lang="ru")
+        self._yandex_client = yandex_client
         self._lock = threading.RLock()
         self._last_dj_ts = 0.0
         self._tracked_key = ""
@@ -782,6 +816,114 @@ class MusicTriviaService:
 
         return "", []
 
+    def _get_yandex_client(self):
+        if self._yandex_client is not None:
+            return self._yandex_client
+        try:
+            from core.system.actions import ym_manager
+            if getattr(ym_manager, "client", None) is not None:
+                return ym_manager.client
+            if hasattr(ym_manager, "_init_client") and ym_manager._init_client():
+                return getattr(ym_manager, "client", None)
+        except Exception as exc:
+            logger.debug("Yandex Music client unavailable for trivia: %s", exc)
+        return None
+
+    def _fetch_yandex_music_facts_cascade(
+        self,
+        title: str,
+        artist: str,
+        track_info: dict[str, Any] | None = None,
+    ) -> tuple[str, list[str]]:
+        client = self._get_yandex_client()
+        if client is None:
+            return "", []
+
+        primary_artist = _extract_primary_artist(artist)
+        hints = [h for h in (primary_artist, title) if h]
+        track_obj = None
+        artist_id = None
+
+        try:
+            raw_tid = (track_info or {}).get("track_id")
+            if raw_tid and hasattr(client, "tracks"):
+                found = client.tracks([str(raw_tid)])
+                if found:
+                    track_obj = found[0]
+        except Exception as exc:
+            logger.debug("Yandex track lookup by id skipped: %s", exc)
+
+        if track_obj is None and title and hasattr(client, "search"):
+            try:
+                query = f"{primary_artist} {title}".strip() if primary_artist else title
+                search_res = client.search(query, type_="track")
+                tracks_block = getattr(search_res, "tracks", None)
+                results = getattr(tracks_block, "results", None) or []
+                norm_title = _normalize_entity_part(title)
+                norm_artist = _normalize_entity_part(primary_artist)
+                for cand in results[:5]:
+                    c_title = _normalize_entity_part(str(getattr(cand, "title", "") or ""))
+                    c_artists = getattr(cand, "artists", None) or []
+                    c_artist_names = " ".join(
+                        _normalize_entity_part(str(getattr(a, "name", "") or "")) for a in c_artists
+                    )
+                    if norm_title and norm_title in c_title:
+                        if not norm_artist or norm_artist in c_artist_names or c_artist_names in norm_artist:
+                            track_obj = cand
+                            break
+                if track_obj is None and results:
+                    track_obj = results[0]
+            except Exception as exc:
+                logger.debug("Yandex track search for trivia skipped: %s", exc)
+
+        if track_obj is not None:
+            track_texts: list[str] = []
+            short_desc = str(getattr(track_obj, "short_description", "") or "").strip()
+            if short_desc:
+                track_texts.append(short_desc)
+
+            tid = getattr(track_obj, "id", None)
+            if tid and hasattr(client, "track_supplement"):
+                try:
+                    supp = client.track_supplement(tid)
+                    supp_desc = str(getattr(supp, "description", "") or "").strip()
+                    if supp_desc:
+                        track_texts.append(supp_desc)
+                except Exception as exc:
+                    logger.debug("Yandex track_supplement skipped: %s", exc)
+
+            if track_texts:
+                track_facts = extract_yandex_editorial_facts("\n".join(track_texts), subject_hints=hints)
+                if track_facts:
+                    return f"ym_track:{_normalize_entity_part(primary_artist)}:{_normalize_entity_part(title)}", track_facts
+
+            c_artists = getattr(track_obj, "artists", None) or []
+            if c_artists:
+                artist_id = getattr(c_artists[0], "id", None)
+
+        if artist_id is None and primary_artist and hasattr(client, "search"):
+            try:
+                search_art = client.search(primary_artist, type_="artist")
+                artists_block = getattr(search_art, "artists", None)
+                art_results = getattr(artists_block, "results", None) or []
+                if art_results:
+                    artist_id = getattr(art_results[0], "id", None)
+            except Exception as exc:
+                logger.debug("Yandex artist search for trivia skipped: %s", exc)
+
+        if artist_id is not None and hasattr(client, "artists_about"):
+            try:
+                about = client.artists_about(artist_id)
+                desc = str(getattr(about, "description", "") or "").strip()
+                if desc:
+                    artist_facts = extract_yandex_editorial_facts(desc, subject_hints=hints)
+                    if artist_facts:
+                        return f"ym_artist:{_normalize_entity_part(primary_artist)}", artist_facts
+            except Exception as exc:
+                logger.debug("Yandex artists_about skipped: %s", exc)
+
+        return "", []
+
     def get_trivia_for_track(
         self,
         track_info: dict[str, Any],
@@ -802,13 +944,15 @@ class MusicTriviaService:
         conf = cfg if isinstance(cfg, dict) else load_config()
         user_gender = str(conf.get("user_gender") or "male").strip().lower()
 
+        ym_track_key = f"ym_track:{_normalize_entity_part(primary_artist)}:{_normalize_entity_part(title)}"
+        ym_artist_key = f"ym_artist:{_normalize_entity_part(primary_artist)}" if primary_artist else ""
         track_key = f"track:{_normalize_entity_part(primary_artist)}:{_normalize_entity_part(title)}"
         album_key = f"album:{_normalize_entity_part(primary_artist)}:{_normalize_entity_part(album)}" if album else ""
         artist_key = f"artist:{_normalize_entity_part(primary_artist)}" if primary_artist else track_key
 
         all_cached: list[dict[str, Any]] = []
         latest_fetch = 0.0
-        lookup_keys = [k for k in (track_key, album_key, artist_key) if k]
+        lookup_keys = [k for k in (ym_track_key, ym_artist_key, track_key, album_key, artist_key) if k]
         for key in dict.fromkeys(lookup_keys):
             rows = self._get_cached_rows(key)
             for row in rows:
@@ -819,18 +963,27 @@ class MusicTriviaService:
         cache_fresh = bool(all_cached) and (now_val - latest_fetch) < CACHE_TTL_SEC
 
         if not unspoken and not cache_fresh:
-            entity_key, wiki_facts = self._fetch_wikipedia_facts_cascade(title, artist, album_name=album)
-            if wiki_facts and entity_key:
-                self._store_facts(entity_key, primary_artist or artist, title, wiki_facts, "wikipedia", now_ts=now_val)
-                all_cached = self._get_cached_rows(entity_key)
+            ym_entity_key, ym_facts = self._fetch_yandex_music_facts_cascade(title, artist, track_info=track_info)
+            if ym_facts and ym_entity_key:
+                self._store_facts(ym_entity_key, primary_artist or artist, title, ym_facts, "yandex_editorial", now_ts=now_val)
+                all_cached = self._get_cached_rows(ym_entity_key)
                 unspoken = [r for r in all_cached if r["is_spoken"] == 0]
             else:
-                meta_facts = build_spotify_metadata_facts(track_info)
-                if meta_facts:
-                    meta_source = "yandex_music" if track_info.get("source") == "yandex_music" else "spotify"
-                    self._store_facts(track_key, primary_artist or artist, title, meta_facts, meta_source, now_ts=now_val)
-                    all_cached = self._get_cached_rows(track_key)
+                entity_key, wiki_facts = self._fetch_wikipedia_facts_cascade(title, artist, album_name=album)
+                if wiki_facts and entity_key:
+                    self._store_facts(entity_key, primary_artist or artist, title, wiki_facts, "wikipedia", now_ts=now_val)
+                    all_cached = self._get_cached_rows(entity_key)
                     unspoken = [r for r in all_cached if r["is_spoken"] == 0]
+                elif is_direct:
+                    meta_facts = build_spotify_metadata_facts(track_info)
+                    if meta_facts:
+                        meta_source = "yandex_music" if track_info.get("source") == "yandex_music" else "spotify"
+                        self._store_facts(track_key, primary_artist or artist, title, meta_facts, meta_source, now_ts=now_val)
+                        all_cached = self._get_cached_rows(track_key)
+                        unspoken = [r for r in all_cached if r["is_spoken"] == 0]
+
+        if not is_direct:
+            unspoken = [r for r in unspoken if r.get("source") in ("yandex_editorial", "wikipedia")]
 
         if unspoken:
             picked = random.choice(unspoken)
@@ -946,6 +1099,18 @@ def get_active_music_track_info(prefer_service: str = "") -> dict[str, Any] | No
                 return info
             if fallback_info is None:
                 fallback_info = info
+
+    try:
+        from services.browser_media_detector import get_browser_now_playing
+        browser_info = get_browser_now_playing()
+        if isinstance(browser_info, dict) and browser_info.get("title"):
+            if browser_info.get("is_playing"):
+                return browser_info
+            if fallback_info is None:
+                fallback_info = browser_info
+    except Exception as exc:
+        logger.debug("Browser media probe skipped: %s", exc)
+
     return fallback_info
 
 

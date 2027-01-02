@@ -8,6 +8,7 @@ from PyQt6.QtGui import (
     QColor,
     QFont,
     QFontMetrics,
+    QFontMetricsF,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -131,6 +132,7 @@ class FloatingModelLensOverlay(QWidget):
         self._sub_font = QFont(self.font_family, 8)
         self._sub_font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
         self._dims_cache: dict[tuple[str, str], tuple[float, float, float, float]] = {}
+        self._text_path_cache: dict[tuple[str, str], QPainterPath] = {}
 
         self._timer = QTimer(self)
         self._timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -180,6 +182,18 @@ class FloatingModelLensOverlay(QWidget):
         dims = (base_w, base_h, expanded_w, expanded_h)
         self._dims_cache[key] = dims
         return dims
+
+    def _get_text_path(self, style_key: str, font: QFont, text: str) -> QPainterPath:
+        cache_key = (style_key, text)
+        cached = self._text_path_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        fm = QFontMetricsF(font)
+        baseline_y = (fm.ascent() - fm.descent()) * 0.5
+        path = QPainterPath()
+        path.addText(0.0, baseline_y, font, text)
+        self._text_path_cache[cache_key] = path
+        return path
 
     def set_models(self, models: list[tuple[str, str]]):
         self._models = list(models or [])
@@ -831,18 +845,27 @@ class FloatingModelLensOverlay(QWidget):
             painter.setBrush(dim_dot if hov > 0.5 else Qt.BrushStyle.NoBrush)
             painter.drawEllipse(dot_center, dot_r, dot_r)
 
-        painter.setFont(self._title_font_bold if (is_active or hov > 0.3) else self._title_font)
+        use_bold = is_active or hov > 0.3
+        title_font = self._title_font_bold if use_bold else self._title_font
+        title_key = "title_bold" if use_bold else "title"
+        title_path = self._get_text_path(title_key, title_font, cap.name)
         text_col = QColor("#0f172a") if is_light else QColor("#f5f3ec")
-        painter.setPen(text_col)
-        title_rect = QRectF(rect.left() + 24.0, title_y_center - 10.0, rect.width() - 32.0, 20.0)
-        painter.drawText(title_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, cap.name)
+        painter.save()
+        painter.translate(rect.left() + 24.0, title_y_center)
+        painter.fillPath(title_path, text_col)
+        painter.restore()
 
-        if hov > 0.08:
-            painter.setFont(self._sub_font)
+        if hov > 0.42:
+            raw_sub_t = min(1.0, (hov - 0.42) / 0.53)
+            sub_t = raw_sub_t * raw_sub_t * (3.0 - 2.0 * raw_sub_t)
+            sub_path = self._get_text_path("sub", self._sub_font, cap.subtitle)
             sub_col = QColor(accent if not is_light else "#334155")
-            sub_col.setAlpha(int(230 * min(1.0, (hov - 0.08) / 0.72)))
-            painter.setPen(sub_col)
-            sub_rect = QRectF(rect.left() + 14.0, rect.bottom() - 21.0, rect.width() - 24.0, 16.0)
-            painter.drawText(sub_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, cap.subtitle)
+            sub_col.setAlpha(int(230 * sub_t))
+            slide_y = (1.0 - sub_t) * 4.0
+            painter.save()
+            painter.setClipPath(pill_path)
+            painter.translate(rect.left() + 14.0, rect.bottom() - 13.0 + slide_y)
+            painter.fillPath(sub_path, sub_col)
+            painter.restore()
 
         painter.restore()
